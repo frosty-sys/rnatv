@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -69,7 +71,9 @@ jobs:
           EOF
 
       - name: Build GitHub & F-Droid Release APKs
-        run: gradle assembleGithubRelease assembleFdroidRelease --stacktrace
+        run: |
+          gradle assembleGithubRelease --build-cache --stacktrace
+          gradle assembleFdroidRelease --build-cache --stacktrace
 
       - name: Align & Sign Both APKs
         env:
@@ -125,6 +129,8 @@ jobs:
             "$BUILD_TOOLS/apksigner" verify --print-certs "release-apks/RNA_${TAG_NAME}${SUFFIX}-fdroid.apk"
           done
 
+          ls -lh release-apks/*.apk
+
       - name: Upload Signed GitHub APK
         uses: actions/upload-artifact@v4
         with:
@@ -141,4 +147,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
+          generate_release_notes: true
           files: release-apks/*.apk
