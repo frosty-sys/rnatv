@@ -1,4 +1,4 @@
-name: Build & Release Signed APKs
+name: Build & Release Signed APKs v2
 
 on:
   push:
