@@ -2,12 +2,15 @@ package com.example.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 
 private val TonalSpotDarkColorScheme = darkColorScheme(
@@ -66,18 +69,36 @@ fun MyApplicationTheme(
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
+    remember(context) {
+        AppFontManager.init(context)
+        true
+    }
+
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         darkTheme -> TonalSpotDarkColorScheme
         else -> TonalSpotLightColorScheme
     }
 
+    val activeFontId = AppFontManager.selectedFontId
+    val activeTypography = remember(activeFontId) {
+        buildAppTypography(
+            displayFont = AppFontManager.activeDisplayFontFamily,
+            bodyFont = AppFontManager.activeBodyFontFamily,
+            monoFont = AppFontManager.activeMonoFontFamily
+        )
+    }
+
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+        typography = activeTypography
+    ) {
+        CompositionLocalProvider(
+            LocalTextStyle provides activeTypography.bodyLarge,
+            content = content
+        )
+    }
 }

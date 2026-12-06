@@ -114,7 +114,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.RestartAlt
+import com.example.ui.theme.AppFontManager
+import com.example.ui.theme.AppFontPickerDialog
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Devices
@@ -6897,6 +6900,7 @@ private fun TvPowerHubDialog(
         }
     }
     var isTestingNetwork by remember { mutableStateOf(false) }
+    var showFontPickerDialog by remember { mutableStateOf(false) }
     var downloadMbps by remember { mutableStateOf<Double?>(null) }
     var latencyMs by remember { mutableStateOf<Long?>(null) }
     var localIpAddress by remember { mutableStateOf("Detecting...") }
@@ -7250,6 +7254,90 @@ private fun TvPowerHubDialog(
                                         verticalArrangement = Arrangement.spacedBy(14.dp),
                                         contentPadding = PaddingValues(bottom = 16.dp)
                                     ) {
+                                        item {
+                                            val currentFont = AppFontManager.selectedOption
+                                            val currentFontFamily = remember(currentFont.id) {
+                                                AppFontManager.getPreviewFontFamily(currentFont)
+                                            }
+                                            var fontTileFocused by remember { mutableStateOf(false) }
+                                            val fontScale by animateFloatPerf(
+                                                targetValue = if (fontTileFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
+                                                label = "expressive_font_tile_scale"
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(24.dp),
+                                                color = if (fontTileFocused) CyanPrimary else Color(0xFF171D2E),
+                                                border = BorderStroke(
+                                                    width = if (fontTileFocused) 2.dp else 1.dp,
+                                                    color = if (fontTileFocused) Color.White else Color(0x28FFFFFF)
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(78.dp)
+                                                    .graphicsLayer {
+                                                        scaleX = fontScale
+                                                        scaleY = fontScale
+                                                    }
+                                                    .onFocusChanged { fontTileFocused = it.isFocused }
+                                                    .clickable { showFontPickerDialog = true }
+                                                    .testTag("tv_home_settings_font_btn")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .padding(horizontal = 18.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(15.dp),
+                                                            color = if (fontTileFocused) Color(0x280B0E17) else CyanPrimary.copy(alpha = 0.22f),
+                                                            modifier = Modifier.size(44.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.TextFields,
+                                                                    contentDescription = null,
+                                                                    tint = if (fontTileFocused) Color(0xFF0B0E17) else CyanPrimary,
+                                                                    modifier = Modifier.size(22.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                        Text(
+                                                            text = "Font",
+                                                            color = if (fontTileFocused) Color(0xFF0B0E17) else Color.White,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            fontSize = 15.sp,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = currentFont.displayName,
+                                                            color = if (fontTileFocused) Color(0xFF0B0E17) else CyanPrimary,
+                                                            fontFamily = currentFontFamily,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 15.sp,
+                                                            maxLines = 1
+                                                        )
+                                                        Icon(
+                                                            imageVector = Icons.Default.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = if (fontTileFocused) Color(0xFF0B0E17) else Color(0xFF9AA3BC),
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         item {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -8601,6 +8689,14 @@ private fun TvPowerHubDialog(
                 }
             }
         }
+    }
+
+    if (showFontPickerDialog) {
+        AppFontPickerDialog(
+            isTv = true,
+            isDarkTheme = true,
+            onDismiss = { showFontPickerDialog = false }
+        )
     }
 }
 

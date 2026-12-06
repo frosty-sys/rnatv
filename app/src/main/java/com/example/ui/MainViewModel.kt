@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.widget.Toast
@@ -28,6 +29,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_SHOW_RECENT_APPS_ROW = "show_recent_apps_row_v2"
         const val KEY_SINGLE_ROW_HOME_APPS = "single_row_home_apps_v2"
         const val KEY_RECENT_APPS_TIMESTAMPS_JSON = "recent_apps_timestamps_json"
+
+        fun isAndroidTvDevice(context: Context): Boolean {
+            val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+            if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+            val pm = context.packageManager
+            val hasLeanback = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            val hasTouch = pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+            return hasLeanback && !hasTouch
+        }
     }
 
     private val repository = (application as RnaApplication).repository
@@ -77,10 +87,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _recentAppTimestamps = MutableStateFlow(loadRecentTimestampsFromPrefs())
     val recentAppTimestamps: StateFlow<Map<String, Long>> = _recentAppTimestamps.asStateFlow()
 
-    private fun detectIsTelevision(context: Context): Boolean {
-        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-        return uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
-    }
+    private fun detectIsTelevision(context: Context): Boolean = isAndroidTvDevice(context)
 
     private fun loadRecentTimestampsFromPrefs(): Map<String, Long> {
         val raw = prefs.getString(KEY_RECENT_APPS_TIMESTAMPS_JSON, null) ?: return emptyMap()

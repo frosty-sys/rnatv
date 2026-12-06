@@ -168,13 +168,19 @@ fun RnaPhoneControllerModal(
     // Mode: "REMOTE" (Portrait Material 3 Remote) vs "CONTROLLER" (Landscape Xbox / PSP Controller)
     var currentMode by remember { mutableStateOf("REMOTE") }
     var showModeDropdown by remember { mutableStateOf(false) }
+    val defaultPpssppOn = remember { prefs.getBoolean(PREF_XBOX_PPSSPP_MODE, false) }
+    val defaultSimplePspUiOnPpsspp = remember {
+        prefs.getBoolean(RnaControllerNetworkBridge.PREF_PSP_SIMPLE_UI_DEFAULT_ON_PPSSPP, false)
+    }
     var isPpssppMode by remember {
-        mutableStateOf(prefs.getBoolean(PREF_XBOX_PPSSPP_MODE, false))
+        mutableStateOf(defaultPpssppOn)
     }
     var isPspLayoutActive by remember {
         mutableStateOf(
-            prefs.getBoolean(PREF_XBOX_PPSSPP_MODE, false) &&
-                prefs.getBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false)
+            defaultPpssppOn && (
+                defaultSimplePspUiOnPpsspp ||
+                    prefs.getBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false)
+                )
         )
     }
     var joystickSensitivity by remember {
@@ -336,6 +342,9 @@ fun RnaPhoneControllerModal(
                         if (!enabled) {
                             isPspLayoutActive = false
                             prefs.edit().putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false).apply()
+                        } else if (defaultSimplePspUiOnPpsspp) {
+                            isPspLayoutActive = true
+                            prefs.edit().putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, true).apply()
                         }
                     },
                     onSetPspLayoutActive = { active ->
@@ -2066,13 +2075,29 @@ private fun XboxLandscapeGamepadView(
     val pspPink = Color(0xFFF48FB1)
     val pspGreen = Color(0xFF4ADE80)
     val pspRed = Color(0xFFFF6B6B)
-    val latestIsPpssppMode by rememberUpdatedState(isPpssppMode)
+    val latestIsPpssppMode by rememberUpdatedState(isPpssppMode || isPspLayoutActive)
 
     // Cleanly release any held buttons/sticks when leaving landscape gamepad mode
     DisposableEffect(Unit) {
         onDispose {
             RnaControllerNetworkBridge.clearActivePhoneGamepadState(isPpssppMode = false)
         }
+    }
+
+    // Immediately sync TV bridge mode whenever entering controller or switching between Xbox / PSP layouts
+    LaunchedEffect(isPpssppMode, isPspLayoutActive) {
+        RnaControllerNetworkBridge.sendXboxGamepadFrameUdp(
+            lx = leftStickX,
+            ly = leftStickY,
+            rx = rightStickX,
+            ry = rightStickY,
+            lt = leftTrigger,
+            rt = rightTrigger,
+            hatX = hatX,
+            hatY = hatY,
+            buttonsMask = buttonsMask,
+            isPpssppMode = isPpssppMode || isPspLayoutActive
+        )
     }
 
     fun resetAllControls(ppssppFlag: Boolean) {
@@ -2103,7 +2128,12 @@ private fun XboxLandscapeGamepadView(
         )
     }
 
-    fun handleButtonPress(keyCode: Int, maskBit: Int, isDown: Boolean) {
+    fun handleButtonPress(
+        keyCode: Int,
+        maskBit: Int,
+        isDown: Boolean,
+        ppssppOverride: Boolean = latestIsPpssppMode
+    ) {
         if (isDown) {
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             buttonsMask = buttonsMask or maskBit
@@ -2114,7 +2144,7 @@ private fun XboxLandscapeGamepadView(
             keyCode = keyCode,
             isDown = isDown
         )
-        pushGamepadFrame()
+        pushGamepadFrame(ppssppOverride = ppssppOverride)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -2167,7 +2197,12 @@ private fun XboxLandscapeGamepadView(
                     pushGamepadFrame(ppssppOverride = true)
                 },
                 onButtonPress = { keyCode, maskBit, pressed ->
-                    handleButtonPress(keyCode, maskBit, pressed)
+                    handleButtonPress(
+                        keyCode = keyCode,
+                        maskBit = maskBit,
+                        isDown = pressed,
+                        ppssppOverride = true
+                    )
                 },
                 onDisconnect = onDisconnect,
                 onClose = onClose
@@ -2409,7 +2444,10 @@ private fun XboxLandscapeGamepadView(
                                     val next = !isPpssppMode
                                     resetAllControls(ppssppFlag = next)
                                     onTogglePpssppMode(next)
-                                    if (next) {
+                                    val autoSimplePsp = view.context
+                                        .getSharedPreferences("rna_controller_prefs", Context.MODE_PRIVATE)
+                                        .getBoolean(RnaControllerNetworkBridge.PREF_PSP_SIMPLE_UI_DEFAULT_ON_PPSSPP, false)
+                                    if (next && !autoSimplePsp) {
                                         showSwitchToPspLayoutDialog = true
                                     }
                                 }
@@ -2470,6 +2508,9 @@ private fun XboxLandscapeGamepadView(
                         }
 
                         var guidePressed by remember { mutableStateOf(false) }
+                        val currentGuidePress by rememberUpdatedState<(Boolean) -> Unit> { down ->
+                            handleButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, down)
+                        }
                         Surface(
                             shape = CircleShape,
                             color = if (guidePressed) CyanPrimary else Color(0xFF151C2E),
@@ -2480,10 +2521,10 @@ private fun XboxLandscapeGamepadView(
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false)
                                         guidePressed = true
-                                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, true)
+                                        currentGuidePress(true)
                                         waitForUpOrCancellation()
                                         guidePressed = false
-                                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, false)
+                                        currentGuidePress(false)
                                     }
                                 }
                                 .testTag("xbox_btn_rna_guide")
@@ -3012,6 +3053,9 @@ private fun PspGoNoScreenGamepadView(
                         }
 
                         var rnaGuidePressed by remember { mutableStateOf(false) }
+                        val currentPspGuidePress by rememberUpdatedState<(Boolean) -> Unit> { down ->
+                            onButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, down)
+                        }
                         Surface(
                             shape = CircleShape,
                             color = if (rnaGuidePressed) pspBlue else Color(0xFF10141F),
@@ -3022,10 +3066,10 @@ private fun PspGoNoScreenGamepadView(
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false)
                                         rnaGuidePressed = true
-                                        onButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, true)
+                                        currentPspGuidePress(true)
                                         waitForUpOrCancellation()
                                         rnaGuidePressed = false
-                                        onButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, false)
+                                        currentPspGuidePress(false)
                                     }
                                 }
                                 .testTag("psp_btn_rna_guide")

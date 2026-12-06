@@ -143,6 +143,7 @@ class MainActivity : ComponentActivity() {
         skipInitialSplashForBootWarmup =
             intent?.getBooleanExtra(EXTRA_BOOT_WARMUP_RETURN_TO_PREVIOUS, false) == true
         TvPerformanceMode.syncFromPrefs(this)
+        com.example.ui.theme.AppFontManager.init(this)
         TvProfilePersistenceStore.ensureProfilesSyncedOnBootOrUpdate(this)
         configureAndroidSplashScreenApi()
         super.onCreate(savedInstanceState)
@@ -346,11 +347,15 @@ fun MainAppScreen(
         context.getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    // Android Splash Screen API Component State: displays Main profile's wallpaper during initial app loading
+    val isTvDevice = remember(context) {
+        MainViewModel.isAndroidTvDevice(context)
+    }
+
+    // Android Splash Screen API Component State: displays Main profile's wallpaper during initial TV loading
     var showInitialWallpaperSplash by remember {
-        val splashEnabled = prefs.getBoolean(KEY_SPLASH_SCREEN_ENABLED, true)
+        val splashEnabled = isTvDevice && prefs.getBoolean(KEY_SPLASH_SCREEN_ENABLED, true)
         val shouldShow = splashEnabled && !skipInitialSplash && !MainActivity.hasShownInitialWallpaperSplashInProcess
-        if (shouldShow || skipInitialSplash) {
+        if (shouldShow || skipInitialSplash || !isTvDevice) {
             MainActivity.hasShownInitialWallpaperSplashInProcess = true
         }
         mutableStateOf(shouldShow)
@@ -365,8 +370,14 @@ fun MainAppScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (isTvLauncherMode) {
-            // Ad-Free Google TV Launcher Mode
+        if (!isTvDevice) {
+            // Completely separate Mobile-only UI (Home, Updates, Settings) — never shown on Android TV
+            MobileCompanionScreen(
+                isDarkTheme = isDarkTheme,
+                onToggleDarkTheme = { viewModel.toggleDarkTheme() }
+            )
+        } else if (isTvLauncherMode) {
+            // Ad-Free Google TV Launcher Mode (Android TV only)
             GoogleTvLauncherScreen(
                 rnaApps = installedApps,
                 tvCustomizations = tvCustomizations,
@@ -398,56 +409,38 @@ fun MainAppScreen(
                 }
             )
         } else {
-            // Distinct purpose-built Mobile Companion UI (Home + Settings only) vs TV-First RNA Studio
-            val isTvDevice = remember(context) {
-                val uiModeMgr = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
-                uiModeMgr?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+            // TV-First RNA Studio (Android TV only — keeps all RNA package management tabs intact)
+            BackHandler(enabled = selectedTab != 0) {
+                viewModel.selectTab(0)
+            }
+            BackHandler(enabled = com.example.ui.tv.ControlPanelReturnState.returnToFunctionsFromStudio) {
+                viewModel.setTvLauncherMode(true)
             }
 
-            val smallestWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val isMobileCompanionLayout = !isTvDevice && smallestWidthDp < 600
-
-                if (isMobileCompanionLayout) {
-                    MobileCompanionScreen(
-                        isDarkTheme = isDarkTheme,
-                        onToggleDarkTheme = { viewModel.toggleDarkTheme() },
-                        onOpenTvLauncherMode = { viewModel.setTvLauncherMode(true) }
-                    )
-                } else {
-                    BackHandler(enabled = selectedTab != 0) {
-                        viewModel.selectTab(0)
-                    }
-                    BackHandler(enabled = com.example.ui.tv.ControlPanelReturnState.returnToFunctionsFromStudio) {
-                        viewModel.setTvLauncherMode(true)
-                    }
-
-                    TvRnaStudioScreen(
-                        selectedTab = selectedTab,
-                        onSelectTab = { viewModel.selectTab(it) },
-                        installedApps = installedApps,
-                        isDarkTheme = isDarkTheme,
-                        onToggleDarkTheme = { viewModel.toggleDarkTheme() },
-                        showRecentAppsRow = showRecentAppsRow,
-                        onToggleRecentAppsRow = { enabled -> viewModel.setShowRecentAppsRow(enabled) },
-                        onClearRecentApps = { viewModel.clearRecentApps() },
-                        onCreateClick = { viewModel.openCreationWizard() },
-                        onImportRna = { uri -> viewModel.handleImportedRnaFile(uri) },
-                        onLaunchApp = onLaunchApp,
-                        onSaveOnlyApp = { app -> viewModel.saveAppToManageOnly(app) },
-                        onOpenInstaller = { app ->
-                            installerProgressState = "PROMPT"
-                            viewModel.openInstallerWithApp(app)
-                        },
-                        onUpdateApp = { app, oldSlot, enableSlot ->
-                            viewModel.updateApp(app, oldSlot, enableSlot)
-                        },
-                        onExportApp = { app -> viewModel.exportApp(app) },
-                        onUninstallApp = { app -> viewModel.uninstallApp(app) },
-                        onEnterTvLauncher = { viewModel.setTvLauncherMode(true) }
-                    )
-                }
-            }
+            TvRnaStudioScreen(
+                selectedTab = selectedTab,
+                onSelectTab = { viewModel.selectTab(it) },
+                installedApps = installedApps,
+                isDarkTheme = isDarkTheme,
+                onToggleDarkTheme = { viewModel.toggleDarkTheme() },
+                showRecentAppsRow = showRecentAppsRow,
+                onToggleRecentAppsRow = { enabled -> viewModel.setShowRecentAppsRow(enabled) },
+                onClearRecentApps = { viewModel.clearRecentApps() },
+                onCreateClick = { viewModel.openCreationWizard() },
+                onImportRna = { uri -> viewModel.handleImportedRnaFile(uri) },
+                onLaunchApp = onLaunchApp,
+                onSaveOnlyApp = { app -> viewModel.saveAppToManageOnly(app) },
+                onOpenInstaller = { app ->
+                    installerProgressState = "PROMPT"
+                    viewModel.openInstallerWithApp(app)
+                },
+                onUpdateApp = { app, oldSlot, enableSlot ->
+                    viewModel.updateApp(app, oldSlot, enableSlot)
+                },
+                onExportApp = { app -> viewModel.exportApp(app) },
+                onUninstallApp = { app -> viewModel.uninstallApp(app) },
+                onEnterTvLauncher = { viewModel.setTvLauncherMode(true) }
+            )
         }
 
         // App Creation Wizard Modal Dialog (Accessible from Home FAB or Google TV Launcher)

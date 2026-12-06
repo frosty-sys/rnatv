@@ -142,8 +142,8 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.math.PI
 import kotlin.math.sin
 
-private const val RNA_UPDATE_APK_URL = "https://edvanced.ct.ws/update/rna.apk"
-private const val RNA_UPDATE_DESC_URL = "https://edvanced.ct.ws/update/description.html"
+internal const val RNA_UPDATE_APK_URL = "https://edvanced.ct.ws/update/rna.apk"
+internal const val RNA_UPDATE_DESC_URL = "https://edvanced.ct.ws/update/description.html"
 private const val BROWSER_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
@@ -603,6 +603,161 @@ internal fun promptInstallApkFile(context: Context, apkFile: File) {
         context.startActivity(installIntent)
     } catch (_: Exception) {
         openAllowInstallUnknownAppsSettings(context)
+    }
+}
+
+/**
+ * Shared resilient APK downloader used by both Mobile Updates and TV Updates.
+ * Strictly no-ops on F-Droid builds.
+ */
+internal suspend fun downloadRnaApkUpdate(
+    context: Context,
+    primaryUrl: String = RNA_UPDATE_APK_URL,
+    fallbackUrl: String? = null,
+    targetFileName: String = "rna.apk",
+    missingMessage: String = "No app file found on server",
+    onStatusChange: (ApkDownloadStatus) -> Unit
+) {
+    if (BuildConfig.IS_FDROID) return
+    if (!hasActiveInternetConnection(context)) {
+        onStatusChange(ApkDownloadStatus.Error("No internet connection"))
+        return
+    }
+
+    onStatusChange(
+        ApkDownloadStatus.Downloading(
+            downloadedMb = 0f,
+            remainingMb = 0f,
+            totalMb = 0f,
+            progressFraction = 0.02f
+        )
+    )
+
+    withContext(Dispatchers.IO) {
+        ensureInfinityFreeBypass(primaryUrl)
+        val urlsToTry = listOfNotNull(
+            primaryUrl,
+            primaryUrl.replaceFirst("https://", "http://"),
+            fallbackUrl,
+            fallbackUrl?.replaceFirst("https://", "http://")
+        ).distinct()
+
+        for (candidateUrl in urlsToTry) {
+            if (!isActive) return@withContext
+            try {
+                var conn = openResilientConnection(candidateUrl, connectTimeoutMs = 12000, readTimeoutMs = 25000)
+                var responseCode = conn.responseCode
+                var contentType = conn.contentType?.lowercase(Locale.US).orEmpty()
+
+                if (responseCode == HttpURLConnection.HTTP_OK && contentType.contains("text/html")) {
+                    val html = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    if (html.contains("toNumbers") && (html.contains("slowAES") || html.contains("aes.js"))) {
+                        val solved = solveInfinityFreeChallenge(html)
+                        if (solved != null) {
+                            conn = openResilientConnection(candidateUrl, connectTimeoutMs = 12000, readTimeoutMs = 25000)
+                            responseCode = conn.responseCode
+                            contentType = conn.contentType?.lowercase(Locale.US).orEmpty()
+                        }
+                    }
+                }
+
+                if (responseCode != HttpURLConnection.HTTP_OK || contentType.contains("text/html")) {
+                    conn.disconnect()
+                    continue
+                }
+
+                val totalBytes = conn.contentLengthLong
+                val destFile = resolveDeviceDownloadsFile(context, targetFileName)
+
+                var downloadedBytes = 0L
+                val buffer = ByteArray(32 * 1024)
+                var verifiedMagicHeader = false
+                conn.inputStream.use { input ->
+                    val magic = ByteArray(4)
+                    var mOff = 0
+                    while (mOff < 4) {
+                        val r = input.read(magic, mOff, 4 - mOff)
+                        if (r <= 0) break
+                        mOff += r
+                    }
+                    if (mOff == 4 &&
+                        magic[0] == 0x50.toByte() &&
+                        magic[1] == 0x4B.toByte() &&
+                        magic[2] == 0x03.toByte() &&
+                        magic[3] == 0x04.toByte()
+                    ) {
+                        verifiedMagicHeader = true
+                        FileOutputStream(destFile).use { output ->
+                            output.write(magic, 0, 4)
+                            downloadedBytes += 4
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1 && isActive) {
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
+
+                                val dlMb = downloadedBytes.toFloat() / (1024f * 1024f)
+                                val totMb = if (totalBytes > 0L) {
+                                    totalBytes.toFloat() / (1024f * 1024f)
+                                } else {
+                                    (dlMb + 2.5f)
+                                }
+                                val remMb = (totMb - dlMb).coerceAtLeast(0f)
+                                val frac = if (totalBytes > 0L) {
+                                    (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.99f)
+                                } else {
+                                    (dlMb / totMb).coerceIn(0.08f, 0.92f)
+                                }
+
+                                onStatusChange(
+                                    ApkDownloadStatus.Downloading(
+                                        downloadedMb = dlMb,
+                                        remainingMb = remMb,
+                                        totalMb = totMb,
+                                        progressFraction = frac
+                                    )
+                                )
+                            }
+                            output.flush()
+                        }
+                    }
+                }
+                conn.disconnect()
+
+                if (!isActive) {
+                    runCatching { if (destFile.exists()) destFile.delete() }
+                    return@withContext
+                }
+
+                if (!verifiedMagicHeader) {
+                    runCatching { if (destFile.exists()) destFile.delete() }
+                    continue
+                }
+
+                val finalMb = (downloadedBytes.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
+                onStatusChange(
+                    ApkDownloadStatus.Completed(
+                        apkFile = destFile,
+                        downloadedMb = finalMb
+                    )
+                )
+
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        "Saved ${destFile.name} (${String.format(Locale.US, "%.1f", finalMb)} MB)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    promptInstallApkFile(context, destFile)
+                }
+                return@withContext
+            } catch (_: Exception) {
+            }
+        }
+
+        if (isActive) {
+            onStatusChange(ApkDownloadStatus.Error(missingMessage))
+        }
     }
 }
 

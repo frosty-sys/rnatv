@@ -50,7 +50,10 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import com.example.ui.theme.AppFontManager
+import com.example.ui.theme.AppFontPickerDialog
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -231,6 +234,15 @@ internal fun TvControlPanelDialogContent(
                 }
             }
         }
+    }
+
+    var showFontPickerDialog by remember { mutableStateOf(false) }
+    if (showFontPickerDialog) {
+        AppFontPickerDialog(
+            isTv = true,
+            isDarkTheme = true,
+            onDismiss = { showFontPickerDialog = false }
+        )
     }
 
     val sidebarTabs = remember {
@@ -465,6 +477,62 @@ internal fun TvControlPanelDialogContent(
                             // TAB 0: HOME & LAYOUT
                             // =========================================================================
                             0 -> {
+                                item {
+                                    val currentFont = AppFontManager.selectedOption
+                                    val currentFontFamily = remember(currentFont.id) {
+                                        AppFontManager.getPreviewFontFamily(currentFont)
+                                    }
+                                    var fontRowFocused by remember { mutableStateOf(false) }
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = if (fontRowFocused) Color.White else Color(0xFF1A1D2A),
+                                        border = BorderStroke(
+                                            width = if (fontRowFocused) 2.dp else 1.dp,
+                                            color = if (fontRowFocused) ControlCyan else Color(0x28FFFFFF)
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onFocusChanged { fontRowFocused = it.isFocused }
+                                            .clickable { showFontPickerDialog = true }
+                                            .focusable()
+                                            .testTag("tv_home_settings_font_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 18.dp, vertical = 15.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.TextFields,
+                                                    contentDescription = null,
+                                                    tint = if (fontRowFocused) Color(0xFF10131C) else ControlCyan,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                Text(
+                                                    text = "Font",
+                                                    color = if (fontRowFocused) Color(0xFF10131C) else Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 15.sp
+                                                )
+                                            }
+                                            Text(
+                                                text = currentFont.displayName,
+                                                color = if (fontRowFocused) Color(0xFF10131C) else ControlCyan,
+                                                fontFamily = currentFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 15.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                                 item {
                                     val homePrefs = remember {
                                         context.getSharedPreferences(

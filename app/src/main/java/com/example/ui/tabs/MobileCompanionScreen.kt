@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,26 +30,37 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -59,69 +72,131 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
+import com.example.ui.theme.AppFontManager
+import com.example.ui.theme.AppFontPickerDialog
 import com.example.ui.theme.BodyFontFamily
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.tv.ApkDownloadStatus
+import com.example.ui.tv.RNA_UPDATE_APK_URL
+import com.example.ui.tv.RNA_UPDATE_DESC_URL
 import com.example.ui.tv.RnaControllerNetworkBridge
 import com.example.ui.tv.TvPerformanceMode
+import com.example.ui.tv.downloadRnaApkUpdate
+import com.example.ui.tv.fetchRemoteRawText
+import com.example.ui.tv.hasActiveInternetConnection
+import com.example.ui.tv.openAllowInstallUnknownAppsSettings
+import com.example.ui.tv.openFDroidForAppUpdate
+import com.example.ui.tv.promptInstallApkFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.abs
 
 private const val MOBILE_CONTROLLER_PREFS = "rna_controller_prefs"
 private const val MOBILE_PREF_XBOX_PPSSPP = "rna_xbox_ppsspp_mode_v1"
 
-private val MobileCanvas = Color(0xFF070A12)
-private val MobileSurface = Color(0xFF0E1320)
-private val MobileSurfaceElevated = Color(0xFF141B2D)
-private val MobileBorder = Color(0x1EFFFFFF)
-private val MobileTextPrimary = Color(0xFFF8FAFC)
-private val MobileTextSecondary = Color(0xFF8B98B1)
-private val MobileTextMuted = Color(0xFF5D6B82)
+private data class MobilePalette(
+    val canvas: Color,
+    val surface: Color,
+    val surfaceElevated: Color,
+    val border: Color,
+    val borderStrong: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val danger: Color
+)
+
+private fun mobilePalette(isDark: Boolean): MobilePalette = if (isDark) {
+    MobilePalette(
+        canvas = Color(0xFF070A12),
+        surface = Color(0xFF0E1320),
+        surfaceElevated = Color(0xFF151D30),
+        border = Color(0x1EFFFFFF),
+        borderStrong = Color(0x33FFFFFF),
+        textPrimary = Color(0xFFF8FAFC),
+        textSecondary = Color(0xFF8B98B1),
+        textMuted = Color(0xFF5D6B82),
+        accent = CyanPrimary,
+        onAccent = Color(0xFF041019),
+        danger = Color(0xFFF87171)
+    )
+} else {
+    MobilePalette(
+        canvas = Color(0xFFF3F6FB),
+        surface = Color(0xFFFFFFFF),
+        surfaceElevated = Color(0xFFEAF0F8),
+        border = Color(0x180F172A),
+        borderStrong = Color(0x280F172A),
+        textPrimary = Color(0xFF0B1220),
+        textSecondary = Color(0xFF475569),
+        textMuted = Color(0xFF64748B),
+        accent = Color(0xFF0284C7),
+        onAccent = Color(0xFFFFFFFF),
+        danger = Color(0xFFDC2626)
+    )
+}
 
 /**
- * Purpose-built Mobile Companion UI:
- * Clean, calm, typography-first layout with ONLY 2 tabs:
- * 1. Home — Prominent "Launch TV Remote" button + paired TV status card
- * 2. Settings — Remote identity, controller defaults, Performance/Ultra modes, theme, and version
+ * Strictly Mobile-only Companion UI (never shown on Android TV).
+ * Three focused tabs:
+ * 0. Home     — Large Launch TV Remote button + compact paired TV status
+ * 1. Updates  — Direct mobile app updater (or F-Droid link on F-Droid builds)
+ * 2. Settings — Remote customization (PPSSPP default, Simple PSP UI default, joystick sensitivity, name)
  */
 @Composable
 fun MobileCompanionScreen(
     isDarkTheme: Boolean,
-    onToggleDarkTheme: () -> Unit,
-    onOpenTvLauncherMode: () -> Unit
+    onToggleDarkTheme: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val palette = remember(isDarkTheme) { mobilePalette(isDarkTheme) }
     val controllerPrefs = remember {
         context.getSharedPreferences(MOBILE_CONTROLLER_PREFS, Context.MODE_PRIVATE)
     }
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Home, 1 = Settings
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Home, 1 = Updates, 2 = Settings
     var showRemoteModal by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showFontPickerDialog by remember { mutableStateOf(false) }
 
     val isConnected by RnaControllerNetworkBridge.phoneConnectedState.collectAsState()
-    val statusMsg by RnaControllerNetworkBridge.phoneConnectionStatusMessage.collectAsState()
     var savedTvIp by remember {
         mutableStateOf(RnaControllerNetworkBridge.getSavedTvIp(controllerPrefs).orEmpty())
     }
@@ -131,28 +206,82 @@ fun MobileCompanionScreen(
     var ppssppDefault by remember {
         mutableStateOf(controllerPrefs.getBoolean(MOBILE_PREF_XBOX_PPSSPP, false))
     }
-    var pspLayoutDefault by remember {
-        mutableStateOf(controllerPrefs.getBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false))
+    var pspSimpleUiOnPpsspp by remember {
+        mutableStateOf(
+            controllerPrefs.getBoolean(
+                RnaControllerNetworkBridge.PREF_PSP_SIMPLE_UI_DEFAULT_ON_PPSSPP,
+                false
+            )
+        )
     }
     var joystickSensitivity by remember {
         mutableFloatStateOf(RnaControllerNetworkBridge.getSavedJoystickSensitivity(controllerPrefs))
     }
     var perfModeEnabled by remember { mutableStateOf(TvPerformanceMode.isEnabled) }
 
+    // Mobile Updates tab state (hoisted so download continues smoothly across tab switches)
+    var updateNotes by remember { mutableStateOf("") }
+    var isFetchingNotes by remember { mutableStateOf(false) }
+    var hasLoadedNotesOnce by remember { mutableStateOf(false) }
+    var downloadStatus by remember { mutableStateOf<ApkDownloadStatus>(ApkDownloadStatus.Idle) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == 1 && !BuildConfig.IS_FDROID && !hasLoadedNotesOnce) {
+            hasLoadedNotesOnce = true
+            if (hasActiveInternetConnection(context)) {
+                isFetchingNotes = true
+                val fetched = fetchRemoteRawText(RNA_UPDATE_DESC_URL)
+                if (!fetched.isNullOrBlank()) {
+                    updateNotes = fetched
+                }
+                isFetchingNotes = false
+            }
+        }
+    }
+
+    fun startMobileUpdateCheck() {
+        if (BuildConfig.IS_FDROID) return
+        if (downloadStatus is ApkDownloadStatus.Downloading) return
+        if (!hasActiveInternetConnection(context)) {
+            downloadStatus = ApkDownloadStatus.Error("No internet connection")
+            return
+        }
+        downloadJob?.cancel()
+        downloadJob = scope.launch {
+            val notesDeferred = async(Dispatchers.IO) {
+                fetchRemoteRawText(RNA_UPDATE_DESC_URL)
+            }
+            downloadRnaApkUpdate(
+                context = context,
+                primaryUrl = RNA_UPDATE_APK_URL,
+                targetFileName = "rna.apk",
+                missingMessage = "No update file found on server",
+                onStatusChange = { downloadStatus = it }
+            )
+            val notes = notesDeferred.await()
+            if (!notes.isNullOrBlank()) {
+                updateNotes = notes
+            }
+        }
+    }
+
     BackHandler(enabled = activeTab != 0) {
         activeTab = 0
     }
 
     Scaffold(
-        containerColor = MobileCanvas,
+        containerColor = palette.canvas,
         topBar = {
             MobileCompanionTopBar(
+                palette = palette,
                 isConnected = isConnected,
                 savedTvIp = savedTvIp
             )
         },
         bottomBar = {
             MobileCompanionBottomBar(
+                palette = palette,
                 activeTab = activeTab,
                 onSelectTab = { activeTab = it }
             )
@@ -161,65 +290,104 @@ fun MobileCompanionScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
         ) {
-            if (activeTab == 0) {
-                MobileHomeTab(
-                    isConnected = isConnected,
-                    statusMessage = statusMsg,
-                    savedTvIp = savedTvIp,
-                    controllerName = controllerName,
-                    onLaunchRemote = { showRemoteModal = true },
-                    onEditName = { showRenameDialog = true },
-                    onDisconnect = {
-                        RnaControllerNetworkBridge.disconnectPhoneFromTv()
-                        Toast.makeText(context, "Disconnected from TV", Toast.LENGTH_SHORT).show()
-                    }
-                )
-            } else {
-                MobileSettingsTab(
-                    controllerName = controllerName,
-                    savedTvIp = savedTvIp,
-                    ppssppDefault = ppssppDefault,
-                    pspLayoutDefault = pspLayoutDefault,
-                    joystickSensitivity = joystickSensitivity,
-                    perfModeEnabled = perfModeEnabled,
-                    isDarkTheme = isDarkTheme,
-                    onEditName = { showRenameDialog = true },
-                    onForgetTv = {
-                        RnaControllerNetworkBridge.disconnectPhoneFromTv()
-                        RnaControllerNetworkBridge.saveLastTvIp(controllerPrefs, "")
-                        savedTvIp = ""
-                        Toast.makeText(context, "Cleared saved TV pairing", Toast.LENGTH_SHORT).show()
-                    },
-                    onTogglePpsspp = { next ->
-                        ppssppDefault = next
-                        controllerPrefs.edit().putBoolean(MOBILE_PREF_XBOX_PPSSPP, next).apply()
-                        if (!next) {
-                            pspLayoutDefault = false
-                            controllerPrefs.edit().putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false).apply()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 560.dp)
+            ) {
+                when (activeTab) {
+                    0 -> MobileHomeTab(
+                        palette = palette,
+                        isConnected = isConnected,
+                        savedTvIp = savedTvIp,
+                        controllerName = controllerName,
+                        ppssppDefault = ppssppDefault,
+                        pspSimpleUiOnPpsspp = pspSimpleUiOnPpsspp,
+                        onLaunchRemote = { showRemoteModal = true },
+                        onEditName = { showRenameDialog = true },
+                        onDisconnect = {
+                            RnaControllerNetworkBridge.disconnectPhoneFromTv()
+                            Toast.makeText(context, "Disconnected", Toast.LENGTH_SHORT).show()
                         }
-                    },
-                    onTogglePspLayout = { next ->
-                        pspLayoutDefault = next
-                        if (next && !ppssppDefault) {
-                            ppssppDefault = true
-                            controllerPrefs.edit().putBoolean(MOBILE_PREF_XBOX_PPSSPP, true).apply()
-                        }
-                        controllerPrefs.edit().putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, next).apply()
-                    },
-                    onChangeJoystickSensitivity = { next ->
-                        val stepped = ((next * 10f).toInt() / 10f).coerceIn(0.4f, 2.0f)
-                        joystickSensitivity = stepped
-                        RnaControllerNetworkBridge.saveJoystickSensitivity(controllerPrefs, stepped)
-                    },
-                    onTogglePerfMode = { next ->
-                        perfModeEnabled = next
-                        TvPerformanceMode.setPerformanceMode(context, next)
-                    },
-                    onToggleDarkTheme = onToggleDarkTheme,
-                    onOpenTvLauncherMode = onOpenTvLauncherMode
-                )
+                    )
+
+                    1 -> MobileUpdatesTab(
+                        palette = palette,
+                        updateNotes = updateNotes,
+                        isFetchingNotes = isFetchingNotes,
+                        downloadStatus = downloadStatus,
+                        onOpenFDroid = { openFDroidForAppUpdate(context) },
+                        onCheckAndDownload = { startMobileUpdateCheck() },
+                        onCancelDownload = {
+                            downloadJob?.cancel()
+                            downloadJob = null
+                            downloadStatus = ApkDownloadStatus.Idle
+                        },
+                        onInstallApk = { file -> promptInstallApkFile(context, file) },
+                        onDeleteApk = { file ->
+                            runCatching { if (file.exists()) file.delete() }
+                            downloadStatus = ApkDownloadStatus.Idle
+                        },
+                        onOpenInstallPermission = { openAllowInstallUnknownAppsSettings(context) }
+                    )
+
+                    else -> MobileSettingsTab(
+                        palette = palette,
+                        controllerName = controllerName,
+                        savedTvIp = savedTvIp,
+                        ppssppDefault = ppssppDefault,
+                        pspSimpleUiOnPpsspp = pspSimpleUiOnPpsspp,
+                        joystickSensitivity = joystickSensitivity,
+                        perfModeEnabled = perfModeEnabled,
+                        isDarkTheme = isDarkTheme,
+                        onEditName = { showRenameDialog = true },
+                        onForgetTv = {
+                            RnaControllerNetworkBridge.disconnectPhoneFromTv()
+                            RnaControllerNetworkBridge.saveLastTvIp(controllerPrefs, "")
+                            savedTvIp = ""
+                            Toast.makeText(context, "Cleared saved TV", Toast.LENGTH_SHORT).show()
+                        },
+                        onTogglePpssppDefault = { next ->
+                            ppssppDefault = next
+                            val editor = controllerPrefs.edit()
+                                .putBoolean(MOBILE_PREF_XBOX_PPSSPP, next)
+                            if (next && pspSimpleUiOnPpsspp) {
+                                editor.putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, true)
+                            } else if (!next) {
+                                editor.putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false)
+                            }
+                            editor.apply()
+                        },
+                        onTogglePspSimpleUiDefault = { next ->
+                            pspSimpleUiOnPpsspp = next
+                            val editor = controllerPrefs.edit()
+                                .putBoolean(
+                                    RnaControllerNetworkBridge.PREF_PSP_SIMPLE_UI_DEFAULT_ON_PPSSPP,
+                                    next
+                                )
+                            if (ppssppDefault) {
+                                editor.putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, next)
+                            } else if (!next) {
+                                editor.putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false)
+                            }
+                            editor.apply()
+                        },
+                        onChangeJoystickSensitivity = { next ->
+                            val stepped = ((next * 10f).toInt() / 10f).coerceIn(0.4f, 2.0f)
+                            joystickSensitivity = stepped
+                            RnaControllerNetworkBridge.saveJoystickSensitivity(controllerPrefs, stepped)
+                        },
+                        onTogglePerfMode = { next ->
+                            perfModeEnabled = next
+                            TvPerformanceMode.setPerformanceMode(context, next)
+                        },
+                        onToggleDarkTheme = onToggleDarkTheme,
+                        onOpenFontPicker = { showFontPickerDialog = true }
+                    )
+                }
             }
         }
     }
@@ -231,9 +399,20 @@ fun MobileCompanionScreen(
                 savedTvIp = RnaControllerNetworkBridge.getSavedTvIp(controllerPrefs).orEmpty()
                 controllerName = RnaControllerNetworkBridge.getSavedPhoneControllerName(context)
                 ppssppDefault = controllerPrefs.getBoolean(MOBILE_PREF_XBOX_PPSSPP, false)
-                pspLayoutDefault = controllerPrefs.getBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false)
+                pspSimpleUiOnPpsspp = controllerPrefs.getBoolean(
+                    RnaControllerNetworkBridge.PREF_PSP_SIMPLE_UI_DEFAULT_ON_PPSSPP,
+                    false
+                )
                 joystickSensitivity = RnaControllerNetworkBridge.getSavedJoystickSensitivity(controllerPrefs)
             }
+        )
+    }
+
+    if (showFontPickerDialog) {
+        AppFontPickerDialog(
+            isTv = false,
+            isDarkTheme = isDarkTheme,
+            onDismiss = { showFontPickerDialog = false }
         )
     }
 
@@ -241,9 +420,9 @@ fun MobileCompanionScreen(
         var draftName by remember(controllerName) { mutableStateOf(controllerName) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            containerColor = MobileSurface,
-            titleContentColor = MobileTextPrimary,
-            textContentColor = MobileTextSecondary,
+            containerColor = palette.surface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
             shape = RoundedCornerShape(22.dp),
             title = {
                 Text(
@@ -258,13 +437,13 @@ fun MobileCompanionScreen(
                     value = draftName,
                     onValueChange = { draftName = it.take(28) },
                     singleLine = true,
-                    placeholder = { Text("Phone Remote", color = MobileTextMuted) },
+                    placeholder = { Text("RNA Remote", color = palette.textMuted) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = MobileTextPrimary,
-                        unfocusedTextColor = MobileTextPrimary,
-                        focusedBorderColor = CyanPrimary,
-                        unfocusedBorderColor = MobileBorder,
-                        cursorColor = CyanPrimary
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.borderStrong,
+                        cursorColor = palette.accent
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -280,8 +459,8 @@ fun MobileCompanionScreen(
                         showRenameDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = CyanPrimary,
-                        contentColor = MobileCanvas
+                        containerColor = palette.accent,
+                        contentColor = palette.onAccent
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("mobile_rename_save_btn")
@@ -291,7 +470,7 @@ fun MobileCompanionScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showRenameDialog = false }) {
-                    Text("Cancel", color = MobileTextSecondary, fontFamily = BodyFontFamily)
+                    Text("Cancel", color = palette.textSecondary, fontFamily = BodyFontFamily)
                 }
             }
         )
@@ -300,76 +479,84 @@ fun MobileCompanionScreen(
 
 @Composable
 private fun MobileCompanionTopBar(
+    palette: MobilePalette,
     isConnected: Boolean,
     savedTvIp: String
 ) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .statusBarsPadding(),
+        contentAlignment = Alignment.Center
     ) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MobileSurfaceElevated,
-                border = BorderStroke(1.dp, MobileBorder),
-                modifier = Modifier.size(36.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
-                    contentDescription = "RNA. TV",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                )
-            }
-            Text(
-                text = "RNA.",
-                color = MobileTextPrimary,
-                fontFamily = DisplayFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 22.sp,
-                letterSpacing = (-0.5).sp
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = MobileSurface,
-            border = BorderStroke(
-                1.dp,
-                if (isConnected) EmeraldSuccess.copy(alpha = 0.45f) else MobileBorder
-            )
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (isConnected) EmeraldSuccess else MobileTextMuted)
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
+                        contentDescription = "RNA. TV",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                    )
+                }
                 Text(
-                    text = when {
-                        isConnected -> "CONNECTED"
-                        savedTvIp.isNotBlank() -> "PAIRED"
-                        else -> "STANDBY"
-                    },
-                    color = if (isConnected) EmeraldSuccess else MobileTextSecondary,
-                    fontFamily = MonoFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 10.5.sp,
-                    letterSpacing = 1.sp
+                    text = "RNA.",
+                    color = palette.textPrimary,
+                    fontFamily = DisplayFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 22.sp,
+                    letterSpacing = (-0.5).sp
                 )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = palette.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (isConnected) EmeraldSuccess.copy(alpha = 0.5f) else palette.border
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) EmeraldSuccess else palette.textMuted)
+                    )
+                    Text(
+                        text = when {
+                            isConnected -> "CONNECTED"
+                            savedTvIp.isNotBlank() -> "PAIRED"
+                            else -> "STANDBY"
+                        },
+                        color = if (isConnected) EmeraldSuccess else palette.textSecondary,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 1.sp
+                    )
+                }
             }
         }
     }
@@ -377,62 +564,65 @@ private fun MobileCompanionTopBar(
 
 @Composable
 private fun MobileHomeTab(
+    palette: MobilePalette,
     isConnected: Boolean,
-    statusMessage: String,
     savedTvIp: String,
     controllerName: String,
+    ppssppDefault: Boolean,
+    pspSimpleUiOnPpsspp: Boolean,
     onLaunchRemote: () -> Unit,
     onEditName: () -> Unit,
     onDisconnect: () -> Unit
 ) {
+    val activePresetLabel = when {
+        ppssppDefault && pspSimpleUiOnPpsspp -> "PPSSPP · PSP UI"
+        ppssppDefault -> "PPSSPP"
+        else -> "XBOX"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
-        ) {
-            // Editorial Headline
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "TV Companion",
-                    color = MobileTextPrimary,
-                    fontFamily = DisplayFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 34.sp,
-                    lineHeight = 38.sp,
-                    letterSpacing = (-0.9).sp
-                )
-                Text(
-                    text = when {
-                        isConnected && savedTvIp.isNotBlank() -> "Live session on $savedTvIp"
-                        isConnected -> statusMessage.ifBlank { "Connected to your RNA. TV" }
-                        savedTvIp.isNotBlank() -> "Saved TV · $savedTvIp"
-                        else -> "Control your TV and play in Xbox or PPSSPP mode"
-                    },
-                    color = MobileTextSecondary,
-                    fontFamily = BodyFontFamily,
-                    fontSize = 14.5.sp,
-                    lineHeight = 20.sp
-                )
-            }
+        Spacer(modifier = Modifier.height(6.dp))
 
-            // Primary Hero Launch Remote Card
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MobileSurface,
-                border = BorderStroke(1.dp, MobileBorder),
-                modifier = Modifier.fillMaxWidth()
+        // Large Primary Launch Remote Button
+        Surface(
+            onClick = onLaunchRemote,
+            shape = RoundedCornerShape(30.dp),
+            color = palette.accent,
+            contentColor = palette.onAccent,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 210.dp)
+                .testTag("mobile_launch_remote_btn")
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.24f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.85f, size.height * 0.18f),
+                                radius = size.width * 0.72f
+                            ),
+                            radius = size.width * 0.72f,
+                            center = Offset(size.width * 0.85f, size.height * 0.18f)
+                        )
+                    }
+                    .padding(26.dp)
             ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(26.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -441,159 +631,62 @@ private fun MobileHomeTab(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(MobileSurfaceElevated),
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(palette.onAccent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SettingsRemote,
-                                contentDescription = null,
-                                tint = CyanPrimary,
-                                modifier = Modifier.size(28.dp)
+                                contentDescription = "Launch TV Remote",
+                                tint = palette.onAccent,
+                                modifier = Modifier.size(34.dp)
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MobileCapabilityTag("REMOTE")
-                            MobileCapabilityTag("GAMEPAD")
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = palette.onAccent.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = activePresetLabel,
+                                color = palette.onAccent,
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                letterSpacing = 0.9.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
                         }
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Wireless Remote & Controller",
-                            color = MobileTextPrimary,
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 21.sp,
-                            letterSpacing = (-0.3).sp
-                        )
-                        Text(
-                            text = "Navigate your TV, adjust volume, launch apps, or rotate to landscape for Xbox and PPSSPP gameplay.",
-                            color = MobileTextSecondary,
-                            fontFamily = BodyFontFamily,
-                            fontSize = 13.5.sp,
-                            lineHeight = 19.sp
-                        )
-                    }
-
-                    Button(
-                        onClick = onLaunchRemote,
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CyanPrimary,
-                            contentColor = MobileCanvas
-                        ),
-                        contentPadding = PaddingValues(vertical = 16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .testTag("mobile_launch_remote_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SettingsRemote,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = if (isConnected) "Open Active Remote" else "Launch TV Remote",
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            letterSpacing = (-0.2).sp
-                        )
-                    }
-                }
-            }
-
-            // Secondary Device Status Card
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MobileSurface,
-                border = BorderStroke(1.dp, MobileBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
                     ) {
+                        Text(
+                            text = if (isConnected) "Open\nRemote" else "Launch\nTV Remote",
+                            color = palette.onAccent,
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 34.sp,
+                            lineHeight = 36.sp,
+                            letterSpacing = (-1.0).sp
+                        )
+
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(MobileSurfaceElevated),
+                                .background(palette.onAccent),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Wifi,
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
-                                tint = if (isConnected) EmeraldSuccess else MobileTextSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = controllerName,
-                                color = MobileTextPrimary,
-                                fontFamily = BodyFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (savedTvIp.isNotBlank()) savedTvIp else "Not paired yet",
-                                color = MobileTextMuted,
-                                fontFamily = MonoFontFamily,
-                                fontSize = 11.5.sp
-                            )
-                        }
-                    }
-
-                    if (isConnected) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MobileSurfaceElevated,
-                            border = BorderStroke(1.dp, MobileBorder),
-                            modifier = Modifier
-                                .clickable { onDisconnect() }
-                                .testTag("mobile_disconnect_tv_btn")
-                        ) {
-                            Text(
-                                text = "Disconnect",
-                                color = Color(0xFFF87171),
-                                fontFamily = BodyFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MobileSurfaceElevated,
-                            border = BorderStroke(1.dp, MobileBorder),
-                            modifier = Modifier
-                                .clickable { onEditName() }
-                                .testTag("mobile_edit_device_name_btn")
-                        ) {
-                            Text(
-                                text = "Rename",
-                                color = MobileTextSecondary,
-                                fontFamily = BodyFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                tint = palette.accent,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }
@@ -601,46 +694,544 @@ private fun MobileHomeTab(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        // Compact Paired Device Card
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(palette.surfaceElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Wifi,
+                            contentDescription = null,
+                            tint = if (isConnected) EmeraldSuccess else palette.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = controllerName,
+                            color = palette.textPrimary,
+                            fontFamily = BodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (savedTvIp.isNotBlank()) savedTvIp else "Not paired",
+                            color = palette.textMuted,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                if (isConnected) {
+                    Surface(
+                        onClick = onDisconnect,
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .testTag("mobile_disconnect_tv_btn")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "Disconnect",
+                                color = palette.danger,
+                                fontFamily = BodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        onClick = onEditName,
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .testTag("mobile_edit_device_name_btn")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "Rename",
+                                color = palette.textSecondary,
+                                fontFamily = BodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun MobileCapabilityTag(label: String) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MobileSurfaceElevated,
-        border = BorderStroke(1.dp, MobileBorder)
+private fun MobileUpdatesTab(
+    palette: MobilePalette,
+    updateNotes: String,
+    isFetchingNotes: Boolean,
+    downloadStatus: ApkDownloadStatus,
+    onOpenFDroid: () -> Unit,
+    onCheckAndDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstallApk: (java.io.File) -> Unit,
+    onDeleteApk: (java.io.File) -> Unit,
+    onOpenInstallPermission: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("mobile_updates_list"),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Text(
-            text = label,
-            color = MobileTextSecondary,
-            fontFamily = MonoFontFamily,
-            fontWeight = FontWeight.Medium,
-            fontSize = 10.sp,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Updates",
+                    color = palette.textPrimary,
+                    fontFamily = DisplayFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 32.sp,
+                    letterSpacing = (-0.8).sp
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border)
+                ) {
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        color = palette.accent,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        if (BuildConfig.IS_FDROID) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(palette.surfaceElevated),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SystemUpdateAlt,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "F-Droid",
+                                    color = palette.textPrimary,
+                                    fontFamily = DisplayFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 19.sp
+                                )
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    color = palette.textSecondary,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = onOpenFDroid,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accent,
+                                contentColor = palette.onAccent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .testTag("mobile_open_fdroid_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Open F-Droid",
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Direct / GitHub updater card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.surfaceElevated),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = when (downloadStatus) {
+                                            is ApkDownloadStatus.Completed -> Icons.Default.CheckCircle
+                                            is ApkDownloadStatus.Error -> Icons.Default.CloudOff
+                                            else -> Icons.Default.CloudDownload
+                                        },
+                                        contentDescription = null,
+                                        tint = when (downloadStatus) {
+                                            is ApkDownloadStatus.Completed -> EmeraldSuccess
+                                            is ApkDownloadStatus.Error -> palette.danger
+                                            else -> palette.accent
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "RNA. TV",
+                                        color = palette.textPrimary,
+                                        fontFamily = DisplayFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 19.sp
+                                    )
+                                    Text(
+                                        text = when (downloadStatus) {
+                                            is ApkDownloadStatus.Idle -> "Installed v${BuildConfig.VERSION_NAME}"
+                                            is ApkDownloadStatus.Downloading -> "Downloading update"
+                                            is ApkDownloadStatus.Completed -> String.format(
+                                                Locale.US,
+                                                "Ready · %.1f MB",
+                                                downloadStatus.downloadedMb
+                                            )
+                                            is ApkDownloadStatus.Error -> downloadStatus.message
+                                        },
+                                        color = when (downloadStatus) {
+                                            is ApkDownloadStatus.Completed -> EmeraldSuccess
+                                            is ApkDownloadStatus.Error -> palette.danger
+                                            else -> palette.textSecondary
+                                        },
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        when (downloadStatus) {
+                            is ApkDownloadStatus.Downloading -> {
+                                val pct = (downloadStatus.progressFraction * 100f).toInt().coerceIn(0, 100)
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    LinearProgressIndicator(
+                                        progress = { downloadStatus.progressFraction },
+                                        color = palette.accent,
+                                        trackColor = palette.surfaceElevated,
+                                        strokeCap = StrokeCap.Round,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(50))
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "%.1f / %.1f MB",
+                                                downloadStatus.downloadedMb,
+                                                downloadStatus.totalMb
+                                            ),
+                                            color = palette.textSecondary,
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 11.5.sp
+                                        )
+                                        Text(
+                                            text = "$pct%",
+                                            color = palette.accent,
+                                            fontFamily = MonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = onCancelDownload,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, palette.borderStrong),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = palette.textPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("mobile_cancel_download_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Cancel",
+                                        fontFamily = BodyFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.5.sp
+                                    )
+                                }
+                            }
+
+                            is ApkDownloadStatus.Completed -> {
+                                Button(
+                                    onClick = { onInstallApk(downloadStatus.apkFile) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldSuccess,
+                                        contentColor = Color(0xFF04140B)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("mobile_install_update_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.InstallMobile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Install Update",
+                                        fontFamily = DisplayFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onOpenInstallPermission,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, palette.border),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = palette.textSecondary
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("mobile_install_permission_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Security,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Permission",
+                                            fontFamily = BodyFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onDeleteApk(downloadStatus.apkFile) },
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, palette.border),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = palette.danger
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("mobile_delete_apk_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Delete",
+                                            fontFamily = BodyFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            is ApkDownloadStatus.Idle,
+                            is ApkDownloadStatus.Error -> {
+                                Button(
+                                    onClick = onCheckAndDownload,
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.onAccent
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("mobile_check_update_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (downloadStatus is ApkDownloadStatus.Error) {
+                                            Icons.Default.Refresh
+                                        } else {
+                                            Icons.Default.SystemUpdateAlt
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (downloadStatus is ApkDownloadStatus.Error) {
+                                            "Retry Update"
+                                        } else {
+                                            "Check & Download"
+                                        },
+                                        fontFamily = DisplayFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (updateNotes.isNotBlank() || isFetchingNotes) {
+                item {
+                    MobileSettingsSection(palette = palette, title = "RELEASE NOTES") {
+                        Text(
+                            text = if (isFetchingNotes && updateNotes.isBlank()) "Loading…" else updateNotes,
+                            color = palette.textSecondary,
+                            fontFamily = BodyFontFamily,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(12.dp)) }
     }
 }
 
 @Composable
 private fun MobileSettingsTab(
+    palette: MobilePalette,
     controllerName: String,
     savedTvIp: String,
     ppssppDefault: Boolean,
-    pspLayoutDefault: Boolean,
+    pspSimpleUiOnPpsspp: Boolean,
     joystickSensitivity: Float,
     perfModeEnabled: Boolean,
     isDarkTheme: Boolean,
     onEditName: () -> Unit,
     onForgetTv: () -> Unit,
-    onTogglePpsspp: (Boolean) -> Unit,
-    onTogglePspLayout: (Boolean) -> Unit,
+    onTogglePpssppDefault: (Boolean) -> Unit,
+    onTogglePspSimpleUiDefault: (Boolean) -> Unit,
     onChangeJoystickSensitivity: (Float) -> Unit,
     onTogglePerfMode: (Boolean) -> Unit,
     onToggleDarkTheme: () -> Unit,
-    onOpenTvLauncherMode: () -> Unit
+    onOpenFontPicker: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
@@ -650,54 +1241,48 @@ private fun MobileSettingsTab(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Settings",
-                    color = MobileTextPrimary,
-                    fontFamily = DisplayFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 32.sp,
-                    letterSpacing = (-0.8).sp
-                )
-                Text(
-                    text = "Remote preferences, joystick sensitivity, and companion controls",
-                    color = MobileTextSecondary,
-                    fontFamily = BodyFontFamily,
-                    fontSize = 14.sp
-                )
-            }
+            Text(
+                text = "Settings",
+                color = palette.textPrimary,
+                fontFamily = DisplayFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 32.sp,
+                letterSpacing = (-0.8).sp
+            )
         }
 
         // Section 1: Remote & Controller
         item {
-            MobileSettingsSection(title = "REMOTE & CONTROLLER") {
+            MobileSettingsSection(palette = palette, title = "REMOTE & CONTROLLER") {
                 MobileSettingsActionRow(
+                    palette = palette,
                     icon = Icons.Default.Edit,
                     title = "Controller Name",
                     value = controllerName,
                     onClick = onEditName,
                     testTag = "mobile_settings_rename_row"
                 )
-                HorizontalDivider(color = MobileBorder, thickness = 1.dp)
+                HorizontalDivider(color = palette.border, thickness = 1.dp)
                 MobileSettingsToggleRow(
+                    palette = palette,
                     icon = Icons.Default.SportsEsports,
-                    title = "PPSSPP Button Mapping",
-                    subtitle = "Enable PPSSPP keymap automatically in controller mode",
+                    title = "PPSSPP Mode Default",
                     checked = ppssppDefault,
-                    onCheckedChange = onTogglePpsspp,
+                    onCheckedChange = onTogglePpssppDefault,
                     testTag = "mobile_settings_ppsspp_toggle"
                 )
-                HorizontalDivider(color = MobileBorder, thickness = 1.dp)
+                HorizontalDivider(color = palette.border, thickness = 1.dp)
                 MobileSettingsToggleRow(
+                    palette = palette,
                     icon = Icons.Default.Gamepad,
-                    title = "PSP Handheld Deck Layout",
-                    subtitle = "Start in the clean no-screen PSP layout instead of Xbox",
-                    checked = pspLayoutDefault,
-                    onCheckedChange = onTogglePspLayout,
+                    title = "Simple PSP UI on PPSSPP",
+                    checked = pspSimpleUiOnPpsspp,
+                    onCheckedChange = onTogglePspSimpleUiDefault,
                     testTag = "mobile_settings_psp_layout_toggle"
                 )
-                HorizontalDivider(color = MobileBorder, thickness = 1.dp)
-                // Customizable Default Joystick Sensitivity Slider (0.4x – 2.0x)
+                HorizontalDivider(color = palette.border, thickness = 1.dp)
+
+                // Joystick Sensitivity Slider (0.4x – 2.0x)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -718,24 +1303,16 @@ private fun MobileSettingsTab(
                             Icon(
                                 imageVector = Icons.Default.Tune,
                                 contentDescription = null,
-                                tint = CyanPrimary,
+                                tint = palette.accent,
                                 modifier = Modifier.size(20.dp)
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Joystick Sensitivity",
-                                    color = MobileTextPrimary,
-                                    fontFamily = BodyFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 15.sp
-                                )
-                                Text(
-                                    text = "Controls Xbox sticks and PSP analog nub speed",
-                                    color = MobileTextSecondary,
-                                    fontFamily = BodyFontFamily,
-                                    fontSize = 12.sp
-                                )
-                            }
+                            Text(
+                                text = "Joystick Sensitivity",
+                                color = palette.textPrimary,
+                                fontFamily = BodyFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp
+                            )
                         }
 
                         Row(
@@ -744,28 +1321,28 @@ private fun MobileSettingsTab(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = MobileSurfaceElevated,
-                                border = BorderStroke(1.dp, MobileBorder)
+                                color = palette.surfaceElevated,
+                                border = BorderStroke(1.dp, palette.border)
                             ) {
                                 Text(
-                                    text = String.format(java.util.Locale.US, "%.1fx", joystickSensitivity),
-                                    color = CyanPrimary,
+                                    text = String.format(Locale.US, "%.1fx", joystickSensitivity),
+                                    color = palette.accent,
                                     fontFamily = MonoFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
-                            if (kotlin.math.abs(joystickSensitivity - 1.0f) > 0.04f) {
+                            if (abs(joystickSensitivity - 1.0f) > 0.04f) {
                                 Text(
                                     text = "Reset",
-                                    color = MobileTextSecondary,
+                                    color = palette.textSecondary,
                                     fontFamily = BodyFontFamily,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 12.sp,
                                     modifier = Modifier
                                         .clickable { onChangeJoystickSensitivity(1.0f) }
-                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                        .padding(horizontal = 6.dp, vertical = 6.dp)
                                         .testTag("mobile_settings_joystick_reset_btn")
                                 )
                             }
@@ -778,9 +1355,9 @@ private fun MobileSettingsTab(
                         valueRange = 0.4f..2.0f,
                         steps = 15,
                         colors = SliderDefaults.colors(
-                            thumbColor = CyanPrimary,
-                            activeTrackColor = CyanPrimary,
-                            inactiveTrackColor = MobileSurfaceElevated
+                            thumbColor = palette.accent,
+                            activeTrackColor = palette.accent,
+                            inactiveTrackColor = palette.surfaceElevated
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -792,32 +1369,34 @@ private fun MobileSettingsTab(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "0.4x Precise",
-                            color = MobileTextMuted,
+                            text = "0.4x",
+                            color = palette.textMuted,
                             fontFamily = MonoFontFamily,
-                            fontSize = 10.sp
+                            fontSize = 10.5.sp
                         )
                         Text(
-                            text = "1.0x Balanced",
-                            color = MobileTextMuted,
+                            text = "1.0x",
+                            color = palette.textMuted,
                             fontFamily = MonoFontFamily,
-                            fontSize = 10.sp
+                            fontSize = 10.5.sp
                         )
                         Text(
-                            text = "2.0x Fast",
-                            color = MobileTextMuted,
+                            text = "2.0x",
+                            color = palette.textMuted,
                             fontFamily = MonoFontFamily,
-                            fontSize = 10.sp
+                            fontSize = 10.5.sp
                         )
                     }
                 }
+
                 if (savedTvIp.isNotBlank()) {
-                    HorizontalDivider(color = MobileBorder, thickness = 1.dp)
+                    HorizontalDivider(color = palette.border, thickness = 1.dp)
                     MobileSettingsActionRow(
+                        palette = palette,
                         icon = Icons.Default.LinkOff,
                         title = "Forget Saved TV",
                         value = savedTvIp,
-                        accentColor = Color(0xFFF87171),
+                        accentColor = palette.danger,
                         onClick = onForgetTv,
                         testTag = "mobile_settings_forget_tv_row"
                     )
@@ -825,44 +1404,46 @@ private fun MobileSettingsTab(
             }
         }
 
-        // Section 2: Performance & Appearance
+        // Section 2: App
         item {
-            MobileSettingsSection(title = "DISPLAY & PERFORMANCE") {
+            val currentFont = AppFontManager.selectedOption
+            val currentFontFamily = remember(currentFont.id) {
+                AppFontManager.getPreviewFontFamily(currentFont)
+            }
+            MobileSettingsSection(palette = palette, title = "APP") {
+                MobileSettingsActionRow(
+                    palette = palette,
+                    icon = Icons.Default.TextFields,
+                    title = "Font",
+                    value = currentFont.displayName,
+                    valueFontFamily = currentFontFamily,
+                    onClick = onOpenFontPicker,
+                    testTag = "mobile_settings_font_row"
+                )
+                HorizontalDivider(color = palette.border, thickness = 1.dp)
                 MobileSettingsToggleRow(
+                    palette = palette,
                     icon = Icons.Default.Speed,
-                    title = "Performance",
-                    subtitle = "Disable animations",
+                    title = "Performance Mode",
                     checked = perfModeEnabled,
                     onCheckedChange = onTogglePerfMode,
                     testTag = "mobile_settings_perf_toggle"
                 )
-                HorizontalDivider(color = MobileBorder, thickness = 1.dp)
+                HorizontalDivider(color = palette.border, thickness = 1.dp)
                 MobileSettingsToggleRow(
+                    palette = palette,
                     icon = if (isDarkTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
                     title = "Dark Theme",
-                    subtitle = "Obsidian dark workspace surfaces",
                     checked = isDarkTheme,
                     onCheckedChange = { onToggleDarkTheme() },
                     testTag = "mobile_settings_theme_toggle"
                 )
-            }
-        }
-
-        // Section 3: TV Mode & Version
-        item {
-            MobileSettingsSection(title = "RNA. TV") {
-                MobileSettingsActionRow(
-                    icon = Icons.Default.Tv,
-                    title = "Open TV Launcher Mode",
-                    value = "Preview",
-                    onClick = onOpenTvLauncherMode,
-                    testTag = "mobile_settings_open_tv_mode"
-                )
-                HorizontalDivider(color = MobileBorder, thickness = 1.dp)
+                HorizontalDivider(color = palette.border, thickness = 1.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 15.dp),
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -873,12 +1454,12 @@ private fun MobileSettingsTab(
                         Icon(
                             imageVector = Icons.Default.Info,
                             contentDescription = null,
-                            tint = MobileTextSecondary,
+                            tint = palette.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = "Version",
-                            color = MobileTextPrimary,
+                            color = palette.textPrimary,
                             fontFamily = BodyFontFamily,
                             fontWeight = FontWeight.Medium,
                             fontSize = 15.sp
@@ -886,7 +1467,7 @@ private fun MobileSettingsTab(
                     }
                     Text(
                         text = "v${BuildConfig.VERSION_NAME}",
-                        color = MobileTextSecondary,
+                        color = palette.textSecondary,
                         fontFamily = MonoFontFamily,
                         fontSize = 12.5.sp
                     )
@@ -894,19 +1475,20 @@ private fun MobileSettingsTab(
             }
         }
 
-        item { Spacer(modifier = Modifier.height(16.dp)) }
+        item { Spacer(modifier = Modifier.height(12.dp)) }
     }
 }
 
 @Composable
 private fun MobileSettingsSection(
+    palette: MobilePalette,
     title: String,
     content: @Composable () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = title,
-            color = MobileTextMuted,
+            color = palette.textMuted,
             fontFamily = MonoFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 11.sp,
@@ -915,8 +1497,8 @@ private fun MobileSettingsSection(
         )
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = MobileSurface,
-            border = BorderStroke(1.dp, MobileBorder),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -928,18 +1510,21 @@ private fun MobileSettingsSection(
 
 @Composable
 private fun MobileSettingsActionRow(
+    palette: MobilePalette,
     icon: ImageVector,
     title: String,
     value: String,
-    accentColor: Color = MobileTextPrimary,
+    accentColor: Color = palette.textPrimary,
+    valueFontFamily: FontFamily = MonoFontFamily,
     onClick: () -> Unit,
     testTag: String
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 54.dp)
             .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 15.dp)
+            .padding(horizontal = 18.dp, vertical = 14.dp)
             .testTag(testTag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -952,7 +1537,7 @@ private fun MobileSettingsActionRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (accentColor == MobileTextPrimary) MobileTextSecondary else accentColor,
+                tint = if (accentColor == palette.textPrimary) palette.textSecondary else accentColor,
                 modifier = Modifier.size(20.dp)
             )
             Text(
@@ -971,16 +1556,16 @@ private fun MobileSettingsActionRow(
         ) {
             Text(
                 text = value,
-                color = MobileTextSecondary,
-                fontFamily = MonoFontFamily,
-                fontSize = 12.sp,
+                color = palette.textSecondary,
+                fontFamily = valueFontFamily,
+                fontSize = if (valueFontFamily == MonoFontFamily) 12.sp else 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MobileTextMuted,
+                tint = palette.textMuted,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -989,9 +1574,9 @@ private fun MobileSettingsActionRow(
 
 @Composable
 private fun MobileSettingsToggleRow(
+    palette: MobilePalette,
     icon: ImageVector,
     title: String,
-    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     testTag: String
@@ -999,8 +1584,9 @@ private fun MobileSettingsToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 18.dp, vertical = 14.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp)
             .testTag(testTag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -1015,34 +1601,27 @@ private fun MobileSettingsToggleRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (checked) CyanPrimary else MobileTextSecondary,
+                tint = if (checked) palette.accent else palette.textSecondary,
                 modifier = Modifier.size(20.dp)
             )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    color = MobileTextPrimary,
-                    fontFamily = BodyFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 15.sp
-                )
-                Text(
-                    text = subtitle,
-                    color = MobileTextSecondary,
-                    fontFamily = BodyFontFamily,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp
-                )
-            }
+            Text(
+                text = title,
+                color = palette.textPrimary,
+                fontFamily = BodyFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = MobileCanvas,
-                checkedTrackColor = CyanPrimary,
-                uncheckedThumbColor = MobileTextSecondary,
-                uncheckedTrackColor = MobileSurfaceElevated
+                checkedThumbColor = palette.onAccent,
+                checkedTrackColor = palette.accent,
+                uncheckedThumbColor = palette.textSecondary,
+                uncheckedTrackColor = palette.surfaceElevated
             )
         )
     }
@@ -1050,23 +1629,25 @@ private fun MobileSettingsToggleRow(
 
 @Composable
 private fun MobileCompanionBottomBar(
+    palette: MobilePalette,
     activeTab: Int,
     onSelectTab: (Int) -> Unit
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MobileCanvas)
+            .background(palette.canvas)
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = MobileSurface,
-            border = BorderStroke(1.dp, MobileBorder),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 560.dp)
                 .testTag("mobile_bottom_bar")
         ) {
             Row(
@@ -1076,6 +1657,7 @@ private fun MobileCompanionBottomBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 MobileNavPill(
+                    palette = palette,
                     label = "Home",
                     icon = Icons.Default.Home,
                     selected = activeTab == 0,
@@ -1084,10 +1666,20 @@ private fun MobileCompanionBottomBar(
                     modifier = Modifier.weight(1f)
                 )
                 MobileNavPill(
-                    label = "Settings",
-                    icon = Icons.Default.Settings,
+                    palette = palette,
+                    label = "Updates",
+                    icon = Icons.Default.SystemUpdateAlt,
                     selected = activeTab == 1,
                     onClick = { onSelectTab(1) },
+                    testTag = "nav_tab_updates",
+                    modifier = Modifier.weight(1f)
+                )
+                MobileNavPill(
+                    palette = palette,
+                    label = "Settings",
+                    icon = Icons.Default.Settings,
+                    selected = activeTab == 2,
+                    onClick = { onSelectTab(2) },
                     testTag = "nav_tab_settings",
                     modifier = Modifier.weight(1f)
                 )
@@ -1098,6 +1690,7 @@ private fun MobileCompanionBottomBar(
 
 @Composable
 private fun MobileNavPill(
+    palette: MobilePalette,
     label: String,
     icon: ImageVector,
     selected: Boolean,
@@ -1106,12 +1699,12 @@ private fun MobileNavPill(
     modifier: Modifier = Modifier
 ) {
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(18.dp),
-        color = if (selected) MobileSurfaceElevated else Color.Transparent,
-        border = if (selected) BorderStroke(1.dp, Color(0x28FFFFFF)) else null,
+        color = if (selected) palette.surfaceElevated else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, palette.borderStrong) else null,
         modifier = modifier
             .height(48.dp)
-            .clickable { onClick() }
             .testTag(testTag)
     ) {
         Row(
@@ -1122,16 +1715,18 @@ private fun MobileNavPill(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (selected) CyanPrimary else MobileTextMuted,
-                modifier = Modifier.size(20.dp)
+                tint = if (selected) palette.accent else palette.textMuted,
+                modifier = Modifier.size(19.dp)
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
-                color = if (selected) MobileTextPrimary else MobileTextSecondary,
+                color = if (selected) palette.textPrimary else palette.textMuted,
                 fontFamily = BodyFontFamily,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 14.sp
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

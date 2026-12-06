@@ -113,6 +113,16 @@ class RnaTvInputMethodService : InputMethodService() {
         composeLifecycleOwner.onCreate()
     }
 
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        activeInstance = this
+        if (!restarting) {
+            heldKeyDownTimes.clear()
+        }
+    }
+
+    fun hasActiveInputConnection(): Boolean = currentInputConnection != null
+
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onEvaluateInputViewShown(): Boolean {
@@ -580,9 +590,11 @@ class RnaTvInputMethodService : InputMethodService() {
     }
 
     /**
-     * Dispatches a true held ACTION_DOWN or ACTION_UP hardware KeyEvent via InputConnection.
-     * Used by PPSSPP mode so players can hold buttons (Cross/Circle/L/R/D-Pad/Analog I-J-K-L)
-     * smoothly without premature 15ms auto-releases.
+     * Dispatches a true held ACTION_DOWN or ACTION_UP virtual-keyboard KeyEvent via InputConnection.
+     * Uses KeyCharacterMap.VIRTUAL_KEYBOARD (-1) and FLAG_SOFT_KEYBOARD | FLAG_KEEP_TOUCH_MODE
+     * (matching AOSP InputMethodService.sendDownUpKeyEvents) so PPSSPP's NativeActivity and
+     * Control Mapping screen reliably receive clean KBD_* signals (kbd.Up, kbd.Down, kbd.Z, etc.)
+     * in both Xbox (PPSSPP ON) and PSP handheld layouts.
      */
     fun injectHardwareKeyAction(
         keyCode: Int,
@@ -591,7 +603,13 @@ class RnaTvInputMethodService : InputMethodService() {
         bypassImeToggle: Boolean = false
     ): Boolean {
         if (!bypassImeToggle && !RnaKeyLinksRegistry.isControllerOverKeyboardImeEnabled(this)) return false
-        val ic = currentInputConnection ?: return false
+        val ic = currentInputConnection
+        if (ic == null) {
+            if (isDown) {
+                runCatching { sendDownUpKeyEvents(keyCode) }
+            }
+            return false
+        }
         return try {
             val now = SystemClock.uptimeMillis()
             val downTime = if (isDown) {
@@ -617,11 +635,18 @@ class RnaTvInputMethodService : InputMethodService() {
                 0,
                 KeyCharacterMap.VIRTUAL_KEYBOARD,
                 0,
-                KeyEvent.FLAG_FROM_SYSTEM,
+                KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
                 source
             )
-            ic.sendKeyEvent(ev)
+            val sent = ic.sendKeyEvent(ev)
+            if (!sent && isDown) {
+                runCatching { sendDownUpKeyEvents(keyCode) }
+            }
+            sent
         } catch (_: Exception) {
+            if (isDown) {
+                runCatching { sendDownUpKeyEvents(keyCode) }
+            }
             false
         }
     }
@@ -644,7 +669,7 @@ class RnaTvInputMethodService : InputMethodService() {
                 0,
                 KeyCharacterMap.VIRTUAL_KEYBOARD,
                 0,
-                KeyEvent.FLAG_FROM_SYSTEM,
+                KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
                 InputDevice.SOURCE_GAMEPAD or InputDevice.SOURCE_KEYBOARD
             )
             val up = KeyEvent(
@@ -656,7 +681,7 @@ class RnaTvInputMethodService : InputMethodService() {
                 0,
                 KeyCharacterMap.VIRTUAL_KEYBOARD,
                 0,
-                KeyEvent.FLAG_FROM_SYSTEM,
+                KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
                 InputDevice.SOURCE_GAMEPAD or InputDevice.SOURCE_KEYBOARD
             )
             val sentDown = ic.sendKeyEvent(down)

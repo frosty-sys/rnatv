@@ -68,7 +68,10 @@ import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import com.example.ui.theme.AppFontManager
+import com.example.ui.theme.AppFontPickerDialog
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.ViewCarousel
@@ -1755,6 +1758,7 @@ internal fun UltraLiteControlPanelDialog(
         mutableStateOf(RnaKeyLinksRegistry.isControllerOverKeyboardImeEnabled(context))
     }
     var isTestingNetwork by remember { mutableStateOf(false) }
+    var showFontPickerDialog by remember { mutableStateOf(false) }
     var downloadMbps by remember { mutableStateOf<Double?>(null) }
     var latencyMs by remember { mutableStateOf<Long?>(null) }
     var localIpAddress by remember { mutableStateOf("...") }
@@ -1956,6 +1960,60 @@ internal fun UltraLiteControlPanelDialog(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            item {
+                                val currentFont = AppFontManager.selectedOption
+                                val currentFontFamily = remember(currentFont.id) {
+                                    AppFontManager.getPreviewFontFamily(currentFont)
+                                }
+                                var fontFocused by remember { mutableStateOf(false) }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .ultraGpuFocusScale(fontFocused, 1.02f)
+                                        .height(58.dp)
+                                        .clip(LiteCardShape)
+                                        .background(if (fontFocused) CyanPrimary else LiteBg)
+                                        .border(
+                                            width = if (fontFocused) 1.5.dp else 1.dp,
+                                            color = if (fontFocused) Color.White else LiteBorder,
+                                            shape = LiteCardShape
+                                        )
+                                        .onFocusChanged { fontFocused = it.isFocused }
+                                        .clickable { showFontPickerDialog = true }
+                                        .padding(horizontal = 14.dp)
+                                        .testTag("tv_home_settings_font_btn"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.TextFields,
+                                            contentDescription = null,
+                                            tint = if (fontFocused) LiteTextDark else CyanPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "Font",
+                                            color = if (fontFocused) LiteTextDark else LiteTextPrimary,
+                                            fontFamily = BodyFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp
+                                        )
+                                    }
+                                    Text(
+                                        text = currentFont.displayName,
+                                        color = if (fontFocused) LiteTextDark else CyanPrimary,
+                                        fontFamily = currentFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             item {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     LiteToggleTile(
@@ -2404,6 +2462,14 @@ internal fun UltraLiteControlPanelDialog(
                 }
             }
         }
+    }
+
+    if (showFontPickerDialog) {
+        AppFontPickerDialog(
+            isTv = true,
+            isDarkTheme = true,
+            onDismiss = { showFontPickerDialog = false }
+        )
     }
 }
 

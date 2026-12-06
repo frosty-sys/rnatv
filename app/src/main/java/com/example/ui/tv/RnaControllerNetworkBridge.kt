@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -192,6 +193,14 @@ object XboxButtonBits {
         KeyEvent.KEYCODE_L
     )
 
+    // PPSSPP Right Stick / Camera keyboard directions for Xbox layout (Up=Num8, Down=Num2, Left=Num4, Right=Num6)
+    val ppssppRightAnalogDirKeyCodes: IntArray = intArrayOf(
+        KeyEvent.KEYCODE_NUMPAD_8,
+        KeyEvent.KEYCODE_NUMPAD_2,
+        KeyEvent.KEYCODE_NUMPAD_4,
+        KeyEvent.KEYCODE_NUMPAD_6
+    )
+
     // Generic hardware gamepad buttons (BUTTON_1 .. BUTTON_16) recognized by PPSSPP, RetroArch, and TV Quick Actions Pro
     val bitToGenericButtonKeyCode: Map<Int, Int> = mapOf(
         BIT_A to KeyEvent.KEYCODE_BUTTON_1,
@@ -319,6 +328,8 @@ object RnaControllerNetworkBridge {
     private val previousSlotFrames = ConcurrentHashMap<Int, XboxGamepadFrame>()
     private val lastAnalogNavTimestamp = ConcurrentHashMap<Int, Long>()
     private val previousPpssppAnalogMask = ConcurrentHashMap<Int, Int>()
+    private val previousPpssppRightAnalogMask = ConcurrentHashMap<Int, Int>()
+    private val ppssppKeyDownTimes = ConcurrentHashMap<Int, Long>()
 
     private fun extractValidIpv4Octet(ip: String?): Int? {
         if (ip.isNullOrBlank() || ip == "127.0.0.1" || ip == "Detecting...") return null
@@ -1219,11 +1230,17 @@ object RnaControllerNetworkBridge {
         keyCode: Int,
         isDown: Boolean,
         now: Long,
-        spoofedDeviceId: Int,
+        ctx: Context?,
         fgAct: Activity?,
         ime: com.example.RnaTvInputMethodService?
     ) {
         val action = if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        val downTime = if (isDown) {
+            ppssppKeyDownTimes[keyCode] = now
+            now
+        } else {
+            ppssppKeyDownTimes.remove(keyCode) ?: now
+        }
         val isDpad = keyCode == KeyEvent.KEYCODE_DPAD_UP ||
             keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
             keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
@@ -1234,16 +1251,19 @@ object RnaControllerNetworkBridge {
             InputDevice.SOURCE_KEYBOARD
         }
 
+        // Always emit with KeyCharacterMap.VIRTUAL_KEYBOARD (-1) and virtual keyboard flags
+        // so PPSSPP's Control Mapping & games see authentic remappable KBD_* signals
+        // (kbd.Up, kbd.Down, kbd.Left, kbd.Right, kbd.Z, kbd.X, kbd.A, kbd.S, kbd.Q, kbd.W, etc.).
         val keyEvent = KeyEvent(
-            now,
+            downTime,
             now,
             action,
             keyCode,
             0,
             0,
-            spoofedDeviceId,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
             0,
-            KeyEvent.FLAG_FROM_SYSTEM,
+            KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
             source
         )
 
@@ -1255,7 +1275,7 @@ object RnaControllerNetworkBridge {
                 }
             }
         } else {
-            // Deliver a single clean, holdable ACTION_DOWN / ACTION_UP KeyEvent to PPSSPP.
+            // Deliver a clean, holdable ACTION_DOWN / ACTION_UP virtual-keyboard KeyEvent to PPSSPP.
             // Never trigger AccessibilityService Back/Click/Scroll so Circle/Select/L/R never exit PPSSPP.
             val imeHandled = ime?.injectHardwareKeyAction(
                 keyCode = keyCode,
@@ -1263,8 +1283,11 @@ object RnaControllerNetworkBridge {
                 isGamepad = false,
                 bypassImeToggle = true
             ) == true
+            val imeBound = ime != null &&
+                ime.hasActiveInputConnection() &&
+                (ctx == null || com.example.RnaTvInputMethodService.isDefaultSystemIme(ctx))
             injectInputEventViaInputManager(keyEvent)
-            if (!imeHandled && isDown) {
+            if (isDown && (!imeHandled || !imeBound)) {
                 dispatchShellInputKeyEventAsync(keyCode)
             }
         }
@@ -1297,6 +1320,11 @@ object RnaControllerNetworkBridge {
             val service = RnaHomeInterceptorService.instance
             val ime = com.example.RnaTvInputMethodService.instance
             val now = SystemClock.uptimeMillis()
+            val customOverrides = if (prevFrame.isPpssppMode || newFrame.isPpssppMode) {
+                RnaKeyLinksRegistry.getCustomOverrides(ctx)
+            } else {
+                emptyMap()
+            }
 
             // If user just toggled PPSSPP mode OFF, cleanly release any held PPSSPP analog or button keys
             if (prevFrame.isPpssppMode && !newFrame.isPpssppMode) {
@@ -1307,19 +1335,33 @@ object RnaControllerNetworkBridge {
                             keyCode = XboxButtonBits.ppssppAnalogDirKeyCodes[dirIdx],
                             isDown = false,
                             now = now,
-                            spoofedDeviceId = spoofedDeviceId,
+                            ctx = ctx,
                             fgAct = fgAct,
                             ime = ime
                         )
                     }
                 }
-                for ((bitIndex, ppssppKeyCode) in XboxButtonBits.bitToPpssppKeyCode) {
-                    if (bitIndex != XboxButtonBits.BIT_MODE && prevFrame.isButtonDown(bitIndex)) {
+                val oldRightAnalogMask = previousPpssppRightAnalogMask.remove(slot) ?: 0
+                for (dirIdx in XboxButtonBits.ppssppRightAnalogDirKeyCodes.indices) {
+                    if ((oldRightAnalogMask and (1 shl dirIdx)) != 0) {
                         dispatchPpssppKeyActionOnTv(
-                            keyCode = ppssppKeyCode,
+                            keyCode = XboxButtonBits.ppssppRightAnalogDirKeyCodes[dirIdx],
                             isDown = false,
                             now = now,
-                            spoofedDeviceId = spoofedDeviceId,
+                            ctx = ctx,
+                            fgAct = fgAct,
+                            ime = ime
+                        )
+                    }
+                }
+                for ((bitIndex, defaultPpssppKeyCode) in XboxButtonBits.bitToPpssppKeyCode) {
+                    if (bitIndex != XboxButtonBits.BIT_MODE && prevFrame.isButtonDown(bitIndex)) {
+                        val keyCode = customOverrides[bitIndex] ?: defaultPpssppKeyCode
+                        dispatchPpssppKeyActionOnTv(
+                            keyCode = keyCode,
+                            isDown = false,
+                            now = now,
+                            ctx = ctx,
                             fgAct = fgAct,
                             ime = ime
                         )
@@ -1328,9 +1370,9 @@ object RnaControllerNetworkBridge {
             }
 
             if (newFrame.isPpssppMode) {
-                // ── DEDICATED PPSSPP COMPATIBILITY PIPELINE ──
-                // 1. Diff all 17 buttons and emit a single clean, holdable PPSSPP keycode per button
-                for ((bitIndex, ppssppKeyCode) in XboxButtonBits.bitToPpssppKeyCode) {
+                // ── DEDICATED PPSSPP KBD_* PIPELINE (BOTH XBOX + PSP LAYOUTS) ──
+                // 1. Diff all 17 buttons and emit a clean, holdable VIRTUAL_KEYBOARD KBD_* keycode per button
+                for ((bitIndex, defaultPpssppKeyCode) in XboxButtonBits.bitToPpssppKeyCode) {
                     val wasDown = prevFrame.isPpssppMode && prevFrame.isButtonDown(bitIndex)
                     val isDown = newFrame.isButtonDown(bitIndex)
                     if (wasDown != isDown) {
@@ -1347,18 +1389,19 @@ object RnaControllerNetworkBridge {
                             }
                             continue
                         }
+                        val keyCode = customOverrides[bitIndex] ?: defaultPpssppKeyCode
                         dispatchPpssppKeyActionOnTv(
-                            keyCode = ppssppKeyCode,
+                            keyCode = keyCode,
                             isDown = isDown,
                             now = now,
-                            spoofedDeviceId = spoofedDeviceId,
+                            ctx = ctx,
                             fgAct = fgAct,
                             ime = ime
                         )
                     }
                 }
 
-                // 2. Map Left Analog Stick smoothly to PPSSPP's built-in Analog Stick keys (I=Up, K=Down, J=Left, L=Right)
+                // 2. Map Left Analog Stick / PSP Nub smoothly to PPSSPP's Analog Stick KBD keys (I=Up, K=Down, J=Left, L=Right)
                 //    with responsive deadzone hysteresis (engage >= 0.26f, release < 0.17f) supporting 8-way diagonals & continuous hold.
                 val prevAnalogMask = previousPpssppAnalogMask[slot] ?: 0
                 val upActive = if ((prevAnalogMask and 1) != 0) newFrame.axisY < -0.17f else newFrame.axisY <= -0.26f
@@ -1383,7 +1426,39 @@ object RnaControllerNetworkBridge {
                                 keyCode = XboxButtonBits.ppssppAnalogDirKeyCodes[dirIdx],
                                 isDown = isDirDown,
                                 now = now,
-                                spoofedDeviceId = spoofedDeviceId,
+                                ctx = ctx,
+                                fgAct = fgAct,
+                                ime = ime
+                            )
+                        }
+                    }
+                }
+
+                // 3. Map Right Analog Stick (CAM in Xbox layout) to clean remappable KBD Numpad keys (8/2/4/6)
+                val prevRightMask = previousPpssppRightAnalogMask[slot] ?: 0
+                val rUpActive = if ((prevRightMask and 1) != 0) newFrame.axisRZ < -0.17f else newFrame.axisRZ <= -0.26f
+                val rDownActive = if ((prevRightMask and 2) != 0) newFrame.axisRZ > 0.17f else newFrame.axisRZ >= 0.26f
+                val rLeftActive = if ((prevRightMask and 4) != 0) newFrame.axisZ < -0.17f else newFrame.axisZ <= -0.26f
+                val rRightActive = if ((prevRightMask and 8) != 0) newFrame.axisZ > 0.17f else newFrame.axisZ >= 0.26f
+
+                val nextRightMask =
+                    (if (rUpActive) 1 else 0) or
+                    (if (rDownActive) 2 else 0) or
+                    (if (rLeftActive) 4 else 0) or
+                    (if (rRightActive) 8 else 0)
+
+                if (nextRightMask != prevRightMask) {
+                    previousPpssppRightAnalogMask[slot] = nextRightMask
+                    for (dirIdx in XboxButtonBits.ppssppRightAnalogDirKeyCodes.indices) {
+                        val bit = 1 shl dirIdx
+                        val wasDirDown = (prevRightMask and bit) != 0
+                        val isDirDown = (nextRightMask and bit) != 0
+                        if (wasDirDown != isDirDown) {
+                            dispatchPpssppKeyActionOnTv(
+                                keyCode = XboxButtonBits.ppssppRightAnalogDirKeyCodes[dirIdx],
+                                isDown = isDirDown,
+                                now = now,
+                                ctx = ctx,
                                 fgAct = fgAct,
                                 ime = ime
                             )
@@ -1548,7 +1623,9 @@ object RnaControllerNetworkBridge {
                             fgAct.dispatchGenericMotionEvent(motionEvent)
                         }
                     }
-                } else {
+                } else if (!newFrame.isPpssppMode) {
+                    // In PPSSPP mode, keep external input purely on clean KBD_* virtual keyboard signals
+                    // so PPSSPP Control Mapping never clashes with spoofed joystick device IDs.
                     injectInputEventViaInputManager(motionEvent)
                 }
                 motionEvent.recycle()
@@ -1746,6 +1823,7 @@ object RnaControllerNetworkBridge {
 
     const val PREF_JOYSTICK_SENSITIVITY = "rna_joystick_sensitivity_v1"
     const val PREF_PSP_LAYOUT_ACTIVE = "rna_psp_layout_active_v1"
+    const val PREF_PSP_SIMPLE_UI_DEFAULT_ON_PPSSPP = "rna_psp_simple_ui_default_v1"
 
     fun getSavedJoystickSensitivity(prefs: SharedPreferences): Float {
         return prefs.getFloat(PREF_JOYSTICK_SENSITIVITY, 1.0f).coerceIn(0.4f, 2.0f)
@@ -2511,13 +2589,13 @@ object RnaControllerNetworkBridge {
         val tvIp = activePhoneTvIp.ifBlank { "127.0.0.1" }
         val devId = activePhoneDeviceId.ifBlank { "rna_phone_local" }
         val slot = _phoneAssignedSlot.value.coerceIn(1, 2)
-        val combinedMask = buttonsMask or activePhoneButtonBitmask
+        activePhoneButtonBitmask = buttonsMask
         sendPhoneGamepadFrameUdp(
             tvIp = tvIp,
             deviceId = devId,
             frame = XboxGamepadFrame(
                 slot = slot,
-                buttonBitmask = combinedMask,
+                buttonBitmask = buttonsMask,
                 axisX = lx,
                 axisY = ly,
                 axisZ = rx,
