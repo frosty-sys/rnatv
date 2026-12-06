@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Public
@@ -471,8 +472,10 @@ fun RnaAiTvAppScreen(
     var isThinking by remember { mutableStateOf(false) }
     var thinkingSeconds by remember { mutableIntStateOf(0) }
     var isListeningMic by remember { mutableStateOf(false) }
+    var isPreparingMic by remember { mutableStateOf(false) }
     var liveMicTranscript by remember { mutableStateOf("") }
 
+    var showHistoryPanel by remember { mutableStateOf(false) }
     var showFallbackManagerDialog by remember { mutableStateOf(false) }
     var pendingYouTubeLinkUrl by remember { mutableStateOf<String?>(null) }
 
@@ -485,6 +488,7 @@ fun RnaAiTvAppScreen(
     val listState = rememberLazyListState()
     val inputFieldFocus = remember { FocusRequester() }
     val sendButtonFocus = remember { FocusRequester() }
+    val historyPanelFirstFocus = remember { FocusRequester() }
 
     LaunchedEffect(isThinking) {
         if (isThinking) {
@@ -500,6 +504,7 @@ fun RnaAiTvAppScreen(
 
     LaunchedEffect(Unit) {
         RnaTtsController.preWarm(context)
+        RnaFreeAiRouter.preWarmProviderCatalogs(context)
     }
 
     LaunchedEffect(activeMessages.size, isThinking) {
@@ -595,7 +600,7 @@ fun RnaAiTvAppScreen(
         }
     }
 
-    fun sendUserMessage(rawQuery: String) {
+    fun sendUserMessage(rawQuery: String, autoSpeakReply: Boolean = false) {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty() || isThinking) return
         inputText = ""
@@ -643,6 +648,9 @@ fun RnaAiTvAppScreen(
                 modelUsedBadge = response.modelUsedBadge
             )
             appendMessageToCurrentChat(aiMsg)
+            if (autoSpeakReply) {
+                speakMessageText(response.replyText)
+            }
 
             if (!response.openBrowserUrl.isNullOrBlank()) {
                 delay(260L)
@@ -664,31 +672,71 @@ fun RnaAiTvAppScreen(
         }
     }
 
-    // SpeechRecognizer pipeline for Microphone dictation
+    // Pre-warmed Google SpeechRecognizer pipeline for instant, accurately synced Microphone dictation
     var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var speechSessionSeq by remember { mutableIntStateOf(0) }
     var latestPartialTranscript by remember { mutableStateOf("") }
     var hasSubmittedSpeechForSession by remember { mutableStateOf(false) }
     var silenceAutoSubmitJob by remember { mutableStateOf<Job?>(null) }
     var endOfSpeechFallbackJob by remember { mutableStateOf<Job?>(null) }
+    var micReadyTimeoutJob by remember { mutableStateOf<Job?>(null) }
+
+    val preparedSpeechIntent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+        }
+    }
 
     fun cancelSpeechJobs() {
         silenceAutoSubmitJob?.cancel()
         silenceAutoSubmitJob = null
         endOfSpeechFallbackJob?.cancel()
         endOfSpeechFallbackJob = null
+        micReadyTimeoutJob?.cancel()
+        micReadyTimeoutJob = null
     }
 
-    fun stopMicListening() {
+    fun ensurePreWarmedSpeechRecognizer(forceRecreate: Boolean = false): SpeechRecognizer? {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) return null
+        if (forceRecreate) {
+            runCatching {
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+            }
+            speechRecognizer = null
+        }
+        val existing = speechRecognizer
+        if (existing != null) return existing
+        return runCatching {
+            SpeechRecognizer.createSpeechRecognizer(context).also { created ->
+                speechRecognizer = created
+            }
+        }.getOrNull()
+    }
+
+    // Initialize Google Speech-to-Text immediately when RNA AI opens so clicking Mic starts right away
+    LaunchedEffect(Unit) {
+        ensurePreWarmedSpeechRecognizer()
+    }
+
+    fun stopMicListening(destroyEngine: Boolean = false) {
         cancelSpeechJobs()
+        isPreparingMic = false
         isListeningMic = false
         liveMicTranscript = ""
         runCatching {
             speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
+            if (destroyEngine) {
+                speechRecognizer?.destroy()
+                speechRecognizer = null
+            }
         }
-        speechRecognizer = null
     }
 
     fun finalizeAndSubmitSpeech(sessionId: Int, finalText: String?) {
@@ -697,6 +745,7 @@ fun RnaAiTvAppScreen(
             ?: latestPartialTranscript.trim().takeIf { it.isNotEmpty() && it != "Listening…" }
         hasSubmittedSpeechForSession = true
         cancelSpeechJobs()
+        isPreparingMic = false
         isListeningMic = false
         liveMicTranscript = ""
         latestPartialTranscript = ""
@@ -705,7 +754,7 @@ fun RnaAiTvAppScreen(
             speechRecognizer?.cancel()
         }
         if (!candidate.isNullOrBlank()) {
-            sendUserMessage(candidate)
+            sendUserMessage(candidate, autoSpeakReply = true)
         }
     }
 
@@ -721,16 +770,30 @@ fun RnaAiTvAppScreen(
         cancelSpeechJobs()
 
         try {
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-            speechRecognizer = recognizer
+            val recognizer = ensurePreWarmedSpeechRecognizer() ?: run {
+                isPreparingMic = false
+                isListeningMic = false
+                return
+            }
+            runCatching { recognizer.cancel() }
+
+            // Strictly wait for Google STT onReadyForSpeech before showing Mic as actively listening
+            isPreparingMic = true
+            isListeningMic = false
+            liveMicTranscript = ""
+
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     if (activeSession != speechSessionSeq) return
+                    micReadyTimeoutJob?.cancel()
+                    isPreparingMic = false
                     isListeningMic = true
                     liveMicTranscript = "Listening…"
                 }
                 override fun onBeginningOfSpeech() {
                     if (activeSession != speechSessionSeq) return
+                    micReadyTimeoutJob?.cancel()
+                    isPreparingMic = false
                     isListeningMic = true
                 }
                 override fun onRmsChanged(rmsdB: Float) {}
@@ -751,13 +814,20 @@ fun RnaAiTvAppScreen(
                 }
                 override fun onError(error: Int) {
                     if (activeSession != speechSessionSeq) return
+                    val needsWarmReset = error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
                     if (!hasSubmittedSpeechForSession && latestPartialTranscript.isNotBlank()) {
                         finalizeAndSubmitSpeech(activeSession, latestPartialTranscript)
                     } else {
                         cancelSpeechJobs()
+                        isPreparingMic = false
                         isListeningMic = false
                         liveMicTranscript = ""
                         latestPartialTranscript = ""
+                    }
+                    if (needsWarmReset) {
+                        ensurePreWarmedSpeechRecognizer(forceRecreate = true)
                     }
                 }
                 override fun onResults(results: Bundle?) {
@@ -771,6 +841,9 @@ fun RnaAiTvAppScreen(
                     val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
                     if (partial.isNotEmpty()) {
+                        micReadyTimeoutJob?.cancel()
+                        isPreparingMic = false
+                        isListeningMic = true
                         latestPartialTranscript = partial
                         liveMicTranscript = partial
                         silenceAutoSubmitJob?.cancel()
@@ -784,20 +857,21 @@ fun RnaAiTvAppScreen(
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+
+            micReadyTimeoutJob = scope.launch {
+                delay(4500L)
+                if (activeSession == speechSessionSeq && isPreparingMic && !isListeningMic) {
+                    isPreparingMic = false
+                    liveMicTranscript = ""
+                    ensurePreWarmedSpeechRecognizer(forceRecreate = true)
+                }
             }
-            isListeningMic = true
-            liveMicTranscript = "Listening…"
-            recognizer.startListening(intent)
+            recognizer.startListening(preparedSpeechIntent)
         } catch (_: Exception) {
+            isPreparingMic = false
             isListeningMic = false
             liveMicTranscript = ""
+            ensurePreWarmedSpeechRecognizer(forceRecreate = true)
         }
     }
 
@@ -812,11 +886,11 @@ fun RnaAiTvAppScreen(
     }
 
     fun toggleMicDictation() {
-        if (isListeningMic) {
+        if (isListeningMic || isPreparingMic) {
             if (latestPartialTranscript.isNotBlank()) {
                 finalizeAndSubmitSpeech(speechSessionSeq, latestPartialTranscript)
             } else {
-                stopMicListening()
+                stopMicListening(destroyEngine = false)
             }
             return
         }
@@ -832,7 +906,7 @@ fun RnaAiTvAppScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            stopMicListening()
+            stopMicListening(destroyEngine = true)
             RnaTtsController.stop()
         }
     }
@@ -841,6 +915,7 @@ fun RnaAiTvAppScreen(
         when {
             pendingYouTubeLinkUrl != null -> pendingYouTubeLinkUrl = null
             showFallbackManagerDialog -> showFallbackManagerDialog = false
+            showHistoryPanel -> showHistoryPanel = false
             activeSection != 0 -> activeSection = 0
             else -> onExitApp()
         }
@@ -1005,6 +1080,14 @@ fun RnaAiTvAppScreen(
                             testTag = "rna_ai_nav_explore"
                         )
                         AiRailNavItem(
+                            label = "History",
+                            icon = Icons.Default.History,
+                            selected = showHistoryPanel,
+                            accentColor = accentColor,
+                            onClick = { showHistoryPanel = !showHistoryPanel },
+                            testTag = "rna_ai_nav_history"
+                        )
+                        AiRailNavItem(
                             label = "Settings",
                             icon = Icons.Default.Settings,
                             selected = activeSection == 2,
@@ -1054,53 +1137,7 @@ fun RnaAiTvAppScreen(
                         )
                     }
 
-                    HorizontalDivider(color = AiBorderSubtle, thickness = 1.dp)
-
-                    // Saved Local Conversations
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "RECENT",
-                            color = AiInkMuted,
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.3.sp,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
-
-                        if (savedSessions.isEmpty()) {
-                            Text(
-                                text = "No saved conversations",
-                                color = AiInkMuted,
-                                fontFamily = BodyFontFamily,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                            )
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                items(savedSessions, key = { it.id }) { session ->
-                                    val isCurrent = !isIncognito && session.id == activeSessionId && activeSection == 0
-                                    AiHistoryRow(
-                                        title = session.title,
-                                        selected = isCurrent,
-                                        accentColor = accentColor,
-                                        onSelect = {
-                                            isIncognito = false
-                                            activeSessionId = session.id
-                                            activeSection = 0
-                                        },
-                                        onDelete = { deleteSession(session.id) }
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    Spacer(modifier = Modifier.weight(1f))
 
                     // Bottom Exit Action
                     AiRailNavItem(
@@ -1488,7 +1525,7 @@ fun RnaAiTvAppScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                // Voice Mic Button
+                                // Voice Mic Button — lights up strictly when Google STT onReadyForSpeech fires
                                 var micFocused by remember { mutableStateOf(false) }
                                 Surface(
                                     shape = CircleShape,
@@ -1497,7 +1534,14 @@ fun RnaAiTvAppScreen(
                                         isListeningMic -> accentColor
                                         else -> AiSurfaceElevated
                                     },
-                                    border = BorderStroke(1.dp, if (micFocused) Color.White else AiBorder),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        when {
+                                            micFocused -> Color.White
+                                            isListeningMic -> accentColor
+                                            else -> AiBorder
+                                        }
+                                    ),
                                     modifier = Modifier
                                         .size(44.dp)
                                         .onFocusChanged { micFocused = it.isFocused }
@@ -1505,12 +1549,24 @@ fun RnaAiTvAppScreen(
                                         .testTag("rna_ai_mic_btn")
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Mic,
-                                            contentDescription = "Voice Input",
-                                            tint = if (micFocused || isListeningMic) AiCanvas else AiInkPrimary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                        if (isPreparingMic && !isListeningMic && !TvPerformanceMode.animationsDisabled) {
+                                            CircularProgressIndicator(
+                                                color = if (micFocused) AiCanvas else AiInkSecondary,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Mic,
+                                                contentDescription = if (isListeningMic) "Listening" else "Voice Input",
+                                                tint = when {
+                                                    micFocused || isListeningMic -> AiCanvas
+                                                    isPreparingMic -> AiInkMuted
+                                                    else -> AiInkPrimary
+                                                },
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -1643,6 +1699,112 @@ fun RnaAiTvAppScreen(
                             saveRnaAiSettings(prefs, updated)
                         }
                     )
+                }
+            }
+
+            // ════════════════════════════════════════════════════════════════════
+            // RIGHT-SIDE HISTORY DRAWER PANEL
+            // ════════════════════════════════════════════════════════════════════
+            if (showHistoryPanel) {
+                LaunchedEffect(Unit) {
+                    delay(50L)
+                    runCatching { historyPanelFirstFocus.requestFocus() }
+                }
+                Surface(
+                    color = AiRail,
+                    border = BorderStroke(1.dp, AiBorderSubtle),
+                    modifier = Modifier
+                        .width(304.dp)
+                        .fillMaxHeight()
+                        .testTag("rna_ai_history_panel")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 18.dp, vertical = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "History",
+                                color = AiInkPrimary,
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp,
+                                letterSpacing = (-0.4).sp
+                            )
+                            var closeFocused by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (closeFocused) Color.White else AiSurface,
+                                border = BorderStroke(1.dp, if (closeFocused) Color.White else AiBorder),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .then(
+                                        if (savedSessions.isEmpty()) Modifier.focusRequester(historyPanelFirstFocus) else Modifier
+                                    )
+                                    .onFocusChanged { closeFocused = it.isFocused }
+                                    .clickable { showHistoryPanel = false }
+                                    .testTag("rna_ai_history_close_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close History",
+                                        tint = if (closeFocused) AiCanvas else AiInkSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = AiBorderSubtle, thickness = 1.dp)
+
+                        if (savedSessions.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No history yet",
+                                    color = AiInkMuted,
+                                    fontFamily = BodyFontFamily,
+                                    fontSize = 13.5.sp
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(savedSessions.size, key = { savedSessions[it].id }) { index ->
+                                    val session = savedSessions[index]
+                                    val isCurrent = !isIncognito && session.id == activeSessionId && activeSection == 0
+                                    AiHistoryRow(
+                                        title = session.title,
+                                        selected = isCurrent,
+                                        accentColor = accentColor,
+                                        onSelect = {
+                                            isIncognito = false
+                                            activeSessionId = session.id
+                                            activeSection = 0
+                                            showHistoryPanel = false
+                                        },
+                                        onDelete = { deleteSession(session.id) },
+                                        rowFocusRequester = if (index == 0) historyPanelFirstFocus else null
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1931,7 +2093,8 @@ private fun AiHistoryRow(
     selected: Boolean,
     accentColor: Color,
     onSelect: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    rowFocusRequester: FocusRequester? = null
 ) {
     var rowFocused by remember { mutableStateOf(false) }
     var delFocused by remember { mutableStateOf(false) }
@@ -1949,7 +2112,8 @@ private fun AiHistoryRow(
             },
             modifier = Modifier
                 .weight(1f)
-                .height(36.dp)
+                .height(38.dp)
+                .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
                 .onFocusChanged { rowFocused = it.isFocused }
                 .clickable { onSelect() }
         ) {

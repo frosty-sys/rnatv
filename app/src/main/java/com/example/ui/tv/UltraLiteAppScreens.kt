@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
@@ -503,6 +504,7 @@ internal fun UltraLiteRnaAiScreen(
     var activeSection by remember { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
+    var showHistoryPanel by remember { mutableStateOf(false) }
     var showFallbackManagerDialog by remember { mutableStateOf(false) }
 
     val routerConfigVersion by RnaFreeAiRouter.configVersion.collectAsState()
@@ -517,6 +519,12 @@ internal fun UltraLiteRnaAiScreen(
     }
     val listState = rememberLazyListState()
     val inputFocus = remember { FocusRequester() }
+    val historyFirstFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        RnaTtsController.preWarm(context)
+        RnaFreeAiRouter.preWarmProviderCatalogs(context)
+    }
 
     LaunchedEffect(activeMessages.size) {
         if (activeMessages.isNotEmpty()) {
@@ -579,12 +587,11 @@ internal fun UltraLiteRnaAiScreen(
     }
 
     BackHandler {
-        if (showFallbackManagerDialog) {
-            showFallbackManagerDialog = false
-        } else if (activeSection != 0) {
-            activeSection = 0
-        } else {
-            onExitApp()
+        when {
+            showFallbackManagerDialog -> showFallbackManagerDialog = false
+            showHistoryPanel -> showHistoryPanel = false
+            activeSection != 0 -> activeSection = 0
+            else -> onExitApp()
         }
     }
 
@@ -670,6 +677,16 @@ internal fun UltraLiteRnaAiScreen(
                 }
 
                 UltraFlatPillBtn(
+                    label = "History",
+                    icon = Icons.Default.History,
+                    accent = CyanPrimary,
+                    selected = showHistoryPanel,
+                    onClick = { showHistoryPanel = !showHistoryPanel },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "ultra_ai_history_btn"
+                )
+
+                UltraFlatPillBtn(
                     label = if (isIncognito) "Private: ON" else "Private Chat",
                     icon = Icons.Default.VisibilityOff,
                     accent = AmberAccent,
@@ -682,46 +699,7 @@ internal fun UltraLiteRnaAiScreen(
                     testTag = "ultra_ai_incognito_btn"
                 )
 
-                Spacer(modifier = Modifier.height(4.dp))
-                UltraTextLabel("RECENT", color = UltraTextMuted, fontSize = 11f, fontWeight = FontWeight.Bold, useMono = true)
-
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(savedSessions.take(15), key = { it.id }) { session ->
-                        val selected = !isIncognito && session.id == activeSessionId
-                        var rowFocused by remember { mutableStateOf(false) }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(UltraShape)
-                                .background(
-                                    when {
-                                        rowFocused -> Color.White
-                                        selected -> UltraPanelAlt
-                                        else -> UltraBg
-                                    }
-                                )
-                                .border(1.dp, if (selected) CyanPrimary else UltraBorder, UltraShape)
-                                .onFocusChanged { rowFocused = it.isFocused }
-                                .clickable {
-                                    isIncognito = false
-                                    activeSessionId = session.id
-                                    activeSection = 0
-                                }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            UltraTextLabel(
-                                text = session.title,
-                                color = if (rowFocused) UltraDarkText else UltraText,
-                                fontSize = 12.5f,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
+                Spacer(modifier = Modifier.weight(1f))
             }
 
             // Right Stage
@@ -992,6 +970,84 @@ internal fun UltraLiteRnaAiScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     testTag = "ultra_ai_yt_behavior_toggle"
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right-Side History Panel
+            if (showHistoryPanel) {
+                LaunchedEffect(Unit) {
+                    historyFirstFocus.safeRequestFocus()
+                }
+                Column(
+                    modifier = Modifier
+                        .width(290.dp)
+                        .fillMaxHeight()
+                        .background(UltraPanel)
+                        .border(1.dp, UltraBorder)
+                        .padding(16.dp)
+                        .testTag("ultra_ai_history_panel"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        UltraTextLabel("History", color = UltraText, fontSize = 17f, fontWeight = FontWeight.Bold, useDisplay = true)
+                        UltraFlatIconBtn(
+                            icon = Icons.Default.Close,
+                            contentDescription = "Close History",
+                            accent = CyanPrimary,
+                            onClick = { showHistoryPanel = false },
+                            modifier = if (savedSessions.isEmpty()) Modifier.focusRequester(historyFirstFocus) else Modifier,
+                            testTag = "ultra_ai_history_close_btn"
+                        )
+                    }
+                    if (savedSessions.isEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            UltraTextLabel("No history yet", color = UltraTextMuted, fontSize = 13f)
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemsIndexed(savedSessions, key = { _, s -> s.id }) { index, session ->
+                                val selected = !isIncognito && session.id == activeSessionId
+                                var rowFocused by remember { mutableStateOf(false) }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(UltraShape)
+                                        .background(
+                                            when {
+                                                rowFocused -> Color.White
+                                                selected -> UltraPanelAlt
+                                                else -> UltraBg
+                                            }
+                                        )
+                                        .border(1.dp, if (selected) CyanPrimary else UltraBorder, UltraShape)
+                                        .then(if (index == 0) Modifier.focusRequester(historyFirstFocus) else Modifier)
+                                        .onFocusChanged { rowFocused = it.isFocused }
+                                        .clickable {
+                                            isIncognito = false
+                                            activeSessionId = session.id
+                                            activeSection = 0
+                                            showHistoryPanel = false
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    UltraTextLabel(
+                                        text = session.title,
+                                        color = if (rowFocused) UltraDarkText else UltraText,
+                                        fontSize = 13f,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
                             }
                         }
                     }

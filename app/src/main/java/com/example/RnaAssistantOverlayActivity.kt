@@ -21,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.tv.RnaFreeAiRouter
+import com.example.ui.tv.RnaTtsController
 import com.example.ui.tv.TvAppRamCache
 import com.example.ui.tv.TvPerformanceMode
 import com.example.ui.tv.TvVoiceAssistantOverlay
@@ -47,6 +49,9 @@ class RnaAssistantOverlayActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Immediately warm Google TTS & provider catalogs the instant the Voice Overlay opens
+        RnaTtsController.preWarm(this)
+        RnaFreeAiRouter.preWarmProviderCatalogs(this)
         isOverlayCurrentlyActive = true
         activityStartElapsedMs = SystemClock.elapsedRealtime()
 

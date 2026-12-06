@@ -29,6 +29,8 @@ import com.example.ui.tv.RemappedKeyActionType
 import com.example.ui.tv.RnaAgentGlowAndHudOverlay
 import com.example.ui.tv.RnaAiTvAppScreen
 import com.example.ui.tv.RnaAutonomousAgentController
+import com.example.ui.tv.RnaFreeAiRouter
+import com.example.ui.tv.RnaTtsController
 import com.example.ui.tv.TvAppRamCache
 import com.example.ui.tv.TvPerformanceMode
 import com.example.ui.tv.UnifiedLauncherApp
@@ -52,6 +54,9 @@ class RnaAiActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Immediately warm Google TTS & provider catalogs the instant RNA AI launches
+        RnaTtsController.preWarm(this)
+        RnaFreeAiRouter.preWarmProviderCatalogs(this)
         initialTabState = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0
 
         TvPerformanceMode.syncFromPrefs(this)

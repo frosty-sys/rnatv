@@ -318,9 +318,10 @@ fun TvVoiceAssistantOverlay(
         )
     }
 
-    // Pre-warm singleton TTS engine immediately for zero first-speech lag
+    // Pre-warm singleton TTS engine & provider catalogs immediately for zero first-speech lag
     LaunchedEffect(Unit) {
         RnaTtsController.preWarm(context)
+        RnaFreeAiRouter.preWarmProviderCatalogs(context)
     }
 
     LaunchedEffect(isThinking) {
@@ -348,17 +349,54 @@ fun TvVoiceAssistantOverlay(
     }
 
     var speechRecognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var isPreparingVoiceMic by remember { mutableStateOf(false) }
     var voiceSessionSeq by remember { mutableStateOf(0) }
     var hasSubmittedVoiceSession by remember { mutableStateOf(false) }
     var latestVoicePartial by remember { mutableStateOf("") }
     var voiceSilenceJob by remember { mutableStateOf<Job?>(null) }
     var voiceEndFallbackJob by remember { mutableStateOf<Job?>(null) }
+    var voiceReadyTimeoutJob by remember { mutableStateOf<Job?>(null) }
+
+    val preparedVoiceIntent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+        }
+    }
+
+    fun ensurePreWarmedVoiceRecognizer(forceRecreate: Boolean = false): SpeechRecognizer? {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) return null
+        if (forceRecreate) {
+            runCatching {
+                speechRecognizerRef?.cancel()
+                speechRecognizerRef?.destroy()
+            }
+            speechRecognizerRef = null
+        }
+        val existing = speechRecognizerRef
+        if (existing != null) return existing
+        return runCatching {
+            SpeechRecognizer.createSpeechRecognizer(context).also { created ->
+                speechRecognizerRef = created
+            }
+        }.getOrNull()
+    }
+
+    LaunchedEffect(Unit) {
+        ensurePreWarmedVoiceRecognizer()
+    }
 
     fun cancelVoiceJobs() {
         voiceSilenceJob?.cancel()
         voiceSilenceJob = null
         voiceEndFallbackJob?.cancel()
         voiceEndFallbackJob = null
+        voiceReadyTimeoutJob?.cancel()
+        voiceReadyTimeoutJob = null
     }
 
     fun submitQueryToEdVanced(queryText: String) {
@@ -366,6 +404,7 @@ fun TvVoiceAssistantOverlay(
         if (cleanedQuery.isEmpty() || isThinking) return
 
         cancelVoiceJobs()
+        isPreparingVoiceMic = false
         isListening = false
         runCatching { speechRecognizerRef?.stopListening() }
         liveTranscript = cleanedQuery
@@ -429,6 +468,7 @@ fun TvVoiceAssistantOverlay(
             ?: latestVoicePartial.trim().takeIf { it.isNotEmpty() }
         hasSubmittedVoiceSession = true
         cancelVoiceJobs()
+        isPreparingVoiceMic = false
         isListening = false
         latestVoicePartial = ""
         runCatching {
@@ -446,6 +486,7 @@ fun TvVoiceAssistantOverlay(
     val systemSpeechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { res ->
+        isPreparingVoiceMic = false
         isListening = false
         val spokenList = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
         val firstSpoken = spokenList?.firstOrNull()?.trim()
@@ -464,21 +505,28 @@ fun TvVoiceAssistantOverlay(
 
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
             try {
-                runCatching {
-                    speechRecognizerRef?.stopListening()
-                    speechRecognizerRef?.cancel()
-                    speechRecognizerRef?.destroy()
-                }
-                speechRecognizerRef = SpeechRecognizer.createSpeechRecognizer(context).apply {
-                    setRecognitionListener(object : RecognitionListener {
+                val recognizer = ensurePreWarmedVoiceRecognizer()
+                if (recognizer != null) {
+                    runCatching { recognizer.cancel() }
+
+                    // Strictly wait for Google STT onReadyForSpeech before showing Mic as actively listening
+                    isPreparingVoiceMic = true
+                    isListening = false
+                    assistantReply = "Starting microphone..."
+
+                    recognizer.setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
                             if (activeSession != voiceSessionSeq) return
+                            voiceReadyTimeoutJob?.cancel()
+                            isPreparingVoiceMic = false
                             isListening = true
                             assistantReply = "Listening... Speak now"
                         }
 
                         override fun onBeginningOfSpeech() {
                             if (activeSession != voiceSessionSeq) return
+                            voiceReadyTimeoutJob?.cancel()
+                            isPreparingVoiceMic = false
                             isListening = true
                         }
 
@@ -499,14 +547,21 @@ fun TvVoiceAssistantOverlay(
 
                         override fun onError(error: Int) {
                             if (activeSession != voiceSessionSeq) return
+                            val needsWarmReset = error == SpeechRecognizer.ERROR_CLIENT ||
+                                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                                error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
                             if (!hasSubmittedVoiceSession && latestVoicePartial.isNotBlank()) {
                                 finalizeVoiceSession(activeSession, latestVoicePartial)
                             } else {
                                 cancelVoiceJobs()
+                                isPreparingVoiceMic = false
                                 isListening = false
                                 if (liveTranscript.isBlank()) {
                                     assistantReply = "Tap Microphone to speak or press Type to enter your request."
                                 }
+                            }
+                            if (needsWarmReset) {
+                                ensurePreWarmedVoiceRecognizer(forceRecreate = true)
                             }
                         }
 
@@ -522,6 +577,9 @@ fun TvVoiceAssistantOverlay(
                             val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val topPartial = partials?.firstOrNull()?.trim()
                             if (!topPartial.isNullOrBlank()) {
+                                voiceReadyTimeoutJob?.cancel()
+                                isPreparingVoiceMic = false
+                                isListening = true
                                 latestVoicePartial = topPartial
                                 liveTranscript = topPartial
                                 voiceSilenceJob?.cancel()
@@ -536,19 +594,24 @@ fun TvVoiceAssistantOverlay(
 
                         override fun onEvent(eventType: Int, params: Bundle?) {}
                     })
+
+                    voiceReadyTimeoutJob = scope.launch {
+                        delay(4500L)
+                        if (activeSession == voiceSessionSeq && isPreparingVoiceMic && !isListening) {
+                            isPreparingVoiceMic = false
+                            ensurePreWarmedVoiceRecognizer(forceRecreate = true)
+                            if (liveTranscript.isBlank()) {
+                                assistantReply = "Tap Microphone to speak or press Type to enter your request."
+                            }
+                        }
+                    }
+                    recognizer.startListening(preparedVoiceIntent)
+                    return
                 }
-                val recognizerIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
-                }
-                isListening = true
-                speechRecognizerRef?.startListening(recognizerIntent)
-                return
             } catch (_: Exception) {
+                isPreparingVoiceMic = false
+                isListening = false
+                ensurePreWarmedVoiceRecognizer(forceRecreate = true)
             }
         }
 
@@ -560,6 +623,7 @@ fun TvVoiceAssistantOverlay(
             }
             systemSpeechLauncher.launch(intent)
         } catch (_: Exception) {
+            isPreparingVoiceMic = false
             isListening = false
             isTypingMode = true
             assistantReply = "Voice hardware unavailable on this device. Type your question below:"
@@ -608,6 +672,7 @@ fun TvVoiceAssistantOverlay(
             }
         } else {
             cancelVoiceJobs()
+            isPreparingVoiceMic = false
             isListening = false
             runCatching { speechRecognizerRef?.stopListening() }
             RnaTtsController.stop()
@@ -824,9 +889,13 @@ fun TvVoiceAssistantOverlay(
                                 .focusRequester(micButtonFocus)
                                 .onFocusChanged { micFocused = it.isFocused }
                                 .clickable {
-                                    if (isListening) {
+                                    if (isListening || isPreparingVoiceMic) {
+                                        isPreparingVoiceMic = false
                                         isListening = false
-                                        runCatching { speechRecognizerRef?.stopListening() }
+                                        runCatching {
+                                            speechRecognizerRef?.stopListening()
+                                            speechRecognizerRef?.cancel()
+                                        }
                                     } else {
                                         triggerVoiceRecognitionOrPermission(
                                             onTrigger = { triggerVoiceCapture() }
@@ -837,12 +906,20 @@ fun TvVoiceAssistantOverlay(
                                 .testTag("tv_ai_mic_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicOff,
-                                    contentDescription = "Speak to Assistant",
-                                    tint = if (isListening || micFocused) Color(0xFF10131C) else CyanPrimary,
-                                    modifier = Modifier.size(28.dp)
-                                )
+                                if (isPreparingVoiceMic && !isListening && !TvPerformanceMode.animationsDisabled) {
+                                    CircularProgressIndicator(
+                                        color = if (micFocused) Color(0xFF10131C) else CyanPrimary,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicOff,
+                                        contentDescription = if (isListening) "Listening" else "Speak to Assistant",
+                                        tint = if (isListening || micFocused) Color(0xFF10131C) else CyanPrimary,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
                             }
                         }
 

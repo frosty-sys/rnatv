@@ -105,16 +105,25 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.RnaHomeInterceptorService
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.io.File
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -125,6 +134,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -294,8 +304,13 @@ object RnaFreeAiRouter {
     private const val KEY_AI_USAGE_LOGS_JSON = "ai_router_usage_logs_v1_json"
     private const val MAX_STORED_USAGE_LOGS = 200
 
-    // Live provider catalog cache (refreshed at most once every 30 min, non-blocking 3s timeout)
+    // Live provider catalog cache (refreshed asynchronously in background every 30 min — NEVER blocks live AI requests)
     private const val LIVE_CATALOG_TTL_MS = 30 * 60_000L
+    private val catalogWarmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val isKiloRefreshRunning = AtomicBoolean(false)
+    private val isOvhRefreshRunning = AtomicBoolean(false)
+    private val isPollinationsRefreshRunning = AtomicBoolean(false)
+    private val isAiHordeRefreshRunning = AtomicBoolean(false)
     @Volatile private var cachedKiloFreeModelIds: List<String> = emptyList()
     @Volatile private var cachedKiloFetchedAtMs: Long = 0L
     @Volatile private var cachedOvhModelIds: List<String> = emptyList()
@@ -304,6 +319,20 @@ object RnaFreeAiRouter {
     @Volatile private var cachedPollinationsFetchedAtMs: Long = 0L
     @Volatile private var cachedAiHordeOnlineModels: List<String> = emptyList()
     @Volatile private var cachedAiHordeFetchedAtMs: Long = 0L
+
+    /**
+     * Pre-warms enabled provider `/models` catalogs asynchronously in the background when RNA AI opens
+     * so live chat requests go straight to chat completion endpoints with zero catalog-fetch delay.
+     */
+    fun preWarmProviderCatalogs(context: Context) {
+        val appCtx = context.applicationContext
+        catalogWarmupScope.launch {
+            if (isProviderEnabled(appCtx, "kilo")) triggerKiloCatalogRefreshAsync()
+            if (isProviderEnabled(appCtx, "ovh")) triggerOvhCatalogRefreshAsync()
+            if (isProviderEnabled(appCtx, "pollinations")) triggerPollinationsCatalogRefreshAsync()
+            if (isProviderEnabled(appCtx, "aihorde")) triggerAiHordeCatalogRefreshAsync()
+        }
+    }
 
     val FREE_AI_PROVIDERS: List<AiProviderOption> = listOf(
         AiProviderOption("kilo", "Kilo Gateway", "kilo", 0xFF38BDF8L),
@@ -1938,16 +1967,17 @@ object RnaFreeAiRouter {
         }
 
         var lastError: Exception? = null
-        val providerFailCountInRequest = mutableMapOf<String, Int>()
-        val rateLimitedProvidersInRequest = mutableSetOf<String>()
-        val attemptedIds = mutableSetOf<String>()
-        val maxPrimaryAttempts = 10
+        val providerFailCountInRequest = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val rateLimitedProvidersInRequest = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+        val attemptedIds = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+        val synchronizedTrail = java.util.Collections.synchronizedList(triedModelsTrail)
+        val maxPrimaryAttempts = 8
 
         suspend fun tryCandidateModel(modelState: FreeAiModelRuntimeState): AiGenerationOutcome? {
             val spec = modelState.spec
             val provKey = spec.provider.lowercase(Locale.US)
             attemptedIds.add(spec.id)
-            triedModelsTrail.add("${spec.displayName} [${spec.provider}]")
+            synchronizedTrail.add("${spec.displayName} [${spec.provider}]")
             val startMs = System.currentTimeMillis()
             try {
                 val rawRes = if (spec.provider == "gemini" && userKey.isNotBlank()) {
@@ -1978,6 +2008,7 @@ object RnaFreeAiRouter {
                     val tokPerSec = if (elapsed > 0) (compTok * 1000.0) / elapsed else 0.0
                     _lastUsedModelSummary.value = "${spec.displayName} (${spec.provider} • ${newRel}% rel)"
                     _activeProviderAndModelBadge.value = formatCompactProviderAndModel(spec.provider, spec.displayName)
+                    val trailSnapshot = synchronized(synchronizedTrail) { synchronizedTrail.toList() }
 
                     appendUsageLog(
                         context = context,
@@ -1997,8 +2028,8 @@ object RnaFreeAiRouter {
                             timeToFirstTokenMs = ttft,
                             totalLatencyMs = elapsed,
                             tokensPerSecond = tokPerSec,
-                            fallbackAttemptsCount = triedModelsTrail.size,
-                            fallbackModelsTried = triedModelsTrail.joinToString(" → "),
+                            fallbackAttemptsCount = trailSnapshot.size,
+                            fallbackModelsTried = trailSnapshot.joinToString(" → "),
                             reliabilityScoreAfter = newRel,
                             hasVisionAttachment = imageBitmap != null
                         )
@@ -2017,6 +2048,8 @@ object RnaFreeAiRouter {
                     )
                 }
                 throw IllegalStateException("Empty completion response from ${spec.displayName}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
                 val is429 = (e as? ProviderHttpException)?.isRateLimited == true ||
@@ -2031,26 +2064,91 @@ object RnaFreeAiRouter {
             }
         }
 
-        // Pass 1: Walk ranked models with smart provider diversity — if a provider hits 429 or fails
-        // twice consecutively during this request, jump immediately to the next provider (e.g., Kilo → OVH → AIHorde)
-        // instead of wasting 30s hammering a rate-limited gateway!
-        var attempts = 0
+        // Build a provider-diversified primary queue: pick ONLY the #1 ranked model per distinct enabled
+        // provider so turning on ALL sources never wastes time retrying multiple models on a slow/broken source.
+        val distinctProviderQueue = mutableListOf<FreeAiModelRuntimeState>()
+        val seenPrimaryProviders = mutableSetOf<String>()
         for (modelState in candidateChain) {
+            val provKey = modelState.spec.provider.lowercase(Locale.US)
+            if (provKey == "2 providers") {
+                if ("kilo" !in seenPrimaryProviders) {
+                    seenPrimaryProviders.add("kilo")
+                    distinctProviderQueue.add(modelState)
+                }
+            } else if (seenPrimaryProviders.add(provKey)) {
+                distinctProviderQueue.add(modelState)
+            }
+        }
+
+        // Pass 1 (Hedged Fast-Start across top 2 distinct enabled providers):
+        // - Always starts ONLY the #1 provider at t=0ms (zero overhead vs single-source mode).
+        // - If #1 succeeds quickly, returns immediately without touching #2.
+        // - If #1 fails fast, immediately moves to #2 with zero delay.
+        // - If #1 stalls > 1,600ms while another enabled provider exists, launches #2 in parallel and
+        //   returns whichever completes first (cancelling the slower one), eliminating multi-source lag!
+        if (distinctProviderQueue.size >= 2) {
+            val firstCandidate = distinctProviderQueue[0]
+            val secondCandidate = distinctProviderQueue[1]
+            val hedgedWinner: AiGenerationOutcome? = coroutineScope {
+                val firstDeferred: Deferred<AiGenerationOutcome?> = async(Dispatchers.IO) {
+                    tryCandidateModel(firstCandidate)
+                }
+                val fastResult = withTimeoutOrNull(1_600L) {
+                    firstDeferred.await()
+                }
+                if (fastResult != null) {
+                    return@coroutineScope fastResult
+                }
+                if (firstDeferred.isCompleted) {
+                    // #1 already failed within 1.6s — immediately try #2
+                    return@coroutineScope tryCandidateModel(secondCandidate)
+                }
+                // #1 is still stalling past 1.6s — hedge with #2 in parallel and pick the first valid winner!
+                val secondDeferred: Deferred<AiGenerationOutcome?> = async(Dispatchers.IO) {
+                    tryCandidateModel(secondCandidate)
+                }
+                val resultChan = Channel<AiGenerationOutcome?>(2)
+                val j1 = launch { resultChan.send(runCatching { firstDeferred.await() }.getOrNull()) }
+                val j2 = launch { resultChan.send(runCatching { secondDeferred.await() }.getOrNull()) }
+                var winner: AiGenerationOutcome? = null
+                repeat(2) {
+                    val res = resultChan.receive()
+                    if (res != null && winner == null) {
+                        winner = res
+                        firstDeferred.cancel()
+                        secondDeferred.cancel()
+                        j1.cancel()
+                        j2.cancel()
+                        return@repeat
+                    }
+                }
+                resultChan.close()
+                winner
+            }
+            if (hedgedWinner != null) return@withContext hedgedWinner
+        } else if (distinctProviderQueue.size == 1) {
+            tryCandidateModel(distinctProviderQueue[0])?.let { return@withContext it }
+        }
+
+        // Pass 1B: Walk any remaining distinct enabled providers (1 fast attempt per provider)
+        var attempts = distinctProviderQueue.size.coerceAtMost(2)
+        for (idx in 2 until distinctProviderQueue.size) {
             if (attempts >= maxPrimaryAttempts) break
+            val modelState = distinctProviderQueue[idx]
             val provKey = modelState.spec.provider.lowercase(Locale.US)
             if (provKey in rateLimitedProvidersInRequest) continue
-            if ((providerFailCountInRequest[provKey] ?: 0) >= 2 && provKey != "gemini") continue
             attempts++
             tryCandidateModel(modelState)?.let { return@withContext it }
         }
 
-        // Pass 2: If Pass 1 skipped additional enabled candidates from another model on a temporarily errored
-        // provider, give up to 2 remaining unattempted candidates a quick shot before emergency relay.
+        // Pass 2: Only if every distinct provider's #1 model failed, give up to 2 remaining unattempted
+        // models (skipping rate-limited or already-failed providers) a quick backup shot.
         for (modelState in candidateChain) {
             if (attempts >= maxPrimaryAttempts + 2) break
             if (modelState.spec.id in attemptedIds) continue
             val provKey = modelState.spec.provider.lowercase(Locale.US)
             if (provKey in rateLimitedProvidersInRequest) continue
+            if ((providerFailCountInRequest[provKey] ?: 0) >= 1 && provKey != "gemini") continue
             attempts++
             tryCandidateModel(modelState)?.let { return@withContext it }
         }
@@ -2227,61 +2325,71 @@ object RnaFreeAiRouter {
     }
 
     /**
-     * Fetches active zero-cost (`:free` / `kilo-auto/free`) model IDs from Kilo Gateway's public
-     * `/models` endpoint (cached for 30 minutes) so rotated model slugs always resolve cleanly.
+     * Returns cached zero-cost Kilo model IDs immediately (0ms) and triggers a background refresh
+     * when stale so live chat queries NEVER stall waiting on `/models`.
      */
     private fun getCachedKiloFreeModelIds(): List<String> {
         val now = System.currentTimeMillis()
-        if (cachedKiloFreeModelIds.isNotEmpty() && (now - cachedKiloFetchedAtMs) < LIVE_CATALOG_TTL_MS) {
-            return cachedKiloFreeModelIds
+        if ((now - cachedKiloFetchedAtMs) >= LIVE_CATALOG_TTL_MS) {
+            triggerKiloCatalogRefreshAsync()
         }
-        val endpoints = listOf(
-            "https://api.kilo.ai/api/gateway/models",
-            "https://ai-gateway.kilo.ai/api/v1/models"
-        )
-        for (urlStr in endpoints) {
+        return cachedKiloFreeModelIds
+    }
+
+    private fun triggerKiloCatalogRefreshAsync() {
+        val now = System.currentTimeMillis()
+        if ((now - cachedKiloFetchedAtMs) < LIVE_CATALOG_TTL_MS && cachedKiloFetchedAtMs > 0L) return
+        if (!isKiloRefreshRunning.compareAndSet(false, true)) return
+        catalogWarmupScope.launch {
             try {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 3_500
-                    readTimeout = 4_000
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("Authorization", "Bearer anonymous")
-                    setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
-                }
-                if (conn.responseCode in 200..299) {
-                    val raw = conn.inputStream.bufferedReader().use { it.readText() }
-                    val data = JSONObject(raw).optJSONArray("data")
-                    if (data != null) {
-                        val freeIds = mutableListOf<String>()
-                        for (i in 0 until data.length()) {
-                            val item = data.optJSONObject(i) ?: continue
-                            val id = item.optString("id", "").trim()
-                            if (id.isEmpty()) continue
-                            val pricing = item.optJSONObject("pricing")
-                            val promptPrice = pricing?.optString("prompt", "")?.trim()
-                            val isZeroCost = promptPrice == "0" || promptPrice == "0.0" || promptPrice == "0.00"
-                            if (id.contains(":free", ignoreCase = true) ||
-                                id.equals("kilo-auto/free", ignoreCase = true) ||
-                                id.endsWith("/free", ignoreCase = true) ||
-                                isZeroCost
-                            ) {
-                                freeIds.add(id)
+                val endpoints = listOf(
+                    "https://api.kilo.ai/api/gateway/models",
+                    "https://ai-gateway.kilo.ai/api/v1/models"
+                )
+                for (urlStr in endpoints) {
+                    try {
+                        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 3_000
+                            readTimeout = 3_500
+                            setRequestProperty("Accept", "application/json")
+                            setRequestProperty("Authorization", "Bearer anonymous")
+                            setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
+                        }
+                        if (conn.responseCode in 200..299) {
+                            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                            val data = JSONObject(raw).optJSONArray("data")
+                            if (data != null) {
+                                val freeIds = mutableListOf<String>()
+                                for (i in 0 until data.length()) {
+                                    val item = data.optJSONObject(i) ?: continue
+                                    val id = item.optString("id", "").trim()
+                                    if (id.isEmpty()) continue
+                                    val pricing = item.optJSONObject("pricing")
+                                    val promptPrice = pricing?.optString("prompt", "")?.trim()
+                                    val isZeroCost = promptPrice == "0" || promptPrice == "0.0" || promptPrice == "0.00"
+                                    if (id.contains(":free", ignoreCase = true) ||
+                                        id.equals("kilo-auto/free", ignoreCase = true) ||
+                                        id.endsWith("/free", ignoreCase = true) ||
+                                        isZeroCost
+                                    ) {
+                                        freeIds.add(id)
+                                    }
+                                }
+                                if (freeIds.isNotEmpty()) {
+                                    cachedKiloFreeModelIds = freeIds.distinct()
+                                    break
+                                }
                             }
                         }
-                        if (freeIds.isNotEmpty()) {
-                            cachedKiloFreeModelIds = freeIds.distinct()
-                            cachedKiloFetchedAtMs = now
-                            return cachedKiloFreeModelIds
-                        }
+                    } catch (_: Exception) {
                     }
                 }
-            } catch (_: Exception) {
-                // Non-fatal: fall back to spec.openAiModelId and kilo-auto/free
+            } finally {
+                cachedKiloFetchedAtMs = System.currentTimeMillis()
+                isKiloRefreshRunning.set(false)
             }
         }
-        cachedKiloFetchedAtMs = now
-        return cachedKiloFreeModelIds
     }
 
     private fun resolveKiloModelCandidates(spec: FreeAiModelSpec): List<String> {
@@ -2330,11 +2438,8 @@ object RnaFreeAiRouter {
         imageBitmap: Bitmap?,
         temperature: Float
     ): RawProviderCompletionResult {
-        val endpoints = listOf(
-            "https://api.kilo.ai/api/gateway/chat/completions",
-            "https://ai-gateway.kilo.ai/api/v1/chat/completions"
-        )
-        val modelCandidates = resolveKiloModelCandidates(spec)
+        val primaryEndpoint = "https://api.kilo.ai/api/gateway/chat/completions"
+        val modelId = resolveKiloModelCandidates(spec).firstOrNull() ?: "kilo-auto/free"
         val messages = buildOpenAiMessagesArray(
             spec = spec,
             systemPrompt = systemPrompt,
@@ -2342,109 +2447,98 @@ object RnaFreeAiRouter {
             imageBitmap = if (spec.hasVision) imageBitmap else null
         )
 
-        var lastErr: Exception? = null
-        for (modelId in modelCandidates) {
-            for (endpoint in endpoints) {
-                val reqStartMs = System.currentTimeMillis()
-                try {
-                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 6_000
-                        readTimeout = 18_000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                        setRequestProperty("Accept", "application/json")
-                        setRequestProperty("Authorization", "Bearer anonymous")
-                        setRequestProperty("HTTP-Referer", "https://rnatv.app")
-                        setRequestProperty("X-Title", "RNA TV")
-                        setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
-                    }
-
-                    val payload = JSONObject().apply {
-                        put("model", modelId)
-                        put("messages", messages)
-                        put("temperature", temperature.toDouble())
-                        put("max_tokens", 1400)
-                    }
-
-                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                        writer.write(payload.toString())
-                        writer.flush()
-                    }
-
-                    val code = conn.responseCode
-                    val ttftMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
-                    if (code !in 200..299) {
-                        val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(280)
-                        val ex = ProviderHttpException("kilo", code, "Kilo Gateway HTTP $code ($modelId): $err")
-                        lastErr = ex
-                        if (ex.isRateLimited) throw ex
-                        if (ex.isModelNotFound) break
-                        continue
-                    }
-
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    return extractOpenAiChatCompletionResult(
-                        rawBody = body,
-                        ttftMs = ttftMs,
-                        fallbackPromptText = "${systemPrompt.orEmpty()}\n$userPrompt",
-                        hasImage = imageBitmap != null && spec.hasVision
-                    )
-                } catch (e: ProviderHttpException) {
-                    if (e.isRateLimited) throw e
-                    lastErr = e
-                } catch (e: Exception) {
-                    lastErr = e
-                }
-            }
+        val reqStartMs = System.currentTimeMillis()
+        val conn = (URL(primaryEndpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 4_000
+            readTimeout = 12_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Authorization", "Bearer anonymous")
+            setRequestProperty("HTTP-Referer", "https://rnatv.app")
+            setRequestProperty("X-Title", "RNA TV")
+            setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
         }
-        throw lastErr ?: IllegalStateException("Kilo Gateway request failed for ${spec.displayName}")
+
+        val payload = JSONObject().apply {
+            put("model", modelId)
+            put("messages", messages)
+            put("temperature", temperature.toDouble())
+            put("max_tokens", 1400)
+        }
+
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+            writer.write(payload.toString())
+            writer.flush()
+        }
+
+        val code = conn.responseCode
+        val ttftMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(280)
+            throw ProviderHttpException("kilo", code, "Kilo Gateway HTTP $code ($modelId): $err")
+        }
+
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        return extractOpenAiChatCompletionResult(
+            rawBody = body,
+            ttftMs = ttftMs,
+            fallbackPromptText = "${systemPrompt.orEmpty()}\n$userPrompt",
+            hasImage = imageBitmap != null && spec.hasVision
+        )
     }
 
     /**
-     * Fetches live active case-sensitive chat model IDs from OVHcloud AI Endpoints `/v1/models`
-     * (cached for 30 minutes) so rotated model names always resolve accurately.
+     * Returns cached OVHcloud AI model IDs immediately (0ms) and refreshes asynchronously in background.
      */
     private fun getCachedOvhModelIds(): List<String> {
         val now = System.currentTimeMillis()
-        if (cachedOvhModelIds.isNotEmpty() && (now - cachedOvhFetchedAtMs) < LIVE_CATALOG_TTL_MS) {
-            return cachedOvhModelIds
+        if ((now - cachedOvhFetchedAtMs) >= LIVE_CATALOG_TTL_MS) {
+            triggerOvhCatalogRefreshAsync()
         }
-        try {
-            val conn = (URL("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 3_500
-                readTimeout = 4_000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
-            }
-            if (conn.responseCode in 200..299) {
-                val raw = conn.inputStream.bufferedReader().use { it.readText() }
-                val data = JSONObject(raw).optJSONArray("data")
-                if (data != null) {
-                    val ids = mutableListOf<String>()
-                    for (i in 0 until data.length()) {
-                        val id = data.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
-                        val lower = id.lowercase(Locale.US)
-                        val isNonChat = lower.contains("whisper") || lower.contains("embed") ||
-                            lower.contains("bge") || lower.contains("rerank") ||
-                            lower.contains("audio") || lower.contains("tts") || lower.contains("asr")
-                        if (id.isNotEmpty() && !isNonChat) {
-                            ids.add(id)
+        return cachedOvhModelIds
+    }
+
+    private fun triggerOvhCatalogRefreshAsync() {
+        val now = System.currentTimeMillis()
+        if ((now - cachedOvhFetchedAtMs) < LIVE_CATALOG_TTL_MS && cachedOvhFetchedAtMs > 0L) return
+        if (!isOvhRefreshRunning.compareAndSet(false, true)) return
+        catalogWarmupScope.launch {
+            try {
+                val conn = (URL("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3_000
+                    readTimeout = 3_500
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
+                }
+                if (conn.responseCode in 200..299) {
+                    val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                    val data = JSONObject(raw).optJSONArray("data")
+                    if (data != null) {
+                        val ids = mutableListOf<String>()
+                        for (i in 0 until data.length()) {
+                            val id = data.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
+                            val lower = id.lowercase(Locale.US)
+                            val isNonChat = lower.contains("whisper") || lower.contains("embed") ||
+                                lower.contains("bge") || lower.contains("rerank") ||
+                                lower.contains("audio") || lower.contains("tts") || lower.contains("asr")
+                            if (id.isNotEmpty() && !isNonChat) {
+                                ids.add(id)
+                            }
+                        }
+                        if (ids.isNotEmpty()) {
+                            cachedOvhModelIds = ids.distinct()
                         }
                     }
-                    if (ids.isNotEmpty()) {
-                        cachedOvhModelIds = ids.distinct()
-                        cachedOvhFetchedAtMs = now
-                        return cachedOvhModelIds
-                    }
                 }
+            } catch (_: Exception) {
+            } finally {
+                cachedOvhFetchedAtMs = System.currentTimeMillis()
+                isOvhRefreshRunning.set(false)
             }
-        } catch (_: Exception) {
-            // Non-fatal: fall back to spec.openAiModelId
         }
-        cachedOvhFetchedAtMs = now
-        return cachedOvhModelIds
     }
 
     private fun resolveOvhModelCandidates(spec: FreeAiModelSpec): List<String> {
@@ -2497,8 +2591,8 @@ object RnaFreeAiRouter {
             try {
                 val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 6_000
-                    readTimeout = 18_000
+                    connectTimeout = 4_000
+                    readTimeout = 12_000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("Accept", "application/json")
@@ -2523,7 +2617,6 @@ object RnaFreeAiRouter {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(280)
                     val ex = ProviderHttpException("ovh", code, "OVH HTTP $code ($resolvedModelId): $err")
                     lastErr = ex
-                    if (ex.isRateLimited) throw ex
                     if (ex.isModelNotFound) continue
                     throw ex
                 }
@@ -2535,54 +2628,60 @@ object RnaFreeAiRouter {
                     hasImage = imageBitmap != null && spec.hasVision
                 )
             } catch (e: ProviderHttpException) {
-                if (e.isRateLimited) throw e
+                if (!e.isModelNotFound) throw e
                 lastErr = e
             } catch (e: Exception) {
-                lastErr = e
+                throw e
             }
         }
         throw lastErr ?: IllegalStateException("OVH request failed for ${spec.displayName}")
     }
 
     /**
-     * Fetches live active keyless models from Pollinations.ai (`/models`, cached 30 min)
-     * so rotated Pollinations model names always resolve accurately.
+     * Returns cached Pollinations.ai model IDs immediately (0ms) and refreshes asynchronously in background.
      */
     private fun getCachedPollinationsModelIds(): List<String> {
         val now = System.currentTimeMillis()
-        if (cachedPollinationsModelIds.isNotEmpty() && (now - cachedPollinationsFetchedAtMs) < LIVE_CATALOG_TTL_MS) {
-            return cachedPollinationsModelIds
+        if ((now - cachedPollinationsFetchedAtMs) >= LIVE_CATALOG_TTL_MS) {
+            triggerPollinationsCatalogRefreshAsync()
         }
-        try {
-            val conn = (URL("https://text.pollinations.ai/models").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 3_500
-                readTimeout = 4_000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
-            }
-            if (conn.responseCode in 200..299) {
-                val raw = conn.inputStream.bufferedReader().use { it.readText() }.trim()
-                val arr = if (raw.startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("data")
-                if (arr != null) {
-                    val names = mutableListOf<String>()
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val name = obj.optString("name", obj.optString("id", "")).trim()
-                        if (name.isNotEmpty()) names.add(name)
-                    }
-                    if (names.isNotEmpty()) {
-                        cachedPollinationsModelIds = names.distinct()
-                        cachedPollinationsFetchedAtMs = now
-                        return cachedPollinationsModelIds
+        return cachedPollinationsModelIds
+    }
+
+    private fun triggerPollinationsCatalogRefreshAsync() {
+        val now = System.currentTimeMillis()
+        if ((now - cachedPollinationsFetchedAtMs) < LIVE_CATALOG_TTL_MS && cachedPollinationsFetchedAtMs > 0L) return
+        if (!isPollinationsRefreshRunning.compareAndSet(false, true)) return
+        catalogWarmupScope.launch {
+            try {
+                val conn = (URL("https://text.pollinations.ai/models").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3_000
+                    readTimeout = 3_500
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
+                }
+                if (conn.responseCode in 200..299) {
+                    val raw = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+                    val arr = if (raw.startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("data")
+                    if (arr != null) {
+                        val names = mutableListOf<String>()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val name = obj.optString("name", obj.optString("id", "")).trim()
+                            if (name.isNotEmpty()) names.add(name)
+                        }
+                        if (names.isNotEmpty()) {
+                            cachedPollinationsModelIds = names.distinct()
+                        }
                     }
                 }
+            } catch (_: Exception) {
+            } finally {
+                cachedPollinationsFetchedAtMs = System.currentTimeMillis()
+                isPollinationsRefreshRunning.set(false)
             }
-        } catch (_: Exception) {
-            // Non-fatal: fall back to spec.openAiModelId and "openai"
         }
-        cachedPollinationsFetchedAtMs = now
-        return cachedPollinationsModelIds
     }
 
     private fun resolvePollinationsModelCandidates(spec: FreeAiModelSpec, hasImage: Boolean): List<String> {
@@ -2628,130 +2727,91 @@ object RnaFreeAiRouter {
             imageBitmap = if (hasImage) imageBitmap else null
         )
 
-        var lastErr: Exception? = null
-        for (modelId in modelCandidates) {
-            val reqStartMs = System.currentTimeMillis()
-            try {
-                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 6_000
-                    readTimeout = 18_000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8 (${spec.id})")
-                }
-
-                val payload = JSONObject().apply {
-                    put("model", modelId)
-                    put("messages", messages)
-                    put("temperature", temperature.toDouble())
-                    put("private", true)
-                }
-
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(payload.toString())
-                    writer.flush()
-                }
-
-                val code = conn.responseCode
-                val ttftMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
-                if (code !in 200..299) {
-                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(280)
-                    val ex = ProviderHttpException("pollinations", code, "Pollinations HTTP $code ($modelId): $err")
-                    lastErr = ex
-                    if (ex.isRateLimited) throw ex
-                    if (ex.isModelNotFound) continue
-                    continue
-                }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                return extractOpenAiChatCompletionResult(
-                    rawBody = body,
-                    ttftMs = ttftMs,
-                    fallbackPromptText = "${systemPrompt.orEmpty()}\n$userPrompt",
-                    hasImage = hasImage
-                )
-            } catch (e: ProviderHttpException) {
-                if (e.isRateLimited) throw e
-                lastErr = e
-            } catch (e: Exception) {
-                lastErr = e
-            }
+        val modelId = modelCandidates.firstOrNull() ?: "openai"
+        val reqStartMs = System.currentTimeMillis()
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 4_000
+            readTimeout = 12_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8 (${spec.id})")
         }
 
-        // Compact text-only direct GET fallback to Pollinations simple endpoint if POST failed
-        val compactQuery = if (systemPrompt.isNullOrBlank()) userPrompt else "$systemPrompt\n\n$userPrompt"
-        if (!hasImage && compactQuery.length <= 1400) {
-            val reqStartMs = System.currentTimeMillis()
-            try {
-                val encoded = URLEncoder.encode(compactQuery, "UTF-8").replace("+", "%20")
-                val fallbackModel = modelCandidates.firstOrNull() ?: "openai"
-                val getUrl = "https://text.pollinations.ai/$encoded?model=${URLEncoder.encode(fallbackModel, "UTF-8")}&private=true"
-                val conn = (URL(getUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 6_000
-                    readTimeout = 16_000
-                    setRequestProperty("User-Agent", "RNA-TV-Launcher/3.8")
-                }
-                val code = conn.responseCode
-                val ttftMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
-                if (code in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    return extractOpenAiChatCompletionResult(
-                        rawBody = body,
-                        ttftMs = ttftMs,
-                        fallbackPromptText = compactQuery,
-                        hasImage = false
-                    )
-                }
-            } catch (e: Exception) {
-                lastErr = e
-            }
+        val payload = JSONObject().apply {
+            put("model", modelId)
+            put("messages", messages)
+            put("temperature", temperature.toDouble())
+            put("private", true)
         }
 
-        throw lastErr ?: IllegalStateException("Pollinations request failed for ${spec.displayName}")
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+            writer.write(payload.toString())
+            writer.flush()
+        }
+
+        val code = conn.responseCode
+        val ttftMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(280)
+            throw ProviderHttpException("pollinations", code, "Pollinations HTTP $code ($modelId): $err")
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        return extractOpenAiChatCompletionResult(
+            rawBody = body,
+            ttftMs = ttftMs,
+            fallbackPromptText = "${systemPrompt.orEmpty()}\n$userPrompt",
+            hasImage = hasImage
+        )
     }
 
     /**
-     * Fetches live online text worker models from AI Horde (`status/models?type=text`, cached 30 min)
-     * so we target real online workers instead of stalling in empty queues.
+     * Returns cached AI Horde online models immediately (0ms) and refreshes asynchronously in background.
      */
     private fun getCachedAiHordeOnlineModels(): List<String> {
         val now = System.currentTimeMillis()
-        if (cachedAiHordeOnlineModels.isNotEmpty() && (now - cachedAiHordeFetchedAtMs) < LIVE_CATALOG_TTL_MS) {
-            return cachedAiHordeOnlineModels
+        if ((now - cachedAiHordeFetchedAtMs) >= LIVE_CATALOG_TTL_MS) {
+            triggerAiHordeCatalogRefreshAsync()
         }
-        try {
-            val conn = (URL("https://aihorde.net/api/v2/status/models?type=text").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 3_500
-                readTimeout = 4_000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Client-Agent", "RNA-TV:3.8:android")
-            }
-            if (conn.responseCode in 200..299) {
-                val raw = conn.inputStream.bufferedReader().use { it.readText() }
-                val arr = JSONArray(raw)
-                val pairs = mutableListOf<Pair<String, Int>>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val name = obj.optString("name", "").trim()
-                    val count = obj.optInt("count", 0)
-                    if (name.isNotEmpty() && count > 0) {
-                        pairs.add(name to count)
+        return cachedAiHordeOnlineModels
+    }
+
+    private fun triggerAiHordeCatalogRefreshAsync() {
+        val now = System.currentTimeMillis()
+        if ((now - cachedAiHordeFetchedAtMs) < LIVE_CATALOG_TTL_MS && cachedAiHordeFetchedAtMs > 0L) return
+        if (!isAiHordeRefreshRunning.compareAndSet(false, true)) return
+        catalogWarmupScope.launch {
+            try {
+                val conn = (URL("https://aihorde.net/api/v2/status/models?type=text").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3_000
+                    readTimeout = 3_500
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Client-Agent", "RNA-TV:3.8:android")
+                }
+                if (conn.responseCode in 200..299) {
+                    val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                    val arr = JSONArray(raw)
+                    val pairs = mutableListOf<Pair<String, Int>>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name", "").trim()
+                        val count = obj.optInt("count", 0)
+                        if (name.isNotEmpty() && count > 0) {
+                            pairs.add(name to count)
+                        }
+                    }
+                    if (pairs.isNotEmpty()) {
+                        cachedAiHordeOnlineModels = pairs.sortedByDescending { it.second }.map { it.first }
                     }
                 }
-                if (pairs.isNotEmpty()) {
-                    cachedAiHordeOnlineModels = pairs.sortedByDescending { it.second }.map { it.first }
-                    cachedAiHordeFetchedAtMs = now
-                    return cachedAiHordeOnlineModels
-                }
+            } catch (_: Exception) {
+            } finally {
+                cachedAiHordeFetchedAtMs = System.currentTimeMillis()
+                isAiHordeRefreshRunning.set(false)
             }
-        } catch (_: Exception) {
-            // Non-fatal: AI Horde accepts requests without explicit model filter to use any active worker
         }
-        cachedAiHordeFetchedAtMs = now
-        return cachedAiHordeOnlineModels
     }
 
     private fun clampPromptForAiHorde(combinedPrompt: String): String {
@@ -3015,8 +3075,8 @@ object RnaFreeAiRouter {
             "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 18_000
-            readTimeout = 28_000
+            connectTimeout = 6_000
+            readTimeout = 16_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
@@ -5425,10 +5485,18 @@ private fun ExpressiveAiOptionChip(
 }
 
 /**
- * Singleton pre-warmed Text-to-Speech controller so the very first spoken reply in RNA. AI
- * or EdVanced Voice Assistant starts immediately with zero engine initialization lag.
+ * Singleton pre-warmed Google Text-to-Speech controller so spoken replies in RNA AI
+ * start with zero initialization or cold-synthesis lag.
+ *
+ * Key optimizations:
+ * 1. Binds directly to Google TTS (`com.google.android.tts`) when available (falls back cleanly to default).
+ * 2. Primes the neural voice model into memory silently via `synthesizeToFile` right on init.
+ * 3. Splits replies so the first sentence/clause starts playing immediately with `QUEUE_FLUSH`
+ *    while subsequent sentences stream seamlessly via `QUEUE_ADD`.
  */
 object RnaTtsController {
+    private const val GOOGLE_TTS_PACKAGE = "com.google.android.tts"
+
     @Volatile
     private var tts: android.speech.tts.TextToSpeech? = null
 
@@ -5436,36 +5504,115 @@ object RnaTtsController {
     private var isReady: Boolean = false
 
     @Volatile
+    private var isInitializing: Boolean = false
+
+    @Volatile
     private var pendingUtterance: String? = null
 
     fun preWarm(context: Context) {
-        if (tts != null) return
+        if (tts != null || isInitializing) return
         synchronized(this) {
-            if (tts != null) return
+            if (tts != null || isInitializing) return
+            isInitializing = true
             val appCtx = context.applicationContext
-            runCatching {
-                tts = android.speech.tts.TextToSpeech(appCtx) { status ->
-                    if (status == android.speech.tts.TextToSpeech.SUCCESS) {
-                        runCatching {
-                            tts?.language = Locale.getDefault()
-                            tts?.setPitch(1.0f)
-                            tts?.setSpeechRate(1.06f)
-                            isReady = true
-                            // Prime synthesizer audio pipeline silently so first utterance has zero cold-start latency
-                            val silentParams = android.os.Bundle().apply {
-                                putFloat(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME, 0f)
-                            }
-                            tts?.speak("", android.speech.tts.TextToSpeech.QUEUE_FLUSH, silentParams, "rna_tts_warmup")
-                            val queued = pendingUtterance
-                            if (!queued.isNullOrBlank()) {
-                                pendingUtterance = null
-                                speak(appCtx, queued)
+            val hasGoogleTts = runCatching {
+                appCtx.packageManager.getPackageInfo(GOOGLE_TTS_PACKAGE, 0)
+                true
+            }.getOrDefault(false)
+
+            val initListener = android.speech.tts.TextToSpeech.OnInitListener { status ->
+                if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                    runCatching {
+                        val engine = tts
+                        engine?.language = Locale.getDefault()
+                        engine?.setPitch(1.0f)
+                        engine?.setSpeechRate(1.06f)
+                        isReady = true
+                        isInitializing = false
+                        // Force Google TTS neural voice model & audio pipeline into RAM silently
+                        // (without playing any audible audio) so the very first real reply speaks immediately.
+                        val queued = pendingUtterance
+                        if (!queued.isNullOrBlank()) {
+                            pendingUtterance = null
+                            speak(appCtx, queued)
+                        } else {
+                            runCatching {
+                                val warmupFile = File(appCtx.cacheDir, "rna_tts_warmup.wav")
+                                engine?.synthesizeToFile("ok", android.os.Bundle(), warmupFile, "rna_tts_prime")
+                                warmupFile.deleteOnExit()
                             }
                         }
                     }
+                } else {
+                    // Fallback to system default engine if explicit Google engine init failed
+                    if (hasGoogleTts) {
+                        runCatching {
+                            tts?.shutdown()
+                            tts = android.speech.tts.TextToSpeech(appCtx) { fallbackStatus ->
+                                isInitializing = false
+                                if (fallbackStatus == android.speech.tts.TextToSpeech.SUCCESS) {
+                                    tts?.language = Locale.getDefault()
+                                    tts?.setPitch(1.0f)
+                                    tts?.setSpeechRate(1.06f)
+                                    isReady = true
+                                    val queued = pendingUtterance
+                                    if (!queued.isNullOrBlank()) {
+                                        pendingUtterance = null
+                                        speak(appCtx, queued)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        isInitializing = false
+                    }
                 }
             }
+
+            runCatching {
+                tts = if (hasGoogleTts) {
+                    android.speech.tts.TextToSpeech(appCtx, initListener, GOOGLE_TTS_PACKAGE)
+                } else {
+                    android.speech.tts.TextToSpeech(appCtx, initListener)
+                }
+            }.onFailure {
+                isInitializing = false
+            }
         }
+    }
+
+    private fun splitIntoInstantSpeechChunks(text: String): List<String> {
+        val cleaned = text.replace(Regex("\\s+"), " ").trim()
+        if (cleaned.length <= 120) return listOf(cleaned)
+
+        val chunks = mutableListOf<String>()
+        var remaining = cleaned
+        // Keep the very first chunk short (~120 chars max) so Google TTS begins speaking immediately
+        var maxChunkLen = 120
+        while (remaining.isNotEmpty()) {
+            if (remaining.length <= maxChunkLen) {
+                chunks.add(remaining)
+                break
+            }
+            val window = remaining.substring(0, maxChunkLen)
+            val sentenceBreak = maxOf(
+                window.lastIndexOf(". "),
+                window.lastIndexOf("! "),
+                window.lastIndexOf("? "),
+                window.lastIndexOf("; ")
+            )
+            val splitIdx = when {
+                sentenceBreak >= 24 -> sentenceBreak + 1
+                window.lastIndexOf(", ") >= 36 -> window.lastIndexOf(", ") + 1
+                window.lastIndexOf(' ') >= 24 -> window.lastIndexOf(' ')
+                else -> maxChunkLen
+            }
+            val piece = remaining.substring(0, splitIdx).trim()
+            if (piece.isNotEmpty()) chunks.add(piece)
+            remaining = remaining.substring(splitIdx).trim()
+            maxChunkLen = 280
+        }
+        return chunks
     }
 
     fun speak(context: Context, text: String) {
@@ -5481,10 +5628,20 @@ object RnaTtsController {
             return
         }
         runCatching {
+            val engine = tts ?: return
             val params = android.os.Bundle().apply {
                 putFloat(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
             }
-            tts?.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, params, "rna_tts_${System.currentTimeMillis()}")
+            val chunks = splitIntoInstantSpeechChunks(clean)
+            val baseId = System.currentTimeMillis()
+            chunks.forEachIndexed { idx, chunk ->
+                val mode = if (idx == 0) {
+                    android.speech.tts.TextToSpeech.QUEUE_FLUSH
+                } else {
+                    android.speech.tts.TextToSpeech.QUEUE_ADD
+                }
+                engine.speak(chunk, mode, params, "rna_tts_${baseId}_$idx")
+            }
         }
     }
 
