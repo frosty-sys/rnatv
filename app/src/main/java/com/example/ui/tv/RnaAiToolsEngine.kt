@@ -635,7 +635,12 @@ object RnaAiToolsEngine {
             }
             "performance_mode", "perf_mode" -> {
                 TvPerformanceMode.isEnabled = boolVal
-                editor.putBoolean("control_performance_mode", boolVal)
+                editor.putBoolean(TvPerformanceMode.KEY_PERFORMANCE_MODE, boolVal)
+                editor.putBoolean(TvPerformanceMode.KEY_CONTROL_PERFORMANCE_MODE, boolVal)
+            }
+            "ultra_mode", "ultra_lite_mode" -> {
+                TvPerformanceMode.isUltraMode = boolVal
+                editor.putBoolean(TvPerformanceMode.KEY_ULTRA_MODE, boolVal)
             }
             "splash_screen", "splash" -> editor.putBoolean("splash_screen_enabled", boolVal)
             "usb_boot_auto_back" -> editor.putBoolean("control_usb_boot_auto_back", boolVal)
@@ -849,23 +854,20 @@ fun RnaAppCreationHoverCardOverlay(
     modifier: Modifier = Modifier
 ) {
     val preview by RnaAiToolsEngine.hoverAppPreview.collectAsState()
-    AnimatedVisibility(
+    PerfAnimatedVisibility(
         visible = preview != null,
         enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 2 }),
         exit = fadeOut() + slideOutVertically(targetOffsetY = { -it / 2 }),
         modifier = modifier
     ) {
-        val item = preview ?: return@AnimatedVisibility
+        val item = preview ?: return@PerfAnimatedVisibility
         var launchFocused by remember { mutableStateOf(false) }
 
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = Color(0xF5111625),
-            border = BorderStroke(
-                width = 2.dp,
-                brush = Brush.horizontalGradient(listOf(CyanPrimary, EmeraldSuccess, VioletSecondary))
-            ),
-            shadowElevation = 24.dp,
+            border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .widthIn(min = 340.dp, max = 520.dp)
                 .padding(16.dp)

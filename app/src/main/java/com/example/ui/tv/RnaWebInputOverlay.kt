@@ -149,7 +149,7 @@ fun RnaWebInputOverlay(
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         // 1. Virtual Mouse Cursor Overlay (Shown ONLY when inputMode == MODE_MOUSE)
-        AnimatedVisibility(
+        PerfAnimatedVisibility(
             visible = inputMode == WebContainerActivity.MODE_MOUSE,
             enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.8f, animationSpec = tween(150)),
             exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150))
@@ -250,7 +250,7 @@ fun RnaWebInputOverlay(
         }
 
         // 2. Visible Scroll Wheel Indicator Overlay (Shown ONLY when inputMode == MODE_SCROLL)
-        AnimatedVisibility(
+        PerfAnimatedVisibility(
             visible = inputMode == WebContainerActivity.MODE_SCROLL,
             enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180)),
             exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.85f, animationSpec = tween(180)),
@@ -259,16 +259,21 @@ fun RnaWebInputOverlay(
                 .padding(end = 28.dp)
                 .testTag("rna_scroll_wheel_overlay")
         ) {
-            val infiniteTransition = rememberInfiniteTransition(label = "ScrollWheelPulse")
-            val wheelPulse by infiniteTransition.animateFloat(
-                initialValue = -6f,
-                targetValue = 6f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(750),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "ScrollTickOffset"
-            )
+            val wheelPulse = if (TvPerformanceMode.animationsDisabled) {
+                0f
+            } else {
+                val infiniteTransition = rememberInfiniteTransition(label = "ScrollWheelPulse")
+                val animated by infiniteTransition.animateFloat(
+                    initialValue = -6f,
+                    targetValue = 6f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(750),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "ScrollTickOffset"
+                )
+                animated
+            }
 
             when (scrollWheelDesign) {
                 RnaScrollWheelDesign.GLASS_PILL_WHEEL -> {
@@ -508,7 +513,7 @@ fun RnaWebInputOverlay(
         }
 
         // 3. Bottom-Center Mode Status Pill (Clearly explains the 3-stage cycle & Back behavior)
-        AnimatedVisibility(
+        PerfAnimatedVisibility(
             visible = modeBannerVisible,
             enter = fadeIn(),
             exit = fadeOut(),

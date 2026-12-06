@@ -1359,12 +1359,12 @@ object RnaControllerNetworkBridge {
                 }
 
                 // 2. Map Left Analog Stick smoothly to PPSSPP's built-in Analog Stick keys (I=Up, K=Down, J=Left, L=Right)
-                //    with deadzone hysteresis (engage >= 0.34f, release < 0.24f) supporting 8-way diagonals & continuous hold.
+                //    with responsive deadzone hysteresis (engage >= 0.26f, release < 0.17f) supporting 8-way diagonals & continuous hold.
                 val prevAnalogMask = previousPpssppAnalogMask[slot] ?: 0
-                val upActive = if ((prevAnalogMask and 1) != 0) newFrame.axisY < -0.24f else newFrame.axisY <= -0.34f
-                val downActive = if ((prevAnalogMask and 2) != 0) newFrame.axisY > 0.24f else newFrame.axisY >= 0.34f
-                val leftActive = if ((prevAnalogMask and 4) != 0) newFrame.axisX < -0.24f else newFrame.axisX <= -0.34f
-                val rightActive = if ((prevAnalogMask and 8) != 0) newFrame.axisX > 0.24f else newFrame.axisX >= 0.34f
+                val upActive = if ((prevAnalogMask and 1) != 0) newFrame.axisY < -0.17f else newFrame.axisY <= -0.26f
+                val downActive = if ((prevAnalogMask and 2) != 0) newFrame.axisY > 0.17f else newFrame.axisY >= 0.26f
+                val leftActive = if ((prevAnalogMask and 4) != 0) newFrame.axisX < -0.17f else newFrame.axisX <= -0.26f
+                val rightActive = if ((prevAnalogMask and 8) != 0) newFrame.axisX > 0.17f else newFrame.axisX >= 0.26f
 
                 val nextAnalogMask =
                     (if (upActive) 1 else 0) or
@@ -1736,6 +1736,24 @@ object RnaControllerNetworkBridge {
     // ══════════════════════════════════════════════════════════════════════════════
 
     private var clientUdpSocket: DatagramSocket? = null
+    private val udpOrderedExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "rna-udp-gamepad-sender").apply { isDaemon = true }
+    }
+    @Volatile
+    private var cachedUdpTargetIp: String = ""
+    @Volatile
+    private var cachedUdpInetAddress: InetAddress? = null
+
+    const val PREF_JOYSTICK_SENSITIVITY = "rna_joystick_sensitivity_v1"
+    const val PREF_PSP_LAYOUT_ACTIVE = "rna_psp_layout_active_v1"
+
+    fun getSavedJoystickSensitivity(prefs: SharedPreferences): Float {
+        return prefs.getFloat(PREF_JOYSTICK_SENSITIVITY, 1.0f).coerceIn(0.4f, 2.0f)
+    }
+
+    fun saveJoystickSensitivity(prefs: SharedPreferences, sensitivity: Float) {
+        prefs.edit().putFloat(PREF_JOYSTICK_SENSITIVITY, sensitivity.coerceIn(0.4f, 2.0f)).apply()
+    }
 
     fun getOrCreatePhoneDeviceId(prefs: SharedPreferences): String {
         val existing = prefs.getString(PREF_PHONE_DEVICE_ID, null)
@@ -2203,7 +2221,9 @@ object RnaControllerNetworkBridge {
     }
 
     /**
-     * Streams a zero-lag UDP Xbox Gamepad frame from Phone to TV.
+     * Streams a strictly ordered, zero-lag UDP Xbox/PSP Gamepad frame from Phone to TV.
+     * Uses a single-threaded executor + cached InetAddress so rapid analog joystick drags
+     * NEVER arrive out of order or rubber-band.
      */
     fun sendPhoneGamepadFrameUdp(
         tvIp: String,
@@ -2211,10 +2231,18 @@ object RnaControllerNetworkBridge {
         frame: XboxGamepadFrame
     ) {
         if (tvIp.isBlank()) return
-        scope.launch {
+        udpOrderedExecutor.execute {
             try {
                 val sock = clientUdpSocket ?: DatagramSocket().also { clientUdpSocket = it }
-                val msg = buildString {
+                val targetAddr = if (cachedUdpTargetIp == tvIp && cachedUdpInetAddress != null) {
+                    cachedUdpInetAddress!!
+                } else {
+                    InetAddress.getByName(tvIp).also {
+                        cachedUdpTargetIp = tvIp
+                        cachedUdpInetAddress = it
+                    }
+                }
+                val msg = buildString(96) {
                     append("GP|")
                     append(deviceId).append("|")
                     append(frame.slot).append("|")
@@ -2230,7 +2258,7 @@ object RnaControllerNetworkBridge {
                     append(if (frame.isPpssppMode) "1" else "0")
                 }
                 val bytes = msg.toByteArray(Charsets.UTF_8)
-                val pkt = DatagramPacket(bytes, bytes.size, InetAddress.getByName(tvIp), UDP_PORT)
+                val pkt = DatagramPacket(bytes, bytes.size, targetAddr, UDP_PORT)
                 sock.send(pkt)
             } catch (_: Exception) {
             }

@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.tv.FileExplorerPickerMode
 import com.example.ui.tv.RnaFileExplorerScreen
+import com.example.ui.tv.TvPerformanceMode
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLDecoder
@@ -26,6 +27,7 @@ class RnaFileExplorerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TvPerformanceMode.syncFromPrefs(this)
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 

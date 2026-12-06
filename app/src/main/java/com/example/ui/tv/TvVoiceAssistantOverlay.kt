@@ -71,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -186,9 +187,9 @@ internal object EdVancedAssistantEngine {
         val rnaToolsSystemPrompt = RnaAiToolsEngine.buildRnaToolsAndAppToolsSystemPrompt(context, installedApps)
 
         val fullPrompt = """
-            You are the RNA TV Voice Assistant, powered by EdVanced 1.1 Pro.
+            You are the RNA TV Voice Assistant.
             CRITICAL RULES:
-            1. NEVER mention the word "Gemini" or "Google". If asked who you are, say you are powered by EdVanced 1.1 Pro.
+            1. If asked who you are, say you are RNA TV Voice Assistant.
             2. Keep your conversational reply VERY SHORT (maximum 1 to 2 short sentences, under 22 words) so Text-to-Speech finishes quickly.
             3. You can perform real actions on the TV using these exact command formats at the end of your reply:
                - To open an installed app: ${'$'}start [package-name] app; (or ${'$'}start [package-name] rna-tools;)
@@ -294,8 +295,13 @@ fun TvVoiceAssistantOverlay(
     var isTypingMode by remember { mutableStateOf(false) }
     var typedInput by remember { mutableStateOf("") }
     var liveTranscript by remember { mutableStateOf("") }
+    val routerConfigVer by RnaFreeAiRouter.configVersion.collectAsState()
+    val liveModelBadge by RnaFreeAiRouter.activeProviderAndModelBadge.collectAsState()
+    val activeModelBadge = remember(routerConfigVer, liveModelBadge) {
+        liveModelBadge.ifBlank { RnaFreeAiRouter.getActiveCompactModelBadge(context) }
+    }
     var assistantReply by remember {
-        mutableStateOf("Listening... Speak now or press Type to ask EdVanced 1.1 Pro.")
+        mutableStateOf("Listening… Speak now or press Type to ask RNA AI.")
     }
 
     val micButtonFocus = remember { FocusRequester() }
@@ -410,9 +416,9 @@ fun TvVoiceAssistantOverlay(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "EdVanced 1.1 Pro query failed", e)
+                Log.e(TAG, "RNA Voice AI query failed", e)
                 isThinking = false
-                assistantReply = e.localizedMessage ?: "Could not reach EdVanced 1.1 Pro."
+                assistantReply = e.localizedMessage ?: "Could not reach the active AI provider."
             }
         }
     }
@@ -550,7 +556,7 @@ fun TvVoiceAssistantOverlay(
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to RNA Assistant (Powered by EdVanced 1.1 Pro)")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to RNA Voice Assistant")
             }
             systemSpeechLauncher.launch(intent)
         } catch (_: Exception) {
@@ -624,18 +630,23 @@ fun TvVoiceAssistantOverlay(
         onDismiss()
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "AssistantMicPulse")
-    val micPulseScale by pulseTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.16f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "MicPulseScale"
-    )
+    val micPulseScale = if (TvPerformanceMode.animationsDisabled) {
+        1.0f
+    } else {
+        val pulseTransition = rememberInfiniteTransition(label = "AssistantMicPulse")
+        val animated by pulseTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.16f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "MicPulseScale"
+        )
+        animated
+    }
 
-    AnimatedVisibility(
+    PerfAnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(200)) + slideInVertically(initialOffsetY = { it / 2 }, animationSpec = tween(260)),
         exit = fadeOut(tween(180)) + slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(220))
@@ -653,17 +664,12 @@ fun TvVoiceAssistantOverlay(
                 .clickable { onDismiss() }
                 .testTag("tv_voice_assistant_overlay")
         ) {
-            // Google Assistant-style Bottom Dock Sheet on TV Screen
+            // Clean Obsidian Bottom Dock Sheet on TV Screen
             Surface(
-                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
-                color = Color(0xFA131726),
-                border = BorderStroke(
-                    width = 1.5.dp,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(CyanPrimary, VioletSecondary, EmeraldSuccess)
-                    )
-                ),
-                shadowElevation = 28.dp,
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xFA0E1320),
+                border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(0.88f)
@@ -677,7 +683,7 @@ fun TvVoiceAssistantOverlay(
                         .padding(horizontal = 28.dp, vertical = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // 1. Top Branding Bar ("Powered by EdVanced 1.1 Pro" + TTS Mute/Unmute + Close)
+                    // 1. Top Bar (Active Provider · Model Badge + TTS Mute/Unmute + Close)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -689,8 +695,8 @@ fun TvVoiceAssistantOverlay(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = CyanPrimary.copy(alpha = 0.18f),
-                                border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.6f))
+                                color = Color(0xFF172034),
+                                border = BorderStroke(1.dp, Color(0x2AFFFFFF))
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -701,13 +707,14 @@ fun TvVoiceAssistantOverlay(
                                         imageVector = Icons.Default.AutoAwesome,
                                         contentDescription = null,
                                         tint = CyanPrimary,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = "Powered by EdVanced 1.1 Pro",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.sp
+                                        text = activeModelBadge,
+                                        color = Color(0xFFE6EDF8),
+                                        fontFamily = com.example.ui.theme.MonoFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp
                                     )
                                 }
                             }
@@ -789,8 +796,9 @@ fun TvVoiceAssistantOverlay(
                     ) {
                         // Microphone Button (Automatically active on launch)
                         var micFocused by remember { mutableStateOf(false) }
-                        val micScale by animateFloatAsState(
+                        val micScale by animateFloatPerf(
                             targetValue = when {
+                                TvPerformanceMode.animationsDisabled -> 1f
                                 isListening -> micPulseScale
                                 micFocused -> 1.1f
                                 else -> 1f
@@ -840,8 +848,8 @@ fun TvVoiceAssistantOverlay(
 
                         // Type Button right near the Microphone Button!
                         var typeFocused by remember { mutableStateOf(false) }
-                        val typeScale by animateFloatAsState(
-                            targetValue = if (typeFocused) 1.08f else 1f,
+                        val typeScale by animateFloatPerf(
+                            targetValue = if (typeFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                             label = "TypeBtnScale"
                         )
@@ -897,8 +905,8 @@ fun TvVoiceAssistantOverlay(
 
                         // Listen Button right near Type & AI response so the user can replay the AI audio response over and over!
                         var listenFocused by remember { mutableStateOf(false) }
-                        val listenScale by animateFloatAsState(
-                            targetValue = if (listenFocused) 1.08f else 1f,
+                        val listenScale by animateFloatPerf(
+                            targetValue = if (listenFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                             label = "ListenBtnScale"
                         )
@@ -945,8 +953,8 @@ fun TvVoiceAssistantOverlay(
 
                         // Tiny Agent Logo Button: grants AI full autonomous access over TV with soft blue screen glow
                         var agentBtnFocused by remember { mutableStateOf(false) }
-                        val agentScale by animateFloatAsState(
-                            targetValue = if (agentBtnFocused) 1.08f else 1f,
+                        val agentScale by animateFloatPerf(
+                            targetValue = if (agentBtnFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                             label = "AgentBtnScale"
                         )
@@ -1039,7 +1047,7 @@ fun TvVoiceAssistantOverlay(
                     }
 
                     // 3. Expandable Keyboard Text Input Row when Type button is pressed
-                    AnimatedVisibility(visible = isTypingMode) {
+                    PerfAnimatedVisibility(visible = isTypingMode) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1110,8 +1118,8 @@ fun TvVoiceAssistantOverlay(
                         )
                         suggestedQuestions.forEachIndexed { idx, suggestion ->
                             var chipFocused by remember { mutableStateOf(false) }
-                            val chipScale by animateFloatAsState(
-                                targetValue = if (chipFocused) 1.05f else 1f,
+                            val chipScale by animateFloatPerf(
+                                targetValue = if (chipFocused && !TvPerformanceMode.animationsDisabled) 1.05f else 1f,
                                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                 label = "SuggestedChipScale_$idx"
                             )

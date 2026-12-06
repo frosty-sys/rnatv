@@ -123,6 +123,7 @@ import kotlin.math.roundToInt
 const val PREF_KEY_TRIGGERS_MACROS_JSON = "rna_tv_triggers_macros_v1"
 const val KEY_OPEN_RNA_AT_BOOT = "control_open_rna_at_boot"
 private const val PREF_KEY_LAST_HANDLED_BOOT_COUNT = "rna_last_handled_boot_count_v1"
+private const val PREF_KEY_BOOT_HDMI_MIGRATED_V1 = "rna_boot_hdmi_default_migrated_v1"
 
 enum class RnaTriggerType(val id: String, val label: String) {
     DEVICE_BOOT("DEVICE_BOOT", "When Device Turns On"),
@@ -142,10 +143,22 @@ enum class RnaTriggerActionType(
     val subtitle: String,
     val category: String
 ) {
+    BOOT_WARM_RNA_TV_HDMI(
+        id = "BOOT_WARM_RNA_TV_HDMI",
+        title = "Open RNA. TV & Open HDMI / TV Source",
+        subtitle = "Opens RNA. TV on boot, then switches to your previously opened HDMI or chosen TV source",
+        category = "System"
+    ),
+    OPEN_TV_INPUT_SOURCE(
+        id = "OPEN_TV_INPUT_SOURCE",
+        title = "Open HDMI / TV Source",
+        subtitle = "Switches directly to previously opened HDMI or any chosen HDMI, AV, or Live TV input",
+        category = "Inputs"
+    ),
     BOOT_WARM_RNA_TV(
         id = "BOOT_WARM_RNA_TV",
         title = "Open RNA. TV & Return to Previous App",
-        subtitle = "Opens RNA. TV on boot, then immediately reopens the last non-launcher app unless Open RNA TV at Boot is on",
+        subtitle = "Opens RNA. TV on boot, then reopens the last non-launcher app",
         category = "System"
     ),
     OPEN_PREVIOUS_APP(
@@ -192,7 +205,7 @@ enum class RnaTriggerActionType(
     ),
     LIVE_VOICE_AI(
         id = "LIVE_VOICE_AI",
-        title = "Open EdVanced Voice AI",
+        title = "Open RNA Voice AI",
         subtitle = "Launches the RNA Voice Assistant overlay",
         category = "AI"
     ),
@@ -241,6 +254,26 @@ data class RnaTriggerActionItem(
     val delayMs: Long = 1000L
 ) {
     fun displayTitle(): String = when (type) {
+        RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI -> {
+            val src = targetLabel.ifBlank {
+                if (targetPackage.isBlank() || targetPackage.equals(TvInputSourceManager.SOURCE_PREVIOUS, true)) {
+                    "Previously Opened HDMI"
+                } else {
+                    targetPackage
+                }
+            }
+            "Open RNA. TV → $src"
+        }
+        RnaTriggerActionType.OPEN_TV_INPUT_SOURCE -> {
+            val src = targetLabel.ifBlank {
+                if (targetPackage.isBlank() || targetPackage.equals(TvInputSourceManager.SOURCE_PREVIOUS, true)) {
+                    "Previously Opened HDMI"
+                } else {
+                    targetPackage
+                }
+            }
+            "Open TV Source: $src"
+        }
         RnaTriggerActionType.SET_VOLUME_PERCENT -> "Set Volume to ${volumePercent.coerceIn(0, 100)}%"
         RnaTriggerActionType.OPEN_APP -> "Open App: ${targetLabel.ifBlank { targetPackage.ifBlank { "App" } }}"
         RnaTriggerActionType.PRESS_BUTTON -> "Press Button: ${formatTriggerButtonLabel(keyCode)}"
@@ -252,6 +285,16 @@ data class RnaTriggerActionItem(
     }
 
     fun displaySubtitle(): String = when (type) {
+        RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI -> {
+            val isPrev = targetPackage.isBlank() || targetPackage.equals(TvInputSourceManager.SOURCE_PREVIOUS, true)
+            if (isPrev) "Opens RNA. TV, then switches to previously opened HDMI / TV source"
+            else "Opens RNA. TV, then switches directly to ${targetLabel.ifBlank { targetPackage }}"
+        }
+        RnaTriggerActionType.OPEN_TV_INPUT_SOURCE -> {
+            val isPrev = targetPackage.isBlank() || targetPackage.equals(TvInputSourceManager.SOURCE_PREVIOUS, true)
+            if (isPrev) "Switches to the previously opened HDMI / TV source"
+            else "Switches directly to ${targetLabel.ifBlank { targetPackage }}"
+        }
         RnaTriggerActionType.SET_VOLUME_PERCENT -> "Media stream volume automatically set to ${volumePercent.coerceIn(0, 100)}%"
         RnaTriggerActionType.OPEN_APP -> targetPackage.ifBlank { type.subtitle }
         RnaTriggerActionType.PRESS_BUTTON -> "Dispatches remote key event (KeyCode $keyCode)"
@@ -304,8 +347,10 @@ object RnaTriggersStore {
             isBuiltIn = true,
             actions = listOf(
                 RnaTriggerActionItem(
-                    id = "default_boot_warm_rna",
-                    type = RnaTriggerActionType.BOOT_WARM_RNA_TV
+                    id = "default_boot_warm_rna_hdmi",
+                    type = RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI,
+                    targetPackage = TvInputSourceManager.SOURCE_PREVIOUS,
+                    targetLabel = "Previously Opened HDMI"
                 )
             )
         ),
@@ -379,7 +424,70 @@ object RnaTriggersStore {
             val insertIdx = if (out.isNotEmpty()) 1 else 0
             out.add(insertIdx, defaultSeedRules()[1])
         }
+
+        // One-time migration: replace the untouched legacy boot action ("return to previous app")
+        // with the new default ("open RNA. TV then open previously opened HDMI / TV source").
+        if (!prefs.getBoolean(PREF_KEY_BOOT_HDMI_MIGRATED_V1, false)) {
+            var migratedAny = false
+            for (idx in out.indices) {
+                val r = out[idx]
+                if (r.id == DEFAULT_BOOT_ID &&
+                    r.actions.size == 1 &&
+                    r.actions[0].id == "default_boot_warm_rna" &&
+                    r.actions[0].type == RnaTriggerActionType.BOOT_WARM_RNA_TV
+                ) {
+                    out[idx] = r.copy(
+                        actions = listOf(
+                            RnaTriggerActionItem(
+                                id = "default_boot_warm_rna_hdmi",
+                                type = RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI,
+                                targetPackage = TvInputSourceManager.SOURCE_PREVIOUS,
+                                targetLabel = "Previously Opened HDMI"
+                            )
+                        )
+                    )
+                    migratedAny = true
+                }
+            }
+            prefs.edit().putBoolean(PREF_KEY_BOOT_HDMI_MIGRATED_V1, true).apply()
+            if (migratedAny) {
+                saveRules(prefs, out)
+            }
+        }
         return out
+    }
+
+    fun setBootDefaultHdmiSource(prefs: SharedPreferences, sourceId: String, sourceLabel: String) {
+        val current = loadRules(prefs).toMutableList()
+        val bootIdx = current.indexOfFirst { it.id == DEFAULT_BOOT_ID || it.type == RnaTriggerType.DEVICE_BOOT }
+        if (bootIdx >= 0) {
+            val bootRule = current[bootIdx]
+            val updatedActions = if (bootRule.actions.any { it.type == RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI }) {
+                bootRule.actions.map { a ->
+                    if (a.type == RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI) {
+                        a.copy(targetPackage = sourceId, targetLabel = sourceLabel)
+                    } else a
+                }
+            } else {
+                listOf(
+                    RnaTriggerActionItem(
+                        id = "default_boot_warm_rna_hdmi",
+                        type = RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI,
+                        targetPackage = sourceId,
+                        targetLabel = sourceLabel
+                    )
+                ) + bootRule.actions.filterNot { it.type == RnaTriggerActionType.BOOT_WARM_RNA_TV }
+            }
+            current[bootIdx] = bootRule.copy(actions = updatedActions)
+            saveRules(prefs, current)
+        }
+    }
+
+    fun getBootDefaultHdmiSourceId(prefs: SharedPreferences): String {
+        val bootRule = loadRules(prefs).firstOrNull { it.id == DEFAULT_BOOT_ID || it.type == RnaTriggerType.DEVICE_BOOT }
+        val hdmiAction = bootRule?.actions?.firstOrNull { it.type == RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI }
+        return hdmiAction?.targetPackage?.ifBlank { TvInputSourceManager.SOURCE_PREVIOUS }
+            ?: TvInputSourceManager.SOURCE_PREVIOUS
     }
 
     fun saveRules(prefs: SharedPreferences, rules: List<RnaTriggerRule>) {
@@ -538,7 +646,8 @@ object RnaTriggersExecutor {
         }
         val handledByBootRule = bootRules.any { rule ->
             rule.actions.any {
-                it.type == RnaTriggerActionType.BOOT_WARM_RNA_TV ||
+                it.type == RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI ||
+                    it.type == RnaTriggerActionType.BOOT_WARM_RNA_TV ||
                     it.type == RnaTriggerActionType.RNA_HOME
             }
         }
@@ -551,7 +660,11 @@ object RnaTriggersExecutor {
 
         if (!handledByBootRule) {
             scope.launch {
-                performBootWarmupRnaTv(appCtx, isBootTrigger = true)
+                performBootWarmupRnaTvToHdmi(
+                    context = appCtx,
+                    configuredSource = TvInputSourceManager.SOURCE_PREVIOUS,
+                    isBootTrigger = true
+                )
             }
         }
     }
@@ -595,6 +708,26 @@ object RnaTriggersExecutor {
                 when (action.type) {
                     RnaTriggerActionType.DELAY_MS -> {
                         delay(action.delayMs.coerceIn(100L, 30_000L))
+                    }
+                    RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI -> {
+                        performBootWarmupRnaTvToHdmi(
+                            context = appCtx,
+                            configuredSource = action.targetPackage.ifBlank { TvInputSourceManager.SOURCE_PREVIOUS },
+                            isBootTrigger = isBootTrigger
+                        )
+                        delay(250L)
+                    }
+                    RnaTriggerActionType.OPEN_TV_INPUT_SOURCE -> {
+                        val src = action.targetPackage.ifBlank { TvInputSourceManager.SOURCE_PREVIOUS }
+                        mainHandler.post {
+                            TvInputSourceManager.launchTvHardwareInput(
+                                context = appCtx,
+                                chosenInput = src,
+                                recordAsLast = !src.equals(TvInputSourceManager.SOURCE_PREVIOUS, true),
+                                showFallbackToast = true
+                            )
+                        }
+                        delay(250L)
                     }
                     RnaTriggerActionType.BOOT_WARM_RNA_TV -> {
                         performBootWarmupRnaTv(appCtx, isBootTrigger = isBootTrigger)
@@ -708,10 +841,72 @@ object RnaTriggersExecutor {
     }
 
     /**
-     * Opens RNA. TV at boot to warm the Activity and launcher state:
+     * Default boot warm-up flow:
      * - When "Open RNA TV at Boot" is enabled: opens RNA. TV directly and stays on RNA. TV.
-     * - When "Open RNA TV at Boot" is disabled (default): opens RNA. TV and immediately reopens
-     *   the last opened app right at that instant if it is not the Android TV launcher.
+     * - When "Open RNA TV at Boot" is disabled (default): opens RNA. TV to warm up services/UI,
+     *   then immediately switches to the configured HDMI / TV input source (defaults to
+     *   Previously Opened HDMI / TV Source, customizable to any HDMI/AV/TV source).
+     */
+    suspend fun performBootWarmupRnaTvToHdmi(
+        context: Context,
+        configuredSource: String = TvInputSourceManager.SOURCE_PREVIOUS,
+        isBootTrigger: Boolean = false
+    ) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
+        val openRnaAtBoot = prefs.getBoolean(KEY_OPEN_RNA_AT_BOOT, false)
+
+        runCatching {
+            TvProfilePersistenceStore.ensureProfilesSyncedOnBootOrUpdate(appCtx)
+        }
+
+        if (openRnaAtBoot) {
+            mainHandler.post {
+                val service = RnaHomeInterceptorService.instance
+                if (service != null) {
+                    service.launchRnaTvForBootWarmup(returnToPrevious = false)
+                } else {
+                    launchRnaTvForeground(appCtx)
+                }
+            }
+            return
+        }
+
+        val resolvedSource = TvInputSourceManager.resolveTargetSource(appCtx, configuredSource)
+
+        mainHandler.post {
+            val service = RnaHomeInterceptorService.instance
+            if (service != null) {
+                service.launchRnaTvForBootWarmup(
+                    returnToPrevious = true,
+                    returnHdmiSource = resolvedSource
+                )
+            } else {
+                launchRnaTvForBootWarmupFallback(
+                    context = appCtx,
+                    returnToPrevious = true,
+                    returnPackage = "",
+                    returnHdmiSource = resolvedSource
+                )
+            }
+        }
+    }
+
+    fun completeBootWarmupReturnToHdmi(activity: MainActivity, targetSource: String) {
+        val resolved = TvInputSourceManager.resolveTargetSource(activity, targetSource)
+        val launched = TvInputSourceManager.launchTvHardwareInput(
+            context = activity,
+            chosenInput = resolved,
+            recordAsLast = false,
+            showFallbackToast = false
+        )
+        if (!launched) {
+            runCatching { activity.moveTaskToBack(true) }
+        }
+    }
+
+    /**
+     * Manual trigger option: Opens RNA. TV at boot and returns to the previously opened non-launcher app.
      */
     suspend fun performBootWarmupRnaTv(context: Context, isBootTrigger: Boolean = false) {
         val appCtx = context.applicationContext
@@ -877,7 +1072,8 @@ object RnaTriggersExecutor {
     private fun launchRnaTvForBootWarmupFallback(
         context: Context,
         returnToPrevious: Boolean,
-        returnPackage: String
+        returnPackage: String,
+        returnHdmiSource: String = ""
     ) {
         val appCtx = context.applicationContext
         val intent = Intent(appCtx, MainActivity::class.java).apply {
@@ -890,7 +1086,9 @@ object RnaTriggersExecutor {
             putExtra(MainActivity.EXTRA_OPEN_TV_LAUNCHER, true)
             putExtra(MainActivity.EXTRA_RESET_TO_HOME_TAB, true)
             putExtra(MainActivity.EXTRA_BOOT_WARMUP_RETURN_TO_PREVIOUS, returnToPrevious)
-            if (returnToPrevious && returnPackage.isNotBlank()) {
+            if (returnToPrevious && returnHdmiSource.isNotBlank()) {
+                putExtra(MainActivity.EXTRA_BOOT_WARMUP_RETURN_HDMI_SOURCE, returnHdmiSource)
+            } else if (returnToPrevious && returnPackage.isNotBlank()) {
                 putExtra(MainActivity.EXTRA_BOOT_WARMUP_RETURN_PACKAGE, returnPackage)
             }
         }
@@ -974,6 +1172,9 @@ fun TvTriggersAndMacrosScreen(
     var editingVolumeActionId by remember { mutableStateOf<String?>(null) }
     var showPickDelayDialog by remember { mutableStateOf(false) }
     var editingDelayActionId by remember { mutableStateOf<String?>(null) }
+    var showPickTvSourceDialog by remember { mutableStateOf(false) }
+    var editingTvSourceActionId by remember { mutableStateOf<String?>(null) }
+    var pendingTvSourceActionType by remember { mutableStateOf(RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI) }
     var actionMenuTargetIndex by remember { mutableIntStateOf(-1) }
     var actionMenuOpenedViaLongPress by remember { mutableStateOf(false) }
 
@@ -1548,6 +1749,15 @@ fun TvTriggersAndMacrosScreen(
                         }
                     },
                     onEditValue = when (targetAction.type) {
+                        RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI,
+                        RnaTriggerActionType.OPEN_TV_INPUT_SOURCE -> {
+                            {
+                                editingTvSourceActionId = targetAction.id
+                                pendingTvSourceActionType = targetAction.type
+                                actionMenuTargetIndex = -1
+                                showPickTvSourceDialog = true
+                            }
+                        }
                         RnaTriggerActionType.SET_VOLUME_PERCENT -> {
                             {
                                 editingVolumeActionId = targetAction.id
@@ -1603,6 +1813,12 @@ fun TvTriggersAndMacrosScreen(
                     onSelectType = { chosenType ->
                         showAddActionDialog = false
                         when (chosenType) {
+                            RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI,
+                            RnaTriggerActionType.OPEN_TV_INPUT_SOURCE -> {
+                                editingTvSourceActionId = null
+                                pendingTvSourceActionType = chosenType
+                                showPickTvSourceDialog = true
+                            }
                             RnaTriggerActionType.OPEN_APP -> showPickAppForActionDialog = true
                             RnaTriggerActionType.PRESS_BUTTON -> showPickButtonForActionDialog = true
                             RnaTriggerActionType.SET_VOLUME_PERCENT -> {
@@ -1733,6 +1949,49 @@ fun TvTriggersAndMacrosScreen(
                     }
                 )
             }
+
+            // ── MODAL H: Pick HDMI / TV Input Source (Previously Opened or Any Source) ──
+            if (showPickTvSourceDialog && selectedRule != null) {
+                val initialSourceId = selectedRule.actions
+                    .firstOrNull { it.id == editingTvSourceActionId }
+                    ?.targetPackage
+                    ?.ifBlank { TvInputSourceManager.SOURCE_PREVIOUS }
+                    ?: TvInputSourceManager.SOURCE_PREVIOUS
+                PickTriggerTvSourceDialog(
+                    initialSourceId = initialSourceId,
+                    onSelectSource = { option ->
+                        val editId = editingTvSourceActionId
+                        val compactLabel = if (option.isPreviousToken) "Previously Opened HDMI" else option.label
+                        if (editId != null) {
+                            updateSelectedRule { r ->
+                                r.copy(
+                                    actions = r.actions.map { a ->
+                                        if (a.id == editId) {
+                                            a.copy(targetPackage = option.id, targetLabel = compactLabel)
+                                        } else a
+                                    }
+                                )
+                            }
+                        } else {
+                            updateSelectedRule { r ->
+                                r.copy(
+                                    actions = r.actions + RnaTriggerActionItem(
+                                        type = pendingTvSourceActionType,
+                                        targetPackage = option.id,
+                                        targetLabel = compactLabel
+                                    )
+                                )
+                            }
+                        }
+                        editingTvSourceActionId = null
+                        showPickTvSourceDialog = false
+                    },
+                    onDismiss = {
+                        editingTvSourceActionId = null
+                        showPickTvSourceDialog = false
+                    }
+                )
+            }
         }
     }
 }
@@ -1748,11 +2007,13 @@ private fun TriggerActionSequenceCard(
     var focused by remember { mutableStateOf(false) }
     var holdJob by remember { mutableStateOf<Job?>(null) }
     var longPressTriggered by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.02f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.02f else 1f,
         label = "trigger_action_card_scale"
     )
     val accent = when (action.type) {
+        RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI -> EmeraldSuccess
+        RnaTriggerActionType.OPEN_TV_INPUT_SOURCE -> CyanPrimary
         RnaTriggerActionType.BOOT_WARM_RNA_TV -> EmeraldSuccess
         RnaTriggerActionType.OPEN_PREVIOUS_APP -> CyanPrimary
         RnaTriggerActionType.SET_VOLUME_PERCENT -> AmberAccent
@@ -1988,8 +2249,15 @@ private fun TriggerActionOptionsDialog(
                         Modifier.focusRequester(firstOptionFocus)
                     } else Modifier
                     TriggerPopupOptionRow(
-                        label = if (action.type == RnaTriggerActionType.SET_VOLUME_PERCENT) "Edit Volume Percentage" else "Edit Wait Duration",
-                        icon = Icons.Default.Timer,
+                        label = when (action.type) {
+                            RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI,
+                            RnaTriggerActionType.OPEN_TV_INPUT_SOURCE -> "Choose HDMI / TV Source"
+                            RnaTriggerActionType.SET_VOLUME_PERCENT -> "Edit Volume Percentage"
+                            else -> "Edit Wait Duration"
+                        },
+                        icon = if (action.type == RnaTriggerActionType.BOOT_WARM_RNA_TV_HDMI ||
+                            action.type == RnaTriggerActionType.OPEN_TV_INPUT_SOURCE
+                        ) Icons.Default.Tv else Icons.Default.Timer,
                         accent = AmberAccent,
                         onClick = { guardFirstOk(onEditValue) },
                         modifier = mod
@@ -2532,6 +2800,138 @@ private fun PickTriggerDelayDialog(
                     modifier = Modifier.align(Alignment.End)
                 ) {
                     Text("Cancel", color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickTriggerTvSourceDialog(
+    initialSourceId: String,
+    onSelectSource: (TvInputSourceOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val options = remember { TvInputSourceManager.getAvailableSourceOptions(context, includePreviousOption = true) }
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(60L)
+        runCatching { firstFocus.requestFocus() }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            shape = RoundedCornerShape(26.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xF8101524)),
+            border = BorderStroke(1.5.dp, CyanPrimary),
+            modifier = Modifier
+                .width(620.dp)
+                .fillMaxHeight(0.80f)
+                .testTag("pick_trigger_tv_source_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Select HDMI / TV Source",
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 20.sp
+                        )
+                        Text(
+                            text = "Use your previously opened source or lock to a specific TV input",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(14.dp)) {
+                        Text("Cancel", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(options, key = { _, opt -> opt.id }) { idx, option ->
+                        val isSel = option.id.equals(initialSourceId, ignoreCase = true)
+                        var focused by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = when {
+                                focused -> Color.White
+                                isSel -> CyanPrimary.copy(alpha = 0.2f)
+                                else -> Color(0xFF171E32)
+                            },
+                            border = BorderStroke(
+                                width = if (focused || isSel) 2.dp else 1.dp,
+                                color = if (focused) CyanPrimary else if (isSel) CyanPrimary else Color(0x28FFFFFF)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                                .onFocusChanged { focused = it.isFocused }
+                                .clickable { onSelectSource(option) }
+                                .testTag("trigger_tv_source_opt_${option.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (option.isPreviousToken) Icons.Default.History else Icons.Default.Tv,
+                                        contentDescription = null,
+                                        tint = if (focused) Color(0xFF090D16) else if (option.isPreviousToken) EmeraldSuccess else CyanPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = option.label,
+                                            color = if (focused) Color(0xFF090D16) else Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 14.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = option.subtitle,
+                                            color = if (focused) Color(0xFF334155) else Color(0xFF94A3B8),
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (isSel) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = if (focused) Color(0xFF090D16) else CyanPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

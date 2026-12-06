@@ -87,6 +87,8 @@ import com.example.ui.theme.CoralAccent
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.VioletSecondary
+import com.example.ui.tv.PerfAnimatedContent
+import com.example.ui.tv.PerfAnimatedVisibility
 import java.io.File
 import java.util.UUID
 
@@ -287,7 +289,7 @@ fun AppCreationWizardContent(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            AnimatedContent(
+            PerfAnimatedContent(
                 targetState = step,
                 transitionSpec = { fadeIn() togetherWith fadeOut() },
                 label = "WizardStepTransition"
@@ -736,7 +738,7 @@ private fun Step2BrandingAndTv(
                     )
                 }
 
-                AnimatedVisibility(visible = enableTvControls) {
+                PerfAnimatedVisibility(visible = enableTvControls) {
                     Column(modifier = Modifier.padding(top = 12.dp)) {
                         HorizontalDivider(color = Color(0xFF28324E))
                         Spacer(modifier = Modifier.height(10.dp))
@@ -809,7 +811,7 @@ private fun Step3ControlsAndLoadingBar(
                     )
                 }
 
-                AnimatedVisibility(visible = showLoadingBar) {
+                PerfAnimatedVisibility(visible = showLoadingBar) {
                     Column(modifier = Modifier.padding(top = 10.dp)) {
                         Text("Loading Bar Color:", color = Color(0xFFA0B0C8), fontSize = 11.sp)
                         Spacer(modifier = Modifier.height(8.dp))

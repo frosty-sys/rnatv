@@ -92,7 +92,7 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == v* ]]; then
             TAG_NAME="$GITHUB_REF_NAME"
           else
-            TAG_NAME="v3.7.8"
+            TAG_NAME="v3.8"
           fi
 
           mkdir -p release-apks
@@ -134,13 +134,13 @@ jobs:
       - name: Upload Signed GitHub APK
         uses: actions/upload-artifact@v4
         with:
-          name: RNA_v3.7.8-github
+          name: RNA_v3.8-github
           path: release-apks/*-github.apk
 
       - name: Upload Signed F-Droid APK
         uses: actions/upload-artifact@v4
         with:
-          name: RNA_v3.7.8-fdroid
+          name: RNA_v3.8-fdroid
           path: release-apks/*-fdroid.apk
 
       - name: Attach Both Signed APKs to GitHub Release

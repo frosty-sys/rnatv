@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,19 +121,20 @@ sealed interface AiSearchUiState {
         val summary: String,
         val keyPoints: List<String>,
         val followUpQueries: List<String>,
-        val results: List<TvSearchWebResult>
+        val results: List<TvSearchWebResult>,
+        val modelBadge: String = ""
     ) : AiSearchUiState
     data class Error(val message: String) : AiSearchUiState
 }
 
 private object TvSearchAiEngine {
-    suspend fun generateSearchJson(context: Context, prompt: String): String = withContext(Dispatchers.IO) {
+    suspend fun generateSearchJson(context: Context, prompt: String): Pair<String, String> = withContext(Dispatchers.IO) {
         val outcome = RnaFreeAiRouter.generateTextOrVision(
             context = context,
             prompt = prompt,
             temperature = 0.25f
         )
-        outcome.text
+        outcome.text to RnaFreeAiRouter.formatCompactProviderAndModel(outcome.providerUsed, outcome.modelUsedName)
     }
 }
 
@@ -165,6 +167,8 @@ fun TvSearchUtilityDialog(
     var aiJob by remember { mutableStateOf<Job?>(null) }
     var lastAiQuery by remember { mutableStateOf("") }
 
+    val liveSearchModelBadge by RnaFreeAiRouter.activeProviderAndModelBadge.collectAsState()
+
     fun runGeminiSmartSearch(searchQuery: String) {
         val q = searchQuery.trim()
         if (q.isEmpty()) return
@@ -173,7 +177,7 @@ fun TvSearchUtilityDialog(
         aiJob = scope.launch {
             aiState = AiSearchUiState.Loading
             try {
-                val jsonText = withTimeout(45_000L) {
+                val (jsonText, usedModelBadge) = withTimeout(45_000L) {
                     TvSearchAiEngine.generateSearchJson(
                         context = context,
                         prompt = """
@@ -236,7 +240,8 @@ fun TvSearchUtilityDialog(
                     summary = summary,
                     keyPoints = keyPoints,
                     followUpQueries = followUps,
-                    results = parsed
+                    results = parsed,
+                    modelBadge = usedModelBadge
                 )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Gemini smart search timed out", e)
@@ -868,14 +873,15 @@ fun TvSearchUtilityDialog(
                                             )
                                             Column {
                                                 Text(
-                                                    text = "EdVanced 1.1 Pro is synthesizing an answer for \"$query\"...",
+                                                    text = "Synthesizing an answer for \"$query\"…",
                                                     color = Color.White,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 14.sp
                                                 )
                                                 Text(
-                                                    text = "Powered by EdVanced 1.1 Pro • Finding key facts and verified web links",
+                                                    text = "${liveSearchModelBadge.ifBlank { RnaFreeAiRouter.getActiveCompactModelBadge(context) }} • Finding key facts and web links",
                                                     color = Color(0xFF90909E),
+                                                    fontFamily = com.example.ui.theme.MonoFontFamily,
                                                     fontSize = 11.sp
                                                 )
                                             }
@@ -884,9 +890,9 @@ fun TvSearchUtilityDialog(
                                 }
                                 is AiSearchUiState.Success -> {
                                     Surface(
-                                        shape = RoundedCornerShape(24.dp),
-                                        color = Color(0xFF1D2238),
-                                        border = BorderStroke(1.5.dp, CyanPrimary),
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = Color(0xFF141928),
+                                        border = BorderStroke(1.dp, Color(0x28FFFFFF)),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("tv_search_ai_overview_card")
@@ -901,24 +907,28 @@ fun TvSearchUtilityDialog(
                                             ) {
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
-                                                    color = CyanPrimary
+                                                    color = Color(0xFF1E2942),
+                                                    border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.45f))
                                                 ) {
                                                     Row(
                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                                     ) {
                                                         Icon(
                                                             imageVector = Icons.Default.AutoAwesome,
                                                             contentDescription = null,
-                                                            tint = Color(0xFF172778),
-                                                            modifier = Modifier.size(13.dp)
+                                                            tint = CyanPrimary,
+                                                            modifier = Modifier.size(12.dp)
                                                         )
                                                         Text(
-                                                            text = "POWERED BY EDVANCED 1.1 PRO",
-                                                            color = Color(0xFF172778),
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.ExtraBold
+                                                            text = state.modelBadge.ifBlank {
+                                                                liveSearchModelBadge.ifBlank { RnaFreeAiRouter.getActiveCompactModelBadge(context) }
+                                                            },
+                                                            color = Color(0xFFE6EDF8),
+                                                            fontFamily = com.example.ui.theme.MonoFontFamily,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.SemiBold
                                                         )
                                                     }
                                                 }
@@ -1117,8 +1127,8 @@ private fun SearchAppResultCard(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.07f else 1.0f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.07f else 1.0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "SearchAppScale"
     )

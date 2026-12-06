@@ -282,7 +282,7 @@ fun TvDevicesSideDrawer(
 
                             // RNA Controller Expanded Panel (4-Digit Pairing Codes + Connected Controllers + 2nd Controller Slot)
                             item {
-                                AnimatedVisibility(
+                                PerfAnimatedVisibility(
                                     visible = showRnaControllerPanel,
                                     enter = expandVertically(tween(220)) + fadeIn(tween(180)),
                                     exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
@@ -528,8 +528,8 @@ private fun TvDevicesMenuButtonCard(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && !TvPerformanceMode.isEnabled) 1.03f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "DevicesMenuCardScale"
     )

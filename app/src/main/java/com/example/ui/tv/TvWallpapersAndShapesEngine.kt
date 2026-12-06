@@ -700,8 +700,8 @@ fun TvLiveWallpaperPreviewCard(
         }
     }
 
-    val scale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
         label = "live_wp_card_scale"
     )
 

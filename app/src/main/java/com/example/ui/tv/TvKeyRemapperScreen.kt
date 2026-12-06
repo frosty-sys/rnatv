@@ -220,7 +220,7 @@ enum class RemappedKeyActionType(
     LIVE_VOICE_AI(
         id = "LIVE_VOICE_AI",
         title = "RNA Live Voice AI",
-        subtitle = "Opens the EdVanced 1.1 Pro Voice Assistant bar over any app",
+        subtitle = "Opens the RNA Voice Assistant bar over any app",
         category = "AI & Browser"
     ),
     AUTONOMOUS_AGENT(

@@ -82,6 +82,7 @@ import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.VioletSecondary
+import com.example.ui.tv.PerfAnimatedVisibility
 import com.example.ui.tv.formatRelativeUsageTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -217,7 +218,7 @@ fun HomeScreen(
 
             // Recent Apps Row (controlled by RNA Settings toggle)
             item {
-                AnimatedVisibility(
+                PerfAnimatedVisibility(
                     visible = showRecentAppsRow && recentItems.isNotEmpty(),
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()

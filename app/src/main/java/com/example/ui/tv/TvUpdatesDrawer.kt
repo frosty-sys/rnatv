@@ -1099,7 +1099,7 @@ fun TvUpdatesSideDrawer(
                         Spacer(modifier = Modifier.height(16.dp))
 
                         // Animated Screen Content Inside Left Drawer
-                        AnimatedContent(
+                        PerfAnimatedContent(
                             targetState = currentScreen,
                             transitionSpec = {
                                 fadeIn(tween(200)) togetherWith fadeOut(tween(150))
@@ -1324,8 +1324,8 @@ private fun RnaMainUpdaterContent(
             }
 
             var openFdroidFocused by remember { mutableStateOf(false) }
-            val openFdroidScale by animateFloatAsState(
-                targetValue = if (openFdroidFocused) 1.03f else 1f,
+            val openFdroidScale by animateFloatPerf(
+                targetValue = if (openFdroidFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 label = "OpenFdroidScale"
             )
@@ -1361,8 +1361,8 @@ private fun RnaMainUpdaterContent(
 
         // 2. Check for Updates Button
         var checkFocused by remember { mutableStateOf(false) }
-        val checkScale by animateFloatAsState(
-            targetValue = if (checkFocused) 1.03f else 1f,
+        val checkScale by animateFloatPerf(
+            targetValue = if (checkFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
             label = "CheckUpdatesScale"
         )
@@ -1462,8 +1462,8 @@ private fun RnaMainUpdaterContent(
 
         // 5. "More Apps" Button right under the APK & Description
         var moreAppsFocused by remember { mutableStateOf(false) }
-        val moreAppsScale by animateFloatAsState(
-            targetValue = if (moreAppsFocused) 1.03f else 1f,
+        val moreAppsScale by animateFloatPerf(
+            targetValue = if (moreAppsFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
             label = "MoreAppsBtnScale"
         )
@@ -1544,25 +1544,34 @@ private fun ExpressiveApkDownloadCard(
     onRetry: () -> Unit,
     onDeleteFile: (File) -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "ExpressiveWave")
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "WavePhase"
-    )
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "PulseScale"
-    )
+    val wavePhase: Float
+    val pulseScale: Float
+    if (TvPerformanceMode.animationsDisabled) {
+        wavePhase = 0f
+        pulseScale = 1f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "ExpressiveWave")
+        val wp by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "WavePhase"
+        )
+        val ps by infiniteTransition.animateFloat(
+            initialValue = 0.94f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "PulseScale"
+        )
+        wavePhase = wp
+        pulseScale = ps
+    }
 
     when (downloadStatus) {
         is ApkDownloadStatus.Idle -> {}
@@ -2017,8 +2026,8 @@ private fun MoreAppsListView(
             ) {
                 itemsIndexed(apps, key = { _, it -> it.index }) { idx, appItem ->
                     var itemFocused by remember { mutableStateOf(false) }
-                    val scale by animateFloatAsState(
-                        targetValue = if (itemFocused) 1.03f else 1f,
+                    val scale by animateFloatPerf(
+                        targetValue = if (itemFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "MoreAppRowScale"
                     )
@@ -2212,8 +2221,8 @@ private fun MoreAppDetailView(
 
         // Download App Button
         var dlFocused by remember { mutableStateOf(false) }
-        val dlScale by animateFloatAsState(
-            targetValue = if (dlFocused) 1.03f else 1f,
+        val dlScale by animateFloatPerf(
+            targetValue = if (dlFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
             label = "MoreAppDlBtnScale"
         )

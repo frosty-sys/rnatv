@@ -30,13 +30,14 @@ import com.example.ui.tv.RnaAgentGlowAndHudOverlay
 import com.example.ui.tv.RnaAiTvAppScreen
 import com.example.ui.tv.RnaAutonomousAgentController
 import com.example.ui.tv.TvAppRamCache
+import com.example.ui.tv.TvPerformanceMode
 import com.example.ui.tv.UnifiedLauncherApp
 import com.example.ui.tv.loadRemappedKeyBindings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Standalone full-screen Activity for the "RNA AI" TV app (powered by EdVanced 1.1 Pro).
+ * Standalone full-screen Activity for the "RNA AI" TV app.
  * Running as its own Activity isolates the window and D-Pad focus hierarchy completely so the
  * Home screen underneath never steals focus when navigating to the chat input or microphone button.
  */
@@ -53,13 +54,14 @@ class RnaAiActivity : ComponentActivity() {
         enableEdgeToEdge()
         initialTabState = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0
 
+        TvPerformanceMode.syncFromPrefs(this)
         val prefs = getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
 
         setContent {
             val scope = rememberCoroutineScope()
             var installedApps by remember { mutableStateOf<List<UnifiedLauncherApp>>(emptyList()) }
             val isAgentModeActive by RnaAutonomousAgentController.isAgentModeActive.collectAsState()
-            val performanceMode = remember { prefs.getBoolean("performance_mode_enabled", false) }
+            val performanceMode = TvPerformanceMode.animationsDisabled
 
             LaunchedEffect(Unit) {
                 withContext(Dispatchers.IO) {

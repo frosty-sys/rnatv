@@ -65,6 +65,7 @@ import com.example.ui.theme.CoralAccent
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.VioletSecondary
+import com.example.ui.tv.PerfAnimatedVisibility
 
 @Composable
 fun ManageScreen(
@@ -314,7 +315,7 @@ private fun ManageAppItem(
             }
 
             // Expanded Full Configuration Editor
-            AnimatedVisibility(visible = isExpanded) {
+            PerfAnimatedVisibility(visible = isExpanded) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -449,7 +450,7 @@ private fun ManageAppItem(
                         )
                     }
 
-                    AnimatedVisibility(visible = editShowLoadingBar) {
+                    PerfAnimatedVisibility(visible = editShowLoadingBar) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically

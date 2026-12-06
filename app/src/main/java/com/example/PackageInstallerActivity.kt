@@ -73,6 +73,8 @@ import com.example.data.model.RnaApp
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.tv.PerfAnimatedContent
+import com.example.ui.tv.TvPerformanceMode
 import com.example.ui.wizard.decodeDataUriToImageBitmap
 import com.example.util.RnaPackageEngine
 import kotlinx.coroutines.delay
@@ -85,6 +87,7 @@ class PackageInstallerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TvPerformanceMode.syncFromPrefs(this)
         enableEdgeToEdge()
 
         val uri = intent.data
@@ -296,7 +299,7 @@ fun PackageInstallerCard(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Content Switcher for Installer Stages
-            AnimatedContent(
+            PerfAnimatedContent(
                 targetState = installState,
                 transitionSpec = { fadeIn() togetherWith fadeOut() },
                 label = "InstallStageTransition"

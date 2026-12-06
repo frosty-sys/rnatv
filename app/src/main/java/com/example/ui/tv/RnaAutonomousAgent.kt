@@ -224,7 +224,7 @@ object RnaAutonomousAgentController {
     private val _isWorking = MutableStateFlow(false)
     val isWorking: StateFlow<Boolean> = _isWorking.asStateFlow()
 
-    private val _statusText = MutableStateFlow("Agent Ready — Press Mic to tell EdVanced 1.1 Pro what to do")
+    private val _statusText = MutableStateFlow("Agent Ready — Press Mic to tell RNA AI what to do")
     val statusText: StateFlow<String> = _statusText.asStateFlow()
 
     private val _liveTranscript = MutableStateFlow("")
@@ -861,8 +861,7 @@ object RnaAutonomousAgentController {
         }
 
         val prompt = """
-            You are the Autonomous RNA TV Agent, powered by EdVanced 1.1 Pro.
-            NEVER mention "Gemini" or "Google". You are powered by EdVanced 1.1 Pro.
+            You are the Autonomous RNA TV Agent.
             Keep your spoken status message under 18 words.
 
             AUTONOMOUS COMMAND SYNTAX (you can chain multiple commands in exact execution order in a single response):
@@ -1252,7 +1251,8 @@ fun RnaAgentGlowAndHudOverlay(
         }
     }
 
-    val glowAlpha = if (performanceMode) {
+    val noAnim = performanceMode || TvPerformanceMode.animationsDisabled
+    val glowAlpha = if (noAnim) {
         0.55f
     } else {
         val infiniteTransition = rememberInfiniteTransition(label = "AgentSoftBlueGlow")
@@ -1439,7 +1439,7 @@ fun RnaAgentGlowAndHudOverlay(
                         tint = electricCyan,
                         modifier = Modifier.size(16.dp)
                     )
-                    if (isWorking && !isPaused) {
+                    if (isWorking && !isPaused && !noAnim) {
                         CircularProgressIndicator(
                             color = electricCyan,
                             strokeWidth = 2.dp,
@@ -1463,7 +1463,7 @@ fun RnaAgentGlowAndHudOverlay(
             }
 
             // Optional inline Type bar when keyboard input is toggled or speech hardware is unavailable
-            AnimatedVisibility(visible = showTextInputFallback) {
+            PerfAnimatedVisibility(visible = showTextInputFallback) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = Color(0xF0121829),

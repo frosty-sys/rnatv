@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.tv.TvAppRamCache
+import com.example.ui.tv.TvPerformanceMode
 import com.example.ui.tv.TvVoiceAssistantOverlay
 import com.example.ui.tv.UnifiedLauncherApp
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +56,7 @@ class RnaAssistantOverlayActivity : ComponentActivity() {
 
         initialWakeQueryState = intent?.getStringExtra(EXTRA_INITIAL_WAKE_QUERY)
 
+        TvPerformanceMode.syncFromPrefs(this)
         val prefs = getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
 
         setContent {
@@ -112,7 +114,7 @@ class RnaAssistantOverlayActivity : ComponentActivity() {
 
             val isAgentModeActive by com.example.ui.tv.RnaAutonomousAgentController.isAgentModeActive.collectAsState()
             var showVoiceSheet by remember { mutableStateOf(true) }
-            val performanceMode = remember { prefs.getBoolean("performance_mode_enabled", false) }
+            val performanceMode = TvPerformanceMode.animationsDisabled
 
             LaunchedEffect(isAgentModeActive) {
                 if (isAgentModeActive) {

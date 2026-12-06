@@ -100,6 +100,7 @@ import com.example.ui.theme.VioletSecondary
 import com.example.ui.tv.RnaCursorDesign
 import com.example.ui.tv.RnaScrollWheelDesign
 import com.example.ui.tv.RnaWebInputOverlay
+import com.example.ui.tv.TvPerformanceMode
 import com.example.ui.tv.advanceInputModeOnHoldOk
 import com.example.ui.tv.stepBackInputModeOnBack
 import com.example.ui.wizard.buildFaviconUrlForWebsite
@@ -392,6 +393,7 @@ class WebContainerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TvPerformanceMode.syncFromPrefs(this)
         configureAppCheck(this, intent)
         enableEdgeToEdge()
 

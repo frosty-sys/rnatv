@@ -269,8 +269,8 @@ internal fun TvControlPanelDialogContent(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // Sidebar Header with small 'X' Close button at the top near "Control Panel"
                         var closeFocused by remember { mutableStateOf(false) }
-                        val closeScale by animateFloatAsState(
-                            targetValue = if (closeFocused) 1.12f else 1f,
+                        val closeScale by animateFloatPerf(
+                            targetValue = if (closeFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1f,
                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                             label = "sidebar_top_close_scale"
                         )
@@ -340,8 +340,8 @@ internal fun TvControlPanelDialogContent(
                         sidebarTabs.forEach { tab ->
                             var tabFocused by remember { mutableStateOf(false) }
                             val isSelected = selectedTab == tab.index
-                            val scale by animateFloatAsState(
-                                targetValue = if (tabFocused) 1.03f else 1f,
+                            val scale by animateFloatPerf(
+                                targetValue = if (tabFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
                                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                 label = "sidebar_tab_scale"
                             )
@@ -639,8 +639,8 @@ internal fun TvControlPanelDialogContent(
                                         shapeRow.forEach { shapeOption ->
                                             var cardFocused by remember { mutableStateOf(false) }
                                             val isSelected = selectedAppIconShape == shapeOption
-                                            val scale by animateFloatAsState(
-                                                targetValue = if (cardFocused) 1.04f else 1f,
+                                            val scale by animateFloatPerf(
+                                                targetValue = if (cardFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
                                                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                                 label = "shape_card_scale"
                                             )
@@ -934,7 +934,7 @@ internal fun TvControlPanelDialogContent(
                             3 -> {
                                 item {
                                     ControlToggleRow(
-                                        title = "Performance Mode",
+                                        title = "Performance",
                                         icon = Icons.Default.Speed,
                                         iconTint = ControlCyan,
                                         checked = performanceModeEnabled,
@@ -1007,7 +1007,7 @@ internal fun TvControlPanelDialogContent(
                                 }
                                 item {
                                     ControlToggleRow(
-                                        title = "Use EdVanced AI instead of Google Assistant",
+                                        title = "Use RNA AI instead of Google Assistant",
                                         subtitle = "Voice Key & Assistant interception (Requires RNA. TV Accessibility Service)",
                                         icon = Icons.Default.AutoAwesome,
                                         iconTint = ControlViolet,
@@ -1123,8 +1123,8 @@ internal fun TvControlPanelDialogContent(
                                     )
                                     add(
                                         ExpressiveFunctionSpec(
-                                            title = "EdVanced 1.1 Pro Voice AI",
-                                            badge = "GEMINI LIVE",
+                                            title = "RNA Voice AI",
+                                            badge = RnaFreeAiRouter.getActiveCompactModelBadge(context),
                                             icon = Icons.Default.Mic,
                                             containerColor = Color(0xFF1A293A),
                                             iconContainerColor = Color(0xFF0284C7),
@@ -1334,8 +1334,8 @@ private fun ControlToggleRow(
     switchTestTag: String? = null
 ) {
     var rowFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (rowFocused) 1.015f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (rowFocused && !TvPerformanceMode.animationsDisabled) 1.015f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "toggle_row_scale"
     )
@@ -1419,12 +1419,12 @@ private fun ExpressiveFunctionCard(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.035f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.035f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "expressive_func_scale"
     )
-    val bgColor by animateColorAsState(
+    val bgColor by animateColorPerf(
         targetValue = if (focused) Color.White else spec.containerColor,
         animationSpec = tween(150),
         label = "expressive_func_bg"

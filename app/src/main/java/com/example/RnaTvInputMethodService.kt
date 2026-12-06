@@ -89,10 +89,16 @@ class RnaTvInputMethodService : InputMethodService() {
     private var rootFrame: FrameLayout? = null
     private var keyboardComposeView: ComposeView? = null
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val isKeyboardVisibleState = mutableStateOf(false)
     private val currentPreviewTextState = mutableStateOf("")
     private val currentFieldHintState = mutableStateOf("Type with D-Pad...")
     private val keyboardSessionResetKey = mutableIntStateOf(0)
+
+    // Ensure typing ALWAYS begins after the last entered character on Android TV fields
+    // until the user explicitly moves the cursor with Left / Right keys.
+    private var hasUserMovedCursorInSession: Boolean = false
+    private var hasPlacedCursorAtEndInSession: Boolean = false
 
     // Optional in-app callbacks when RNA. TV binds a custom state handler
     var inAppTextChangeCallback: ((String) -> Unit)? = null
@@ -184,7 +190,7 @@ class RnaTvInputMethodService : InputMethodService() {
                             visible = isKeyboardVisibleState.value,
                             currentText = currentPreviewTextState.value,
                             fieldHint = currentFieldHintState.value,
-                            showTextPreviewBar = true,
+                            showTextPreviewBar = false,
                             resetKey = keyboardSessionResetKey.intValue,
                             onCopyRequested = { copyTextFromInputConnection() },
                             onTextChange = null,
@@ -238,7 +244,16 @@ class RnaTvInputMethodService : InputMethodService() {
 
         val hintFromEditor = info?.hintText?.toString()?.trim().orEmpty()
         currentFieldHintState.value = hintFromEditor.ifEmpty { "Type with D-Pad..." }
+        hasUserMovedCursorInSession = false
+        hasPlacedCursorAtEndInSession = false
         syncTextFromInputConnection()
+        moveCursorToEndOfExistingText()
+        // Some Android TV EditTexts reset selection to 0 shortly after focus; re-enforce once if untouched
+        mainHandler.postDelayed({
+            if (isInputViewShown && !hasUserMovedCursorInSession) {
+                moveCursorToEndOfExistingText()
+            }
+        }, 55L)
 
         if (!restarting) {
             keyboardSessionResetKey.intValue += 1
@@ -309,6 +324,30 @@ class RnaTvInputMethodService : InputMethodService() {
         val textFromHost = readFullTextFromInputConnection()
         if (textFromHost != null) {
             currentPreviewTextState.value = textFromHost
+        }
+    }
+
+    /**
+     * Moves the target field's caret strictly to the end of any existing text so typing
+     * never starts at position 0 (beginning of the field) unless the user moves it manually.
+     */
+    private fun moveCursorToEndOfExistingText() {
+        val ic = currentInputConnection ?: return
+        try {
+            val fullText = readFullTextFromInputConnection()
+            val targetLen = fullText?.length ?: 0
+            if (targetLen > 0) {
+                val afterCursor = runCatching { ic.getTextAfterCursor(4, 0)?.toString().orEmpty() }.getOrDefault("")
+                if (afterCursor.isNotEmpty()) {
+                    ic.finishComposingText()
+                    val moved = runCatching { ic.setSelection(targetLen, targetLen) }.getOrDefault(false)
+                    val stillAfter = runCatching { ic.getTextAfterCursor(2, 0)?.toString().orEmpty() }.getOrDefault("")
+                    if (!moved || stillAfter.isNotEmpty()) {
+                        runCatching { sendDownUpKeyEvents(KeyEvent.KEYCODE_MOVE_END) }
+                    }
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -422,6 +461,10 @@ class RnaTvInputMethodService : InputMethodService() {
 
         val ic = currentInputConnection
         if (ic != null) {
+            if (!hasUserMovedCursorInSession && !hasPlacedCursorAtEndInSession) {
+                moveCursorToEndOfExistingText()
+            }
+            hasPlacedCursorAtEndInSession = true
             val committed = try {
                 ic.finishComposingText()
                 ic.commitText(text, 1)
@@ -451,6 +494,10 @@ class RnaTvInputMethodService : InputMethodService() {
 
         val ic = currentInputConnection
         if (ic != null) {
+            if (!hasUserMovedCursorInSession && !hasPlacedCursorAtEndInSession) {
+                moveCursorToEndOfExistingText()
+            }
+            hasPlacedCursorAtEndInSession = true
             return try {
                 ic.finishComposingText()
                 val selected = ic.getSelectedText(0)
@@ -476,6 +523,7 @@ class RnaTvInputMethodService : InputMethodService() {
     }
 
     fun moveCursorLeftFromActivity(): Boolean {
+        hasUserMovedCursorInSession = true
         return try {
             sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
             true
@@ -485,6 +533,7 @@ class RnaTvInputMethodService : InputMethodService() {
     }
 
     fun moveCursorRightFromActivity(): Boolean {
+        hasUserMovedCursorInSession = true
         return try {
             sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
             true

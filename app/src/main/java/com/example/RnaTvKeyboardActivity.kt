@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.tv.RnaTvKeyboardOverlay
+import com.example.ui.tv.TvPerformanceMode
+import com.example.ui.tv.animateFloatPerf
 import com.example.ui.tv.isRnaKeyboardDefaultIme
 import com.example.ui.tv.setRnaKeyboardPreferredDefault
 
@@ -190,6 +192,7 @@ class RnaTvKeyboardActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TvPerformanceMode.syncFromPrefs(this)
         RnaTvKeyboardBridge.isActivityOpen = true
         configureBottomCenterTranslucentWindow()
         applyIntent(intent)
@@ -243,7 +246,7 @@ class RnaTvKeyboardActivity : ComponentActivity() {
                                     MODE_STANDALONE_SETTINGS -> "Test typing with RNA Keyboard..."
                                     else -> hint.ifBlank { "Type with D-Pad..." }
                                 },
-                                showTextPreviewBar = true,
+                                showTextPreviewBar = false,
                                 onTextChange = { updated ->
                                     handleFullTextUpdate(activeMode, updated)
                                 },
@@ -476,8 +479,8 @@ private fun RnaKeyboardStandaloneConfigCard(
             ) {
                 // Button 1: Toggle RNA Keyboard Default Mode
                 var toggleFocused by remember { mutableStateOf(false) }
-                val toggleScale by animateFloatAsState(
-                    targetValue = if (toggleFocused) 1.04f else 1f,
+                val toggleScale by animateFloatPerf(
+                    targetValue = if (toggleFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "KbToggleScale"
                 )
@@ -519,8 +522,8 @@ private fun RnaKeyboardStandaloneConfigCard(
 
                 // Button 2: Open Android System Input Method Picker
                 var pickerFocused by remember { mutableStateOf(false) }
-                val pickerScale by animateFloatAsState(
-                    targetValue = if (pickerFocused) 1.04f else 1f,
+                val pickerScale by animateFloatPerf(
+                    targetValue = if (pickerFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "KbPickerScale"
                 )
@@ -558,8 +561,8 @@ private fun RnaKeyboardStandaloneConfigCard(
 
                 // Button 3: Open Android TV Keyboard Settings
                 var settingsFocused by remember { mutableStateOf(false) }
-                val settingsScale by animateFloatAsState(
-                    targetValue = if (settingsFocused) 1.04f else 1f,
+                val settingsScale by animateFloatPerf(
+                    targetValue = if (settingsFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "KbSettingsScale"
                 )

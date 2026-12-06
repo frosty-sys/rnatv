@@ -1417,7 +1417,11 @@ class RnaHomeInterceptorService : AccessibilityService() {
         return ""
     }
 
-    fun launchRnaTvForBootWarmup(returnToPrevious: Boolean, returnPackage: String) {
+    fun launchRnaTvForBootWarmup(
+        returnToPrevious: Boolean,
+        returnPackage: String = "",
+        returnHdmiSource: String = ""
+    ) {
         mainHandler.post {
             com.example.ui.tv.KeyRemapperBridge.notifyNavigateToHomeTabInMainActivity()
         }
@@ -1431,7 +1435,9 @@ class RnaHomeInterceptorService : AccessibilityService() {
             putExtra(MainActivity.EXTRA_OPEN_TV_LAUNCHER, true)
             putExtra(MainActivity.EXTRA_RESET_TO_HOME_TAB, true)
             putExtra(MainActivity.EXTRA_BOOT_WARMUP_RETURN_TO_PREVIOUS, returnToPrevious)
-            if (returnToPrevious && returnPackage.isNotBlank()) {
+            if (returnToPrevious && returnHdmiSource.isNotBlank()) {
+                putExtra(MainActivity.EXTRA_BOOT_WARMUP_RETURN_HDMI_SOURCE, returnHdmiSource)
+            } else if (returnToPrevious && returnPackage.isNotBlank()) {
                 putExtra(MainActivity.EXTRA_BOOT_WARMUP_RETURN_PACKAGE, returnPackage)
             }
         }

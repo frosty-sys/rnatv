@@ -108,11 +108,13 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BluetoothAudio
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Devices
@@ -127,6 +129,7 @@ import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NightlightRound
 import androidx.compose.material.icons.filled.OpenWith
@@ -462,10 +465,7 @@ internal fun renderFullBleedAppIconBitmap(drawable: Drawable, sizePx: Int = 144)
     return drawable.toBitmap(sizePx, sizePx).asImageBitmap()
 }
 
-internal object TvPerformanceMode {
-    @Volatile
-    var isEnabled: Boolean = false
-}
+// TvPerformanceMode is now centralized in TvPerformanceMode.kt
 
 /**
  * Hardware D-Pad + Menu Button + Mouse/Touch Press-and-Hold modifier that works reliably
@@ -725,10 +725,17 @@ fun GoogleTvLauncherScreen(
     }
     var performanceModeEnabled by remember {
         mutableStateOf(
-            prefs.getBoolean("performance_mode_enabled", false) ||
-                prefs.getBoolean("control_performance_mode", false)
+            prefs.getBoolean(TvPerformanceMode.KEY_PERFORMANCE_MODE, false) ||
+                prefs.getBoolean(TvPerformanceMode.KEY_CONTROL_PERFORMANCE_MODE, false)
         ).also {
             TvPerformanceMode.isEnabled = it.value
+        }
+    }
+    var ultraModeEnabled by remember {
+        mutableStateOf(
+            prefs.getBoolean(TvPerformanceMode.KEY_ULTRA_MODE, false)
+        ).also {
+            TvPerformanceMode.isUltraMode = it.value
         }
     }
     var browserFastPerformanceMode by remember {
@@ -962,7 +969,7 @@ fun GoogleTvLauncherScreen(
                 }
             }
             showWallpaperAppliedBanner = true
-            if (performanceModeEnabled || isLive) {
+            if (TvPerformanceMode.animationsDisabled || isLive) {
                 wallpaperScaleAnim.snapTo(1.0f)
             } else {
                 wallpaperScaleAnim.snapTo(1.05f)
@@ -1615,14 +1622,16 @@ fun GoogleTvLauncherScreen(
             }
             .testTag("google_tv_launcher_root")
     ) {
-        // 1. Full-Screen Static OR Live Video Wallpaper Backdrop
-        if (wallpaperModeType == "LIVE" && activeLiveWallpaperUri.isNotBlank()) {
+        // 1. Full-Screen Static OR Live Video Wallpaper Backdrop (Ultra Mode forces lightweight RGB_565 static backdrop)
+        if (ultraModeEnabled) {
+            UltraLiteWallpaperBackdrop(activeWallpaperUri = activeWallpaperUri)
+        } else if (wallpaperModeType == "LIVE" && activeLiveWallpaperUri.isNotBlank()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 TvLiveWallpaperBackground(
                     videoUri = activeLiveWallpaperUri,
                     shouldPlay = shouldPlayLiveWallpaperOnLauncher,
                     preferredResolution = liveWallpaperResolution,
-                    performanceMode = performanceModeEnabled,
+                    performanceMode = TvPerformanceMode.animationsDisabled,
                     onAutoResolutionStepDown = { steppedRes ->
                         liveWallpaperResolution = steppedRes
                         prefs.edit().putString("control_live_wallpaper_res", steppedRes.id).apply()
@@ -1644,7 +1653,7 @@ fun GoogleTvLauncherScreen(
                 )
             }
         } else {
-            AnimatedContent(
+            PerfAnimatedContent(
                 targetState = activeWallpaperUri,
                 transitionSpec = {
                     fadeIn(animationSpec = tween(420, easing = FastOutSlowInEasing)) togetherWith
@@ -1666,10 +1675,13 @@ fun GoogleTvLauncherScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = wallpaperScaleAnim.value
-                                scaleY = wallpaperScaleAnim.value
-                            }
+                            .then(
+                                if (TvPerformanceMode.animationsDisabled) Modifier
+                                else Modifier.graphicsLayer {
+                                    scaleX = wallpaperScaleAnim.value
+                                    scaleY = wallpaperScaleAnim.value
+                                }
+                            )
                     )
 
                     // Subtle top scrim for top navigation bar legibility & smooth bottom gradient under the apps area
@@ -1698,65 +1710,105 @@ fun GoogleTvLauncherScreen(
         ) {
             // Top Bar (Visible on Home & Apps; in Browser tab it shows for 5 seconds and auto-hides, reappearing when moving Up)
             val isTopBarVisible = !(tvTab == 2 && (isBrowserFullScreen || isBrowserTopBarAutoHidden))
-            AnimatedVisibility(
+            PerfAnimatedVisibility(
                 visible = isTopBarVisible,
                 enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
                 exit = shrinkVertically(animationSpec = tween(240)) + fadeOut(animationSpec = tween(180))
             ) {
-                GoogleTvTopBar(
-                    activeProfile = activeProfile,
-                    onProfileClick = { showProfileDialog = true },
-                    selectedTab = tvTab,
-                    onSelectTab = { nextTab ->
-                        movingAppKey = null
-                        isBrowserFullScreen = false
-                        isBrowserTopBarAutoHidden = (nextTab == 2)
-                        tvTab = nextTab
-                    },
-                    homeTabFocusRequester = homeTabFocusRequester,
-                    downContentFocusRequester = activeDownFocusRequester,
-                    currentTime = currentTime,
-                    sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
-                    onSearchClick = {
-                        showSearchUtilityDialog = true
-                    },
-                    onAiAssistantClick = {
-                        returnToControlPanelTabOnClose = null
-                        initialWakeWordCommand = null
-                        showVoiceAssistantOverlay = true
-                    },
-                    onUpdatesClick = {
-                        returnToControlPanelTabOnClose = null
-                        showUpdatesDrawer = true
-                    },
-                    onDevicesClick = {
-                        returnToControlPanelTabOnClose = null
-                        showDevicesDrawer = true
-                    },
-                    onPowerHubClick = {
-                        // Controls button opens RNA. Settings
-                        returnToControlPanelTabOnClose = null
-                        controlPanelTabToOpen = ControlPanelTab.HOME_LAYOUT
-                        controlPanelLastTab = ControlPanelTab.HOME_LAYOUT
-                        showTvPowerHubDialog = true
-                    },
-                    onHdmiClick = {
-                        // Opens our custom RNA. TV Input Selector (HDMI 1, HDMI 2, HDMI 3, AV, TV)
-                        showHdmiInputSelectorDialog = true
-                    },
-                    onWallpaperClick = {
-                        returnToControlPanelTabOnClose = null
-                        showWallpaperDialog = true
-                    },
-                    onSettingsClick = {
-                        // Settings gear button opens normal Android system settings
-                        launchNormalAndroidSettings(context)
-                    }
-                )
+                if (ultraModeEnabled) {
+                    UltraLiteTopBar(
+                        activeProfile = activeProfile,
+                        onProfileClick = { showProfileDialog = true },
+                        selectedTab = tvTab,
+                        onSelectTab = { nextTab ->
+                            movingAppKey = null
+                            isBrowserFullScreen = false
+                            isBrowserTopBarAutoHidden = (nextTab == 2)
+                            tvTab = nextTab
+                        },
+                        homeTabFocusRequester = homeTabFocusRequester,
+                        downContentFocusRequester = activeDownFocusRequester,
+                        currentTime = currentTime,
+                        sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+                        onSearchClick = { showSearchUtilityDialog = true },
+                        onAiAssistantClick = {
+                            returnToControlPanelTabOnClose = null
+                            initialWakeWordCommand = null
+                            showVoiceAssistantOverlay = true
+                        },
+                        onDevicesClick = {
+                            returnToControlPanelTabOnClose = null
+                            showDevicesDrawer = true
+                        },
+                        onPowerHubClick = {
+                            returnToControlPanelTabOnClose = null
+                            controlPanelTabToOpen = ControlPanelTab.HOME_LAYOUT
+                            controlPanelLastTab = ControlPanelTab.HOME_LAYOUT
+                            showTvPowerHubDialog = true
+                        },
+                        onHdmiClick = { showHdmiInputSelectorDialog = true },
+                        onWallpaperClick = {
+                            returnToControlPanelTabOnClose = null
+                            showWallpaperDialog = true
+                        },
+                        onSettingsClick = { launchNormalAndroidSettings(context) }
+                    )
+                } else {
+                    GoogleTvTopBar(
+                        activeProfile = activeProfile,
+                        onProfileClick = { showProfileDialog = true },
+                        selectedTab = tvTab,
+                        onSelectTab = { nextTab ->
+                            movingAppKey = null
+                            isBrowserFullScreen = false
+                            isBrowserTopBarAutoHidden = (nextTab == 2)
+                            tvTab = nextTab
+                        },
+                        homeTabFocusRequester = homeTabFocusRequester,
+                        downContentFocusRequester = activeDownFocusRequester,
+                        currentTime = currentTime,
+                        sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+                        onSearchClick = {
+                            showSearchUtilityDialog = true
+                        },
+                        onAiAssistantClick = {
+                            returnToControlPanelTabOnClose = null
+                            initialWakeWordCommand = null
+                            showVoiceAssistantOverlay = true
+                        },
+                        onUpdatesClick = {
+                            returnToControlPanelTabOnClose = null
+                            showUpdatesDrawer = true
+                        },
+                        onDevicesClick = {
+                            returnToControlPanelTabOnClose = null
+                            showDevicesDrawer = true
+                        },
+                        onPowerHubClick = {
+                            // Controls button opens RNA. Settings
+                            returnToControlPanelTabOnClose = null
+                            controlPanelTabToOpen = ControlPanelTab.HOME_LAYOUT
+                            controlPanelLastTab = ControlPanelTab.HOME_LAYOUT
+                            showTvPowerHubDialog = true
+                        },
+                        onHdmiClick = {
+                            // Opens our custom RNA. TV Input Selector (HDMI 1, HDMI 2, HDMI 3, AV, TV)
+                            showHdmiInputSelectorDialog = true
+                        },
+                        onWallpaperClick = {
+                            returnToControlPanelTabOnClose = null
+                            showWallpaperDialog = true
+                        },
+                        onSettingsClick = {
+                            // Settings gear button opens normal Android system settings
+                            launchNormalAndroidSettings(context)
+                        }
+                    )
+                }
             }
 
             // Interactive Android TV "Move" Mode Banner when an app is selected for live D-Pad moving
-            AnimatedVisibility(
+            PerfAnimatedVisibility(
                 visible = movingAppKey != null,
                 enter = fadeIn(tween(180)) + expandVertically(tween(200)),
                 exit = fadeOut(tween(150)) + shrinkVertically(tween(180))
@@ -2122,93 +2174,164 @@ fun GoogleTvLauncherScreen(
                     .fillMaxWidth()
             ) {
                 when (tvTab) {
-                    0 -> GoogleTvHomeTab(
-                        showRecentAppsRow = showRecentAppsRow,
-                        singleRowHomeApps = singleRowHomeApps,
-                        showYoutubeSearchBar = showYoutubeSearchBar,
-                        youtubeSearchQuery = youtubeSearchQuery,
-                        onYoutubeSearchQueryChange = { youtubeSearchQuery = it },
-                        isYoutubeKeyboardOpen = showYoutubeHomeKeyboard || isYoutubeInlineEditing,
-                        isYoutubeInlineEditing = isYoutubeInlineEditing,
-                        onYoutubeInlineEditingChange = { editing -> isYoutubeInlineEditing = editing },
-                        onOpenYoutubeRnaKeyboard = { showYoutubeHomeKeyboard = true },
-                        onSubmitYoutubeSearch = { submitHomeYoutubeSearch(it) },
-                        youtubeSearchFocusRequester = youtubeSearchFocusRequester,
-                        youtubeSearchSubmitBtnFocusRequester = youtubeSearchSubmitBtnFocusRequester,
-                        appIconShape = selectedAppIconShape,
-                        recentApps = recentApps,
-                        favoriteApps = favoriteApps,
-                        topBarFocusRequester = homeTabFocusRequester,
-                        firstContentFocusRequester = homeFirstItemFocusRequester,
-                        movingAppKey = movingAppKey,
-                        onMoveApp = { appKey, delta ->
-                            moveAppInList(appKey = appKey, delta = delta, inFavoritesList = true)
-                        },
-                        onFinishMovingApp = {
-                            movingAppKey = null
-                            Toast.makeText(context, "App position saved", Toast.LENGTH_SHORT).show()
-                        },
-                        onLaunchApp = { app ->
-                            handleLaunchUnifiedApp(app)
-                        },
-                        onLongPressRecentApp = { app ->
-                            contextMenuApp = app
-                        },
-                        onLongPressApp = { app ->
-                            contextMenuApp = app
-                        },
-                        onAddExistingAppsClick = { showAddFavoritesDialog = true },
-                        onCreateRnaAppClick = { onOpenCreateWizard() },
-                        onOpenRnaManagerClick = { onOpenRnaStudio(0) }
-                    )
-                    1 -> GoogleTvAppsTab(
-                        allApps = allAppsSorted,
-                        appIconShape = selectedAppIconShape,
-                        topBarFocusRequester = homeTabFocusRequester,
-                        firstContentFocusRequester = appsFirstItemFocusRequester,
-                        movingAppKey = movingAppKey,
-                        onMoveApp = { appKey, delta ->
-                            moveAppInList(appKey = appKey, delta = delta, inFavoritesList = false)
-                        },
-                        onFinishMovingApp = {
-                            movingAppKey = null
-                            Toast.makeText(context, "App position saved", Toast.LENGTH_SHORT).show()
-                        },
-                        onLaunchApp = { app ->
-                            handleLaunchUnifiedApp(app)
-                        },
-                        onLongPressApp = { app ->
-                            contextMenuApp = app
-                        },
-                        onAddExistingAppsClick = { showAddFavoritesDialog = true },
-                        onCreateRnaAppClick = { onOpenCreateWizard() },
-                        onOpenRnaManagerClick = { onOpenRnaStudio(0) }
-                    )
-                    else -> TvBrowserTab(
-                        initialUrl = browserTargetUrl,
-                        activeProfileId = activeProfile.id,
-                        isolateProfileWebData = activeProfile.isolateBrowserData,
-                        isFullScreen = isBrowserFullScreen,
-                        onToggleFullScreen = { isBrowserFullScreen = it },
-                        isTopBarAutoHidden = isBrowserTopBarAutoHidden,
-                        onTopBarAutoHideChange = { hidden -> isBrowserTopBarAutoHidden = hidden },
-                        launcherTopBarFocusRequester = homeTabFocusRequester,
-                        firstToolbarFocusRequester = browserFirstToolbarFocusRequester,
-                        onExitToHomeTab = {
-                            isBrowserFullScreen = false
-                            isBrowserTopBarAutoHidden = false
-                            tvTab = 0
-                        },
-                        onConvertWebsiteToRnaApp = { convertedApp ->
-                            onConvertWebsiteToRnaApp(convertedApp)
-                        }
-                    )
+                    0 -> if (ultraModeEnabled) {
+                        UltraLiteHomeTab(
+                            showRecentAppsRow = showRecentAppsRow,
+                            singleRowHomeApps = singleRowHomeApps,
+                            showYoutubeSearchBar = showYoutubeSearchBar,
+                            youtubeSearchQuery = youtubeSearchQuery,
+                            onYoutubeSearchQueryChange = { youtubeSearchQuery = it },
+                            isYoutubeKeyboardOpen = showYoutubeHomeKeyboard || isYoutubeInlineEditing,
+                            isYoutubeInlineEditing = isYoutubeInlineEditing,
+                            onYoutubeInlineEditingChange = { editing -> isYoutubeInlineEditing = editing },
+                            onOpenYoutubeRnaKeyboard = { showYoutubeHomeKeyboard = true },
+                            onSubmitYoutubeSearch = { submitHomeYoutubeSearch(it) },
+                            youtubeSearchFocusRequester = youtubeSearchFocusRequester,
+                            youtubeSearchSubmitBtnFocusRequester = youtubeSearchSubmitBtnFocusRequester,
+                            appIconShape = selectedAppIconShape,
+                            recentApps = recentApps,
+                            favoriteApps = favoriteApps,
+                            topBarFocusRequester = homeTabFocusRequester,
+                            firstContentFocusRequester = homeFirstItemFocusRequester,
+                            movingAppKey = movingAppKey,
+                            onMoveApp = { appKey, delta ->
+                                moveAppInList(appKey = appKey, delta = delta, inFavoritesList = true)
+                            },
+                            onFinishMovingApp = {
+                                movingAppKey = null
+                                Toast.makeText(context, "App position saved", Toast.LENGTH_SHORT).show()
+                            },
+                            onLaunchApp = { app -> handleLaunchUnifiedApp(app) },
+                            onLongPressRecentApp = { app -> contextMenuApp = app },
+                            onLongPressApp = { app -> contextMenuApp = app },
+                            onAddExistingAppsClick = { showAddFavoritesDialog = true },
+                            onCreateRnaAppClick = { onOpenCreateWizard() }
+                        )
+                    } else {
+                        GoogleTvHomeTab(
+                            showRecentAppsRow = showRecentAppsRow,
+                            singleRowHomeApps = singleRowHomeApps,
+                            showYoutubeSearchBar = showYoutubeSearchBar,
+                            youtubeSearchQuery = youtubeSearchQuery,
+                            onYoutubeSearchQueryChange = { youtubeSearchQuery = it },
+                            isYoutubeKeyboardOpen = showYoutubeHomeKeyboard || isYoutubeInlineEditing,
+                            isYoutubeInlineEditing = isYoutubeInlineEditing,
+                            onYoutubeInlineEditingChange = { editing -> isYoutubeInlineEditing = editing },
+                            onOpenYoutubeRnaKeyboard = { showYoutubeHomeKeyboard = true },
+                            onSubmitYoutubeSearch = { submitHomeYoutubeSearch(it) },
+                            youtubeSearchFocusRequester = youtubeSearchFocusRequester,
+                            youtubeSearchSubmitBtnFocusRequester = youtubeSearchSubmitBtnFocusRequester,
+                            appIconShape = selectedAppIconShape,
+                            recentApps = recentApps,
+                            favoriteApps = favoriteApps,
+                            topBarFocusRequester = homeTabFocusRequester,
+                            firstContentFocusRequester = homeFirstItemFocusRequester,
+                            movingAppKey = movingAppKey,
+                            onMoveApp = { appKey, delta ->
+                                moveAppInList(appKey = appKey, delta = delta, inFavoritesList = true)
+                            },
+                            onFinishMovingApp = {
+                                movingAppKey = null
+                                Toast.makeText(context, "App position saved", Toast.LENGTH_SHORT).show()
+                            },
+                            onLaunchApp = { app ->
+                                handleLaunchUnifiedApp(app)
+                            },
+                            onLongPressRecentApp = { app ->
+                                contextMenuApp = app
+                            },
+                            onLongPressApp = { app ->
+                                contextMenuApp = app
+                            },
+                            onAddExistingAppsClick = { showAddFavoritesDialog = true },
+                            onCreateRnaAppClick = { onOpenCreateWizard() },
+                            onOpenRnaManagerClick = { onOpenRnaStudio(0) }
+                        )
+                    }
+                    1 -> if (ultraModeEnabled) {
+                        UltraLiteAppsTab(
+                            allApps = allAppsSorted,
+                            appIconShape = selectedAppIconShape,
+                            topBarFocusRequester = homeTabFocusRequester,
+                            firstContentFocusRequester = appsFirstItemFocusRequester,
+                            movingAppKey = movingAppKey,
+                            onMoveApp = { appKey, delta ->
+                                moveAppInList(appKey = appKey, delta = delta, inFavoritesList = false)
+                            },
+                            onFinishMovingApp = {
+                                movingAppKey = null
+                                Toast.makeText(context, "App position saved", Toast.LENGTH_SHORT).show()
+                            },
+                            onLaunchApp = { app -> handleLaunchUnifiedApp(app) },
+                            onLongPressApp = { app -> contextMenuApp = app },
+                            onAddExistingAppsClick = { showAddFavoritesDialog = true },
+                            onCreateRnaAppClick = { onOpenCreateWizard() }
+                        )
+                    } else {
+                        GoogleTvAppsTab(
+                            allApps = allAppsSorted,
+                            appIconShape = selectedAppIconShape,
+                            topBarFocusRequester = homeTabFocusRequester,
+                            firstContentFocusRequester = appsFirstItemFocusRequester,
+                            movingAppKey = movingAppKey,
+                            onMoveApp = { appKey, delta ->
+                                moveAppInList(appKey = appKey, delta = delta, inFavoritesList = false)
+                            },
+                            onFinishMovingApp = {
+                                movingAppKey = null
+                                Toast.makeText(context, "App position saved", Toast.LENGTH_SHORT).show()
+                            },
+                            onLaunchApp = { app ->
+                                handleLaunchUnifiedApp(app)
+                            },
+                            onLongPressApp = { app ->
+                                contextMenuApp = app
+                            },
+                            onAddExistingAppsClick = { showAddFavoritesDialog = true },
+                            onCreateRnaAppClick = { onOpenCreateWizard() },
+                            onOpenRnaManagerClick = { onOpenRnaStudio(0) }
+                        )
+                    }
+                    else -> if (ultraModeEnabled) {
+                        UltraLiteBrowserTab(
+                            initialUrl = browserTargetUrl,
+                            isFullScreen = isBrowserFullScreen,
+                            onToggleFullScreen = { isBrowserFullScreen = it },
+                            launcherTopBarFocusRequester = homeTabFocusRequester,
+                            firstToolbarFocusRequester = browserFirstToolbarFocusRequester,
+                            onExitToHomeTab = {
+                                isBrowserFullScreen = false
+                                isBrowserTopBarAutoHidden = false
+                                tvTab = 0
+                            }
+                        )
+                    } else {
+                        TvBrowserTab(
+                            initialUrl = browserTargetUrl,
+                            activeProfileId = activeProfile.id,
+                            isolateProfileWebData = activeProfile.isolateBrowserData,
+                            isFullScreen = isBrowserFullScreen,
+                            onToggleFullScreen = { isBrowserFullScreen = it },
+                            isTopBarAutoHidden = isBrowserTopBarAutoHidden,
+                            onTopBarAutoHideChange = { hidden -> isBrowserTopBarAutoHidden = hidden },
+                            launcherTopBarFocusRequester = homeTabFocusRequester,
+                            firstToolbarFocusRequester = browserFirstToolbarFocusRequester,
+                            onExitToHomeTab = {
+                                isBrowserFullScreen = false
+                                isBrowserTopBarAutoHidden = false
+                                tvTab = 0
+                            },
+                            onConvertWebsiteToRnaApp = { convertedApp ->
+                                onConvertWebsiteToRnaApp(convertedApp)
+                            }
+                        )
+                    }
                 }
             }
         }
 
         // Aesthetic Floating Confirmation Pill when Wallpaper is Set
-        AnimatedVisibility(
+        PerfAnimatedVisibility(
             visible = showWallpaperAppliedBanner,
             enter = fadeIn(tween(260)) + slideInVertically(initialOffsetY = { -it }),
             exit = fadeOut(tween(320)) + slideOutVertically(targetOffsetY = { -it }),
@@ -2370,191 +2493,316 @@ fun GoogleTvLauncherScreen(
             )
         }
 
-        // B. Control Panel Dialog (Opened via the Controls button; bigger, multi-section layout)
+        // B. Control Panel Dialog (Switches to dedicated UltraLiteControlPanelDialog when Ultra Mode is ON)
         if (showTvPowerHubDialog) {
-            TvPowerHubDialog(
-                context = context,
-                initialTab = controlPanelTabToOpen,
-                onTabChanged = { tab -> controlPanelLastTab = tab },
-                showRecentAppsRow = showRecentAppsRow,
-                onToggleRecentAppsRow = { enabled ->
-                    onToggleRecentAppsRow(enabled)
-                    updateActiveProfileFields { it.copy(showRecentAppsRow = enabled) }
-                },
-                singleRowHomeApps = singleRowHomeApps,
-                onToggleSingleRowHomeApps = { enabled ->
-                    onToggleSingleRowHomeApps(enabled)
-                    updateActiveProfileFields { it.copy(singleRowHomeApps = enabled) }
-                },
-                showYoutubeSearchBar = showYoutubeSearchBar,
-                onToggleYoutubeSearchBar = { enabled ->
-                    showYoutubeSearchBar = enabled
-                    if (!enabled) {
-                        showYoutubeHomeKeyboard = false
-                        isYoutubeInlineEditing = false
-                    }
-                    prefs.edit().putBoolean(KEY_YOUTUBE_SEARCH_BAR_ENABLED, enabled).commit()
-                },
-                onClearRecentApps = onClearRecentApps,
-                selectedAppIconShape = selectedAppIconShape,
-                onSelectAppIconShape = { nextShape ->
-                    selectedAppIconShape = nextShape
-                    prefs.edit().putString("control_app_icon_shape", nextShape.id).commit()
-                    updateActiveProfileFields { it.copy(appIconShape = nextShape.id) }
-                },
-                liveWallpaperResolution = liveWallpaperResolution,
-                onSelectLiveWallpaperResolution = { nextRes ->
-                    liveWallpaperResolution = nextRes
-                    prefs.edit().putString("control_live_wallpaper_res", nextRes.id).commit()
-                },
-                liveWallpaperPreviewEnabled = liveWallpaperPreviewEnabled,
-                onToggleLiveWallpaperPreview = { enabled ->
-                    liveWallpaperPreviewEnabled = enabled
-                    prefs.edit()
-                        .putBoolean(KEY_LIVE_WALLPAPER_PREVIEW_ENABLED, enabled)
-                        .putBoolean("control_live_wallpaper_preview_enabled", enabled)
-                        .commit()
-                },
-                ambientIdleMinutes = ambientIdleMinutes,
-                onSelectAmbientIdleMinutes = { mins ->
-                    ambientIdleMinutes = mins
-                    lastUserInteractionRealtimeMs = android.os.SystemClock.elapsedRealtime()
-                    prefs.edit().putInt("control_ambient_idle_minutes", mins).commit()
-                    updateActiveProfileFields { it.copy(ambientIdleMinutes = mins) }
-                },
-                askWhoIsWatchingOnBoot = askWhoIsWatchingOnBoot,
-                onToggleAskWhoIsWatchingOnBoot = { enabled ->
-                    askWhoIsWatchingOnBoot = enabled
-                    prefs.edit().putBoolean("ask_who_is_watching_on_boot", enabled).commit()
-                },
-                usbBootAutoBackEnabled = usbBootAutoBackEnabled,
-                onToggleUsbBootAutoBack = { enabled ->
-                    usbBootAutoBackEnabled = enabled
-                    prefs.edit().putBoolean("control_usb_boot_auto_back", enabled).commit()
-                },
-                openRnaAtBootEnabled = openRnaAtBootEnabled,
-                onToggleOpenRnaAtBoot = { enabled ->
-                    openRnaAtBootEnabled = enabled
-                    prefs.edit().putBoolean(KEY_OPEN_RNA_AT_BOOT, enabled).commit()
-                },
-                performanceModeEnabled = performanceModeEnabled,
-                onTogglePerformanceMode = { enabled ->
-                    performanceModeEnabled = enabled
-                    TvPerformanceMode.isEnabled = enabled
-                    prefs.edit()
-                        .putBoolean("performance_mode_enabled", enabled)
-                        .putBoolean("control_performance_mode", enabled)
-                        .commit()
-                },
-                browserFastPerformanceMode = browserFastPerformanceMode,
-                onToggleBrowserFastPerformanceMode = { enabled ->
-                    browserFastPerformanceMode = enabled
-                    prefs.edit().putBoolean("browser_fast_performance_mode", enabled).commit()
-                    context.getSharedPreferences(com.example.WebContainerActivity.PREFS_WEB_CONTROLS, Context.MODE_PRIVATE)
-                        .edit()
-                        .putBoolean("browser_fast_performance_mode", enabled)
-                        .commit()
-                },
-                splashScreenEnabled = splashScreenEnabled,
-                onToggleSplashScreen = { enabled ->
-                    splashScreenEnabled = enabled
-                    prefs.edit()
-                        .putBoolean(KEY_SPLASH_SCREEN_ENABLED, enabled)
-                        .putBoolean("splash_screen_enabled", enabled)
-                        .commit()
-                },
-                replaceGoogleAssistantEnabled = replaceGoogleAssistantEnabled,
-                onToggleReplaceGoogleAssistant = { enabled ->
-                    replaceGoogleAssistantEnabled = enabled
-                    prefs.edit().putBoolean(RnaHomeInterceptorService.KEY_REPLACE_GOOGLE_ASSISTANT, enabled).commit()
-                },
-                aiTtsEnabled = aiTtsEnabled,
-                onToggleAiTts = { enabled ->
-                    aiTtsEnabled = enabled
-                    prefs.edit().putBoolean("ai_tts_enabled", enabled).commit()
-                },
-                rnaAiAppEnabled = rnaAiAppEnabled,
-                onToggleRnaAiAppEnabled = { enabled ->
-                    rnaAiAppEnabled = enabled
-                    prefs.edit().putBoolean(KEY_RNAAI_ENABLED_IN_CONTROL_PANEL, enabled).commit()
-                },
-                onOpenRnaAiSettings = {
-                    val returnTab = controlPanelLastTab
-                    try {
-                        val intent = Intent(context, com.example.RnaAiActivity::class.java).apply {
-                            putExtra(com.example.RnaAiActivity.EXTRA_INITIAL_TAB, 2)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        // Keep Control Panel open on the active tab so pressing Back from RnaAiActivity lands right back here
-                        controlPanelTabToOpen = returnTab
-                        context.startActivity(intent)
-                    } catch (_: Exception) {
-                        returnToControlPanelTabOnClose = returnTab
-                        showTvPowerHubDialog = false
-                        rnaAiInitialSection = 2
-                        showRnaAiFullScreenApp = true
-                    }
-                },
-                onOpenKeyRemapper = {
-                    returnToControlPanelTabOnClose = controlPanelLastTab
-                    showTvPowerHubDialog = false
-                    showKeyRemapperScreen = true
-                },
-                onOpenTriggersAndMacros = {
-                    returnToControlPanelTabOnClose = controlPanelLastTab
-                    showTvPowerHubDialog = false
-                    showTriggersAndMacrosScreen = true
-                },
-                onOpenKeyLinksEditor = {
-                    returnToControlPanelTabOnClose = controlPanelLastTab
-                    showTvPowerHubDialog = false
-                    showKeyLinksEditor = true
-                },
-                onOpenVoiceAssistant = {
-                    returnToControlPanelTabOnClose = controlPanelLastTab
-                    showTvPowerHubDialog = false
-                    initialWakeWordCommand = null
-                    showVoiceAssistantOverlay = true
-                },
-                onOpenUpdatesDrawer = {
-                    returnToControlPanelTabOnClose = controlPanelLastTab
-                    showTvPowerHubDialog = false
-                    showUpdatesDrawer = true
-                },
-                onOpenWallpapers = {
-                    returnToControlPanelTabOnClose = controlPanelLastTab
-                    showTvPowerHubDialog = false
-                    showWallpaperDialog = true
-                },
-                onOpenDevices = {
-                    returnToControlPanelTabOnClose = controlPanelLastTab
-                    showTvPowerHubDialog = false
-                    showDevicesDrawer = true
-                },
-                onOpenRnaStudioSettings = {
-                    ControlPanelReturnState.returnToFunctionsFromStudio = true
-                    showTvPowerHubDialog = false
-                    onOpenRnaStudio(3) // Opens More -> Settings tab
-                },
-                sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
-                onSetSleepTimerMinutes = { minutes ->
-                    sleepTimerRemainingSeconds = minutes * 60
-                },
-                nightWarmthIntensity = nightWarmthIntensity,
-                onChangeNightWarmth = { value ->
-                    nightWarmthIntensity = value
-                    prefs.edit().putFloat("night_warmth_intensity", value).apply()
-                },
-                onLaunchAmbientMode = {
-                    returnToControlPanelTabOnClose = controlPanelLastTab
-                    showTvPowerHubDialog = false
-                    showAmbientScreensaver = true
-                },
-                onDismiss = {
-                    returnToControlPanelTabOnClose = null
-                    showTvPowerHubDialog = false
+            val handleToggleRecentApps: (Boolean) -> Unit = { enabled ->
+                onToggleRecentAppsRow(enabled)
+                updateActiveProfileFields { it.copy(showRecentAppsRow = enabled) }
+            }
+            val handleToggleSingleRow: (Boolean) -> Unit = { enabled ->
+                onToggleSingleRowHomeApps(enabled)
+                updateActiveProfileFields { it.copy(singleRowHomeApps = enabled) }
+            }
+            val handleToggleYoutubeBar: (Boolean) -> Unit = { enabled ->
+                showYoutubeSearchBar = enabled
+                if (!enabled) {
+                    showYoutubeHomeKeyboard = false
+                    isYoutubeInlineEditing = false
                 }
-            )
+                prefs.edit().putBoolean(KEY_YOUTUBE_SEARCH_BAR_ENABLED, enabled).commit()
+            }
+            val handleSelectIconShape: (TvAppIconShape) -> Unit = { nextShape ->
+                selectedAppIconShape = nextShape
+                prefs.edit().putString("control_app_icon_shape", nextShape.id).commit()
+                updateActiveProfileFields { it.copy(appIconShape = nextShape.id) }
+            }
+            val handleSelectLiveRes: (LiveWallpaperResolution) -> Unit = { nextRes ->
+                liveWallpaperResolution = nextRes
+                prefs.edit().putString("control_live_wallpaper_res", nextRes.id).commit()
+            }
+            val handleToggleLivePreview: (Boolean) -> Unit = { enabled ->
+                liveWallpaperPreviewEnabled = enabled
+                prefs.edit()
+                    .putBoolean(KEY_LIVE_WALLPAPER_PREVIEW_ENABLED, enabled)
+                    .putBoolean("control_live_wallpaper_preview_enabled", enabled)
+                    .commit()
+            }
+            val handleSelectAmbient: (Int) -> Unit = { mins ->
+                ambientIdleMinutes = mins
+                lastUserInteractionRealtimeMs = android.os.SystemClock.elapsedRealtime()
+                prefs.edit().putInt("control_ambient_idle_minutes", mins).commit()
+                updateActiveProfileFields { it.copy(ambientIdleMinutes = mins) }
+            }
+            val handleToggleAskWho: (Boolean) -> Unit = { enabled ->
+                askWhoIsWatchingOnBoot = enabled
+                prefs.edit().putBoolean("ask_who_is_watching_on_boot", enabled).commit()
+            }
+            val handleToggleUsbAutoBack: (Boolean) -> Unit = { enabled ->
+                usbBootAutoBackEnabled = enabled
+                prefs.edit().putBoolean("control_usb_boot_auto_back", enabled).commit()
+            }
+            val handleToggleOpenAtBoot: (Boolean) -> Unit = { enabled ->
+                openRnaAtBootEnabled = enabled
+                prefs.edit().putBoolean(KEY_OPEN_RNA_AT_BOOT, enabled).commit()
+            }
+            val handleTogglePerfMode: (Boolean) -> Unit = { enabled ->
+                performanceModeEnabled = enabled
+                TvPerformanceMode.setPerformanceMode(context, enabled)
+            }
+            val handleToggleUltraMode: (Boolean) -> Unit = { enabled ->
+                ultraModeEnabled = enabled
+                TvPerformanceMode.setUltraMode(context, enabled)
+            }
+            val handleToggleBrowserFast: (Boolean) -> Unit = { enabled ->
+                browserFastPerformanceMode = enabled
+                prefs.edit().putBoolean("browser_fast_performance_mode", enabled).commit()
+                context.getSharedPreferences(com.example.WebContainerActivity.PREFS_WEB_CONTROLS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("browser_fast_performance_mode", enabled)
+                    .commit()
+            }
+            val handleToggleSplash: (Boolean) -> Unit = { enabled ->
+                splashScreenEnabled = enabled
+                prefs.edit()
+                    .putBoolean(KEY_SPLASH_SCREEN_ENABLED, enabled)
+                    .putBoolean("splash_screen_enabled", enabled)
+                    .commit()
+            }
+            val handleToggleReplaceAssistant: (Boolean) -> Unit = { enabled ->
+                replaceGoogleAssistantEnabled = enabled
+                prefs.edit().putBoolean(RnaHomeInterceptorService.KEY_REPLACE_GOOGLE_ASSISTANT, enabled).commit()
+            }
+            val handleToggleAiTts: (Boolean) -> Unit = { enabled ->
+                aiTtsEnabled = enabled
+                prefs.edit().putBoolean("ai_tts_enabled", enabled).commit()
+            }
+            val handleToggleRnaAiApp: (Boolean) -> Unit = { enabled ->
+                rnaAiAppEnabled = enabled
+                prefs.edit().putBoolean(KEY_RNAAI_ENABLED_IN_CONTROL_PANEL, enabled).commit()
+            }
+            val handleOpenRnaAiSettings: () -> Unit = {
+                val returnTab = controlPanelLastTab
+                try {
+                    val intent = Intent(context, com.example.RnaAiActivity::class.java).apply {
+                        putExtra(com.example.RnaAiActivity.EXTRA_INITIAL_TAB, 2)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    controlPanelTabToOpen = returnTab
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    returnToControlPanelTabOnClose = returnTab
+                    showTvPowerHubDialog = false
+                    rnaAiInitialSection = 2
+                    showRnaAiFullScreenApp = true
+                }
+            }
+            val handleOpenSetupWizard: () -> Unit = {
+                returnToControlPanelTabOnClose = null
+                showTvPowerHubDialog = false
+                showFirstRunSetupWizard = true
+            }
+
+            if (ultraModeEnabled) {
+                UltraLiteControlPanelDialog(
+                    context = context,
+                    initialTab = controlPanelTabToOpen,
+                    onTabChanged = { tab -> controlPanelLastTab = tab },
+                    showRecentAppsRow = showRecentAppsRow,
+                    onToggleRecentAppsRow = handleToggleRecentApps,
+                    singleRowHomeApps = singleRowHomeApps,
+                    onToggleSingleRowHomeApps = handleToggleSingleRow,
+                    showYoutubeSearchBar = showYoutubeSearchBar,
+                    onToggleYoutubeSearchBar = handleToggleYoutubeBar,
+                    onClearRecentApps = onClearRecentApps,
+                    performanceModeEnabled = performanceModeEnabled,
+                    onTogglePerformanceMode = handleTogglePerfMode,
+                    ultraModeEnabled = ultraModeEnabled,
+                    onToggleUltraMode = handleToggleUltraMode,
+                    browserFastPerformanceMode = browserFastPerformanceMode,
+                    onToggleBrowserFastPerformanceMode = handleToggleBrowserFast,
+                    splashScreenEnabled = splashScreenEnabled,
+                    onToggleSplashScreen = handleToggleSplash,
+                    selectedAppIconShape = selectedAppIconShape,
+                    onSelectAppIconShape = handleSelectIconShape,
+                    liveWallpaperResolution = liveWallpaperResolution,
+                    onSelectLiveWallpaperResolution = handleSelectLiveRes,
+                    liveWallpaperPreviewEnabled = liveWallpaperPreviewEnabled,
+                    onToggleLiveWallpaperPreview = handleToggleLivePreview,
+                    ambientIdleMinutes = ambientIdleMinutes,
+                    onSelectAmbientIdleMinutes = handleSelectAmbient,
+                    askWhoIsWatchingOnBoot = askWhoIsWatchingOnBoot,
+                    onToggleAskWhoIsWatchingOnBoot = handleToggleAskWho,
+                    usbBootAutoBackEnabled = usbBootAutoBackEnabled,
+                    onToggleUsbBootAutoBack = handleToggleUsbAutoBack,
+                    openRnaAtBootEnabled = openRnaAtBootEnabled,
+                    onToggleOpenRnaAtBoot = handleToggleOpenAtBoot,
+                    replaceGoogleAssistantEnabled = replaceGoogleAssistantEnabled,
+                    onToggleReplaceGoogleAssistant = handleToggleReplaceAssistant,
+                    aiTtsEnabled = aiTtsEnabled,
+                    onToggleAiTts = handleToggleAiTts,
+                    rnaAiAppEnabled = rnaAiAppEnabled,
+                    onToggleRnaAiAppEnabled = handleToggleRnaAiApp,
+                    onOpenRnaAiSettings = handleOpenRnaAiSettings,
+                    onOpenKeyRemapper = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showKeyRemapperScreen = true
+                    },
+                    onOpenTriggersAndMacros = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showTriggersAndMacrosScreen = true
+                    },
+                    onOpenKeyLinksEditor = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showKeyLinksEditor = true
+                    },
+                    onOpenVoiceAssistant = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        initialWakeWordCommand = null
+                        showVoiceAssistantOverlay = true
+                    },
+                    onOpenUpdatesDrawer = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showUpdatesDrawer = true
+                    },
+                    onOpenWallpapers = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showWallpaperDialog = true
+                    },
+                    onOpenDevices = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showDevicesDrawer = true
+                    },
+                    onOpenRnaStudioSettings = {
+                        ControlPanelReturnState.returnToFunctionsFromStudio = true
+                        showTvPowerHubDialog = false
+                        onOpenRnaStudio(3)
+                    },
+                    onOpenSetupWizard = handleOpenSetupWizard,
+                    sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+                    onSetSleepTimerMinutes = { minutes -> sleepTimerRemainingSeconds = minutes * 60 },
+                    nightWarmthIntensity = nightWarmthIntensity,
+                    onChangeNightWarmth = { value ->
+                        nightWarmthIntensity = value
+                        prefs.edit().putFloat("night_warmth_intensity", value).apply()
+                    },
+                    onLaunchAmbientMode = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showAmbientScreensaver = true
+                    },
+                    onDismiss = {
+                        returnToControlPanelTabOnClose = null
+                        showTvPowerHubDialog = false
+                    }
+                )
+            } else {
+                TvPowerHubDialog(
+                    context = context,
+                    initialTab = controlPanelTabToOpen,
+                    onTabChanged = { tab -> controlPanelLastTab = tab },
+                    showRecentAppsRow = showRecentAppsRow,
+                    onToggleRecentAppsRow = handleToggleRecentApps,
+                    singleRowHomeApps = singleRowHomeApps,
+                    onToggleSingleRowHomeApps = handleToggleSingleRow,
+                    showYoutubeSearchBar = showYoutubeSearchBar,
+                    onToggleYoutubeSearchBar = handleToggleYoutubeBar,
+                    onClearRecentApps = onClearRecentApps,
+                    selectedAppIconShape = selectedAppIconShape,
+                    onSelectAppIconShape = handleSelectIconShape,
+                    liveWallpaperResolution = liveWallpaperResolution,
+                    onSelectLiveWallpaperResolution = handleSelectLiveRes,
+                    liveWallpaperPreviewEnabled = liveWallpaperPreviewEnabled,
+                    onToggleLiveWallpaperPreview = handleToggleLivePreview,
+                    ambientIdleMinutes = ambientIdleMinutes,
+                    onSelectAmbientIdleMinutes = handleSelectAmbient,
+                    askWhoIsWatchingOnBoot = askWhoIsWatchingOnBoot,
+                    onToggleAskWhoIsWatchingOnBoot = handleToggleAskWho,
+                    usbBootAutoBackEnabled = usbBootAutoBackEnabled,
+                    onToggleUsbBootAutoBack = handleToggleUsbAutoBack,
+                    openRnaAtBootEnabled = openRnaAtBootEnabled,
+                    onToggleOpenRnaAtBoot = handleToggleOpenAtBoot,
+                    performanceModeEnabled = performanceModeEnabled,
+                    onTogglePerformanceMode = handleTogglePerfMode,
+                    ultraModeEnabled = ultraModeEnabled,
+                    onToggleUltraMode = handleToggleUltraMode,
+                    browserFastPerformanceMode = browserFastPerformanceMode,
+                    onToggleBrowserFastPerformanceMode = handleToggleBrowserFast,
+                    splashScreenEnabled = splashScreenEnabled,
+                    onToggleSplashScreen = handleToggleSplash,
+                    replaceGoogleAssistantEnabled = replaceGoogleAssistantEnabled,
+                    onToggleReplaceGoogleAssistant = handleToggleReplaceAssistant,
+                    aiTtsEnabled = aiTtsEnabled,
+                    onToggleAiTts = handleToggleAiTts,
+                    rnaAiAppEnabled = rnaAiAppEnabled,
+                    onToggleRnaAiAppEnabled = handleToggleRnaAiApp,
+                    onOpenRnaAiSettings = handleOpenRnaAiSettings,
+                    onOpenKeyRemapper = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showKeyRemapperScreen = true
+                    },
+                    onOpenTriggersAndMacros = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showTriggersAndMacrosScreen = true
+                    },
+                    onOpenKeyLinksEditor = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showKeyLinksEditor = true
+                    },
+                    onOpenVoiceAssistant = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        initialWakeWordCommand = null
+                        showVoiceAssistantOverlay = true
+                    },
+                    onOpenUpdatesDrawer = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showUpdatesDrawer = true
+                    },
+                    onOpenWallpapers = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showWallpaperDialog = true
+                    },
+                    onOpenDevices = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showDevicesDrawer = true
+                    },
+                    onOpenRnaStudioSettings = {
+                        ControlPanelReturnState.returnToFunctionsFromStudio = true
+                        showTvPowerHubDialog = false
+                        onOpenRnaStudio(3)
+                    },
+                    onOpenSetupWizard = handleOpenSetupWizard,
+                    sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+                    onSetSleepTimerMinutes = { minutes -> sleepTimerRemainingSeconds = minutes * 60 },
+                    nightWarmthIntensity = nightWarmthIntensity,
+                    onChangeNightWarmth = { value ->
+                        nightWarmthIntensity = value
+                        prefs.edit().putFloat("night_warmth_intensity", value).apply()
+                    },
+                    onLaunchAmbientMode = {
+                        returnToControlPanelTabOnClose = controlPanelLastTab
+                        showTvPowerHubDialog = false
+                        showAmbientScreensaver = true
+                    },
+                    onDismiss = {
+                        returnToControlPanelTabOnClose = null
+                        showTvPowerHubDialog = false
+                    }
+                )
+            }
         }
 
         // C1. App Context Menu Dialog (Triggered by Long-Press or Menu Button on an App Icon)
@@ -2869,7 +3117,11 @@ fun GoogleTvLauncherScreen(
                     }
                     "performance_mode", "perf_mode" -> {
                         performanceModeEnabled = boolVal
-                        TvPerformanceMode.isEnabled = boolVal
+                        TvPerformanceMode.setPerformanceMode(context, boolVal)
+                    }
+                    "ultra_mode", "lite_mode" -> {
+                        ultraModeEnabled = boolVal
+                        TvPerformanceMode.setUltraMode(context, boolVal)
                     }
                     "splash_screen", "splash" -> {
                         splashScreenEnabled = boolVal
@@ -3401,6 +3653,11 @@ fun GoogleTvLauncherScreen(
                     profiles = updatedList
                     saveTvProfiles(prefs, updatedList)
                     switchActiveUserProfile(updatedProfile)
+                    activeWallpaperUri = updatedProfile.wallpaperUri
+                    wallpaperModeType = updatedProfile.wallpaperModeType
+                    if (updatedProfile.liveWallpaperUri.isNotBlank()) {
+                        activeLiveWallpaperUri = updatedProfile.liveWallpaperUri
+                    }
                     selectedAppIconShape = chosenShape
                     onToggleSingleRowHomeApps(singleRow)
                     onToggleRecentAppsRow(showRecent)
@@ -3412,6 +3669,9 @@ fun GoogleTvLauncherScreen(
                     showAccessibilityBanner = !isAccessibilityEnabled
                     prefs.edit()
                         .putBoolean("tv_first_run_setup_completed_v1", true)
+                        .putString("wallpaper_uri", updatedProfile.wallpaperUri)
+                        .putString("wallpaper_mode_type", updatedProfile.wallpaperModeType)
+                        .putString("active_live_wallpaper_uri", updatedProfile.liveWallpaperUri)
                         .putString("control_app_icon_shape", chosenShape.id)
                         .putBoolean(KEY_SPLASH_SCREEN_ENABLED, splashOn)
                         .putBoolean("splash_screen_enabled", splashOn)
@@ -3429,7 +3689,7 @@ fun GoogleTvLauncherScreen(
 /**
  * Directly opens the normal Android system settings app when the top-bar Settings gear icon is pressed.
  */
-private fun launchNormalAndroidSettings(context: Context) {
+internal fun launchNormalAndroidSettings(context: Context) {
     val candidateIntents = listOf(
         Intent(Settings.ACTION_SETTINGS),
         Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)
@@ -3556,8 +3816,8 @@ private fun GoogleTvTopBar(
         ) {
             // Google TV Multi-User Profile Pill (100% offline-capable avatar)
             var profileFocused by remember { mutableStateOf(false) }
-            val profileScale by animateFloatAsState(
-                targetValue = if (profileFocused && !TvPerformanceMode.isEnabled) 1.08f else 1f,
+            val profileScale by animateFloatPerf(
+                targetValue = if (profileFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 label = "ProfileBtnScale"
             )
@@ -3610,8 +3870,8 @@ private fun GoogleTvTopBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     var searchFocused by remember { mutableStateOf(false) }
-                    val searchScale by animateFloatAsState(
-                        targetValue = if (searchFocused && !TvPerformanceMode.isEnabled) 1.1f else 1f,
+                    val searchScale by animateFloatPerf(
+                        targetValue = if (searchFocused && !TvPerformanceMode.animationsDisabled) 1.1f else 1f,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "SearchBtnScale"
                     )
@@ -3643,8 +3903,8 @@ private fun GoogleTvTopBar(
 
                     // AI Voice Assistant Button right near Search ("Powered by EdVanced 1.1 Pro")
                     var aiFocused by remember { mutableStateOf(false) }
-                    val aiScale by animateFloatAsState(
-                        targetValue = if (aiFocused && !TvPerformanceMode.isEnabled) 1.12f else 1f,
+                    val aiScale by animateFloatPerf(
+                        targetValue = if (aiFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1f,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "AiVoiceBtnScale"
                     )
@@ -3668,7 +3928,7 @@ private fun GoogleTvTopBar(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.Mic,
-                                contentDescription = "AI Voice Assistant (Powered by EdVanced 1.1 Pro)",
+                                contentDescription = "RNA Voice Assistant",
                                 tint = if (aiFocused) Color(0xFF12131A) else CyanPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -3864,8 +4124,8 @@ private fun TvTopTabPill(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && !TvPerformanceMode.isEnabled) 1.06f else 1.0f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.06f else 1.0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "TabScale"
     )
@@ -3902,8 +4162,8 @@ private fun TvTopIconButton(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && !TvPerformanceMode.isEnabled) 1.12f else 1.0f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1.0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "TopIconScale"
     )
@@ -3973,7 +4233,7 @@ private fun GoogleTvHomeTab(
     val twoRowGridState = rememberLazyGridState()
     val isWideBanner = appIconShape.isWideBanner
     val youtubeKbActive = showYoutubeSearchBar && isYoutubeKeyboardOpen
-    val animatedBottomPadding by animateDpAsState(
+    val animatedBottomPadding by animateDpPerf(
         targetValue = if (youtubeKbActive) 256.dp else 22.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -3984,7 +4244,11 @@ private fun GoogleTvHomeTab(
 
     LaunchedEffect(youtubeKbActive) {
         if (youtubeKbActive) {
-            runCatching { homeListState.animateScrollToItem(0) }
+            if (TvPerformanceMode.animationsDisabled) {
+                runCatching { homeListState.scrollToItem(0) }
+            } else {
+                runCatching { homeListState.animateScrollToItem(0) }
+            }
         }
     }
 
@@ -4110,7 +4374,7 @@ private fun GoogleTvHomeTab(
                                         false
                                     }
                                 }
-                            Box(modifier = Modifier.animateItem()) {
+                            Box(modifier = if (TvPerformanceMode.animationsDisabled) Modifier else Modifier.animateItem()) {
                                 RecentLauncherAppCard(
                                     app = app,
                                     onClick = { onLaunchApp(app) },
@@ -4192,7 +4456,7 @@ private fun GoogleTvHomeTab(
                                         false
                                     }
                                 }
-                            Box(modifier = Modifier.animateItem()) {
+                            Box(modifier = if (TvPerformanceMode.animationsDisabled) Modifier else Modifier.animateItem()) {
                                 CircularGoogleTvAppIcon(
                                     app = app,
                                     appIconShape = appIconShape,
@@ -4211,7 +4475,7 @@ private fun GoogleTvHomeTab(
 
                         item(key = "action_add_apps") {
                             val attachFirstFocus = favoriteApps.isEmpty() && !recentVisible && !showYoutubeSearchBar
-                            Box(modifier = Modifier.animateItem()) {
+                            Box(modifier = if (TvPerformanceMode.animationsDisabled) Modifier else Modifier.animateItem()) {
                                 CircularActionIcon(
                                     title = "Add Apps",
                                     icon = Icons.Default.Add,
@@ -4243,7 +4507,7 @@ private fun GoogleTvHomeTab(
                         }
 
                         item(key = "action_create_rna") {
-                            Box(modifier = Modifier.animateItem()) {
+                            Box(modifier = if (TvPerformanceMode.animationsDisabled) Modifier else Modifier.animateItem()) {
                                 CircularActionIcon(
                                     title = "Create App",
                                     icon = Icons.Default.Widgets,
@@ -4312,7 +4576,7 @@ private fun GoogleTvHomeTab(
                                         Modifier
                                     }
                                 )
-                            Box(modifier = Modifier.animateItem()) {
+                            Box(modifier = if (TvPerformanceMode.animationsDisabled) Modifier else Modifier.animateItem()) {
                                 CircularGoogleTvAppIcon(
                                     app = app,
                                     appIconShape = appIconShape,
@@ -4333,7 +4597,7 @@ private fun GoogleTvHomeTab(
                         item(key = "action_add_apps") {
                             val attachFirstFocus = favoriteApps.isEmpty() && !recentVisible && !showYoutubeSearchBar
                             val isTopRowAddApps = (favoriteApps.size % 2 == 0)
-                            Box(modifier = Modifier.animateItem()) {
+                            Box(modifier = if (TvPerformanceMode.animationsDisabled) Modifier else Modifier.animateItem()) {
                                 CircularActionIcon(
                                     title = "Add Apps",
                                     icon = Icons.Default.Add,
@@ -4371,7 +4635,7 @@ private fun GoogleTvHomeTab(
                         }
 
                         item(key = "action_create_rna") {
-                            Box(modifier = Modifier.animateItem()) {
+                            Box(modifier = if (TvPerformanceMode.animationsDisabled) Modifier else Modifier.animateItem()) {
                                 CircularActionIcon(
                                     title = "Create App",
                                     icon = Icons.Default.Widgets,
@@ -4432,8 +4696,8 @@ private fun HomeYoutubeSearchBar(
     val ytRed = Color(0xFFFF1F1F)
     val ytDeepRed = Color(0xFFD90429)
 
-    val barScale by animateFloatAsState(
-        targetValue = if (anyFocused && !TvPerformanceMode.isEnabled) 1.01f else 1.0f,
+    val barScale by animateFloatPerf(
+        targetValue = if (anyFocused && !TvPerformanceMode.animationsDisabled) 1.01f else 1.0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMediumLow
@@ -5041,8 +5305,8 @@ private fun RecentLauncherAppCard(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && !TvPerformanceMode.isEnabled) 1.07f else 1.0f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.07f else 1.0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMediumLow
@@ -5307,9 +5571,9 @@ private fun CircularGoogleTvAppIcon(
         }
     }
 
-    val scale by animateFloatAsState(
+    val scale by animateFloatPerf(
         targetValue = when {
-            TvPerformanceMode.isEnabled -> 1.0f
+            TvPerformanceMode.animationsDisabled -> 1.0f
             isMoving -> 1.15f
             isFocused -> if (isWideBanner) 1.08f else 1.13f
             else -> 1.0f
@@ -5397,8 +5661,9 @@ private fun CircularGoogleTvAppIcon(
                         }
                     ),
                     shadowElevation = when {
+                        TvPerformanceMode.animationsDisabled -> 0.dp
                         isMoving -> 22.dp
-                        isFocused && !TvPerformanceMode.isEnabled -> 18.dp
+                        isFocused -> 18.dp
                         else -> 6.dp
                     },
                     modifier = if (isWideBanner) {
@@ -5656,9 +5921,9 @@ private fun CircularActionIcon(
     val isWideBanner = appIconShape.isWideBanner
     val resolvedShape = remember(appIconShape) { resolveComposeShapeForAppIcon(appIconShape) }
 
-    val scale by animateFloatAsState(
+    val scale by animateFloatPerf(
         targetValue = when {
-            TvPerformanceMode.isEnabled -> 1.0f
+            TvPerformanceMode.animationsDisabled -> 1.0f
             isFocused -> if (isWideBanner) 1.08f else 1.13f
             else -> 1.0f
         },
@@ -5687,7 +5952,7 @@ private fun CircularActionIcon(
                 width = if (isFocused) 2.5.dp else 1.5.dp,
                 color = if (isFocused) Color.White else accentColor.copy(alpha = 0.6f)
             ),
-            shadowElevation = if (isFocused && !TvPerformanceMode.isEnabled) 14.dp else 4.dp,
+            shadowElevation = if (TvPerformanceMode.animationsDisabled) 0.dp else if (isFocused) 14.dp else 4.dp,
             modifier = if (isWideBanner) {
                 Modifier.size(width = 148.dp, height = 83.dp)
             } else {
@@ -6199,8 +6464,9 @@ private fun WallpaperCustomizerDialog(
                             val isDownloadedWallpaper = !wallpaperUri.startsWith("file:///android_asset/")
                             var isFocused by remember { mutableStateOf(false) }
 
-                            val scale by animateFloatAsState(
+                            val scale by animateFloatPerf(
                                 targetValue = when {
+                                    TvPerformanceMode.animationsDisabled -> 1.0f
                                     isTriggered -> 0.94f
                                     isFocused -> 1.05f
                                     else -> 1.0f
@@ -6546,7 +6812,7 @@ private fun WallpaperCustomizerDialog(
  *   6. Optional Device Admin Access & Optional Auto-Back on USB Boot Detection (< 1 min)
  *   7. Night Eye-Care Warmth Filter, Sleep Timer, and Live 4K Network Speed Test.
  */
-private enum class ControlPanelTab(
+internal enum class ControlPanelTab(
     val title: String,
     val badge: String,
     val icon: ImageVector,
@@ -6573,6 +6839,8 @@ private fun TvPowerHubDialog(
     onClearRecentApps: () -> Unit,
     performanceModeEnabled: Boolean,
     onTogglePerformanceMode: (Boolean) -> Unit,
+    ultraModeEnabled: Boolean = false,
+    onToggleUltraMode: (Boolean) -> Unit = {},
     browserFastPerformanceMode: Boolean = true,
     onToggleBrowserFastPerformanceMode: (Boolean) -> Unit = {},
     splashScreenEnabled: Boolean,
@@ -6606,6 +6874,7 @@ private fun TvPowerHubDialog(
     onOpenWallpapers: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenRnaStudioSettings: () -> Unit,
+    onOpenSetupWizard: () -> Unit = {},
     sleepTimerRemainingSeconds: Int,
     onSetSleepTimerMinutes: (Int) -> Unit,
     nightWarmthIntensity: Float,
@@ -6774,8 +7043,8 @@ private fun TvPowerHubDialog(
 
                             // Compact focusable 'X' button right beside Control Panel title
                             var closeFocused by remember { mutableStateOf(false) }
-                            val closeScale by animateFloatAsState(
-                                targetValue = if (closeFocused) 1.12f else 1f,
+                            val closeScale by animateFloatPerf(
+                                targetValue = if (closeFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1f,
                                 label = "cp_top_close_scale"
                             )
                             Surface(
@@ -6816,8 +7085,8 @@ private fun TvPowerHubDialog(
                             ControlPanelTab.entries.forEach { tab ->
                                 var tabFocused by remember { mutableStateOf(false) }
                                 val isSelected = selectedTab == tab
-                                val scale by animateFloatAsState(
-                                    targetValue = if (tabFocused) 1.04f else 1f,
+                                val scale by animateFloatPerf(
+                                    targetValue = if (tabFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
                                     label = "cp_tab_scale_${tab.name}"
                                 )
                                 Surface(
@@ -6964,7 +7233,7 @@ private fun TvPowerHubDialog(
                         Spacer(modifier = Modifier.height(20.dp))
 
                         // Animated Tab Body
-                        AnimatedContent(
+                        PerfAnimatedContent(
                             targetState = selectedTab,
                             transitionSpec = {
                                 fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(150))
@@ -7258,8 +7527,8 @@ private fun TvPowerHubDialog(
                                             ) { _, shapeOpt ->
                                                 val isSel = selectedAppIconShape == shapeOpt
                                                 var shapeFocused by remember { mutableStateOf(false) }
-                                                val tileScale by animateFloatAsState(
-                                                    targetValue = if (shapeFocused) 1.05f else 1f,
+                                                val tileScale by animateFloatPerf(
+                                                    targetValue = if (shapeFocused && !TvPerformanceMode.animationsDisabled) 1.05f else 1f,
                                                     label = "shape_tile_scale_${shapeOpt.id}"
                                                 )
                                                 val previewShape = remember(shapeOpt) {
@@ -7748,28 +8017,151 @@ private fun TvPowerHubDialog(
                                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                                             ) {
                                                 ExpressiveToggleTile(
-                                                    title = "Performance Mode",
-                                                    badge = if (performanceModeEnabled) "Zero-Lag Mode ON" else "Full Visual FX",
+                                                    title = "Performance",
+                                                    badge = if (performanceModeEnabled) "No Animations" else "Standard",
                                                     icon = Icons.Default.Speed,
                                                     checked = performanceModeEnabled,
-                                                    accentColor = EmeraldSuccess,
+                                                    accentColor = CyanPrimary,
                                                     onCheckedChange = onTogglePerformanceMode,
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .testTag("toggle_performance_mode")
                                                 )
                                                 ExpressiveToggleTile(
-                                                    title = "Browser Fast Mode",
-                                                    badge = if (browserFastPerformanceMode) "Hardware Turbo" else "Standard",
-                                                    icon = Icons.Default.FlashOn,
-                                                    checked = browserFastPerformanceMode,
-                                                    accentColor = CyanPrimary,
-                                                    onCheckedChange = onToggleBrowserFastPerformanceMode,
+                                                    title = "Ultra Performance",
+                                                    badge = if (ultraModeEnabled) "Ultra UI Active" else "Standard UI",
+                                                    icon = Icons.Default.Bolt,
+                                                    checked = ultraModeEnabled,
+                                                    accentColor = EmeraldSuccess,
+                                                    onCheckedChange = onToggleUltraMode,
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .testTag("toggle_browser_fast_mode")
+                                                        .testTag("toggle_ultra_mode")
                                                 )
                                             }
+                                        }
+
+                                        item {
+                                            var showUltraSettings by remember { mutableStateOf(false) }
+                                            var ultraAnims by remember { mutableStateOf(TvPerformanceMode.isUltraAnimationsEnabled) }
+                                            var ultraSolidBg by remember { mutableStateOf(TvPerformanceMode.isUltraSolidBackdrop) }
+                                            var ultraLowMem by remember { mutableStateOf(TvPerformanceMode.isUltraLowMemBitmaps) }
+
+                                            Surface(
+                                                shape = RoundedCornerShape(22.dp),
+                                                color = Color(0xFF141A2A),
+                                                border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.35f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(14.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    var ultraHeaderFocused by remember { mutableStateOf(false) }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .background(if (ultraHeaderFocused) Color(0xFF232E47) else Color(0xFF1B2336))
+                                                            .border(
+                                                                width = if (ultraHeaderFocused) 2.dp else 1.dp,
+                                                                color = if (ultraHeaderFocused) Color.White else Color.Transparent,
+                                                                shape = RoundedCornerShape(14.dp)
+                                                            )
+                                                            .onFocusChanged { ultraHeaderFocused = it.isFocused }
+                                                            .clickable { showUltraSettings = !showUltraSettings }
+                                                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                            .testTag("control_panel_ultra_settings_btn"),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Tune,
+                                                                contentDescription = "Ultra Settings",
+                                                                tint = EmeraldSuccess,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                            Text(
+                                                                text = "Ultra Settings",
+                                                                color = Color.White,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 14.sp
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = if (showUltraSettings) "Hide" else "Configure",
+                                                            color = EmeraldSuccess,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 12.sp
+                                                        )
+                                                    }
+
+                                                    if (showUltraSettings) {
+                                                        ExpressiveToggleTile(
+                                                            title = "Ultra Optimized Animations",
+                                                            badge = if (ultraAnims) "GPU 90ms ON" else "OFF (Max Speed)",
+                                                            icon = Icons.Default.AutoAwesome,
+                                                            checked = ultraAnims,
+                                                            accentColor = EmeraldSuccess,
+                                                            onCheckedChange = { next ->
+                                                                ultraAnims = next
+                                                                TvPerformanceMode.setUltraAnimationsEnabled(context, next)
+                                                            },
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .testTag("toggle_ultra_optimized_animations")
+                                                        )
+                                                        ExpressiveToggleTile(
+                                                            title = "Pure Solid Backdrop",
+                                                            badge = if (ultraSolidBg) "0 MB Wallpaper RAM" else "Static Wallpaper",
+                                                            icon = Icons.Default.Wallpaper,
+                                                            checked = ultraSolidBg,
+                                                            accentColor = CyanPrimary,
+                                                            onCheckedChange = { next ->
+                                                                ultraSolidBg = next
+                                                                TvPerformanceMode.setUltraSolidBackdrop(context, next)
+                                                            },
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .testTag("toggle_ultra_solid_backdrop")
+                                                        )
+                                                        ExpressiveToggleTile(
+                                                            title = "Low-RAM RGB_565 Bitmaps",
+                                                            badge = if (ultraLowMem) "50% Less RAM" else "Full 32-bit",
+                                                            icon = Icons.Default.Memory,
+                                                            checked = ultraLowMem,
+                                                            accentColor = AmberAccent,
+                                                            onCheckedChange = { next ->
+                                                                ultraLowMem = next
+                                                                TvPerformanceMode.setUltraLowMemBitmaps(context, next)
+                                                            },
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .testTag("toggle_ultra_low_mem_bitmaps")
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        item {
+                                            ExpressiveToggleTile(
+                                                title = "Browser Fast Mode",
+                                                badge = if (browserFastPerformanceMode) "Hardware Turbo" else "Standard",
+                                                icon = Icons.Default.FlashOn,
+                                                checked = browserFastPerformanceMode,
+                                                accentColor = CyanPrimary,
+                                                onCheckedChange = onToggleBrowserFastPerformanceMode,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("toggle_browser_fast_mode")
+                                            )
                                         }
 
                                         // Optional Controller over Keyboard IME Toggle in Control Panel
@@ -7930,8 +8322,8 @@ private fun TvPowerHubDialog(
                                         // Prominent Full-Width Voice Key Tile (Expanded into the space freed by removing Device Admin)
                                         item {
                                             var voiceKeyFocused by remember { mutableStateOf(false) }
-                                            val voiceKeyScale by animateFloatAsState(
-                                                targetValue = if (voiceKeyFocused) 1.025f else 1f,
+                                            val voiceKeyScale by animateFloatPerf(
+                                                targetValue = if (voiceKeyFocused && !TvPerformanceMode.animationsDisabled) 1.025f else 1f,
                                                 label = "voice_key_featured_scale"
                                             )
                                             Surface(
@@ -8000,7 +8392,7 @@ private fun TvPowerHubDialog(
                                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                                     ) {
                                                         Text(
-                                                            text = "Use EdVanced AI instead of Google Assistant",
+                                                            text = "Use RNA AI instead of Google Assistant",
                                                             color = if (voiceKeyFocused) Color(0xFF0B0E17) else Color.White,
                                                             fontWeight = FontWeight.Black,
                                                             fontSize = 16.sp,
@@ -8009,9 +8401,9 @@ private fun TvPowerHubDialog(
                                                         )
                                                         Text(
                                                             text = if (replaceGoogleAssistantEnabled) {
-                                                                "Active • TV Voice Key & Google Assistant open EdVanced AI across all apps"
+                                                                "Active • TV Voice Key & Google Assistant open RNA AI across all apps"
                                                             } else {
-                                                                "System Default • Enable to intercept the remote Voice Key with EdVanced AI"
+                                                                "System Default • Enable to intercept the remote Voice Key with RNA AI"
                                                             },
                                                             color = if (voiceKeyFocused) {
                                                                 Color(0xCC0B0E17)
@@ -8141,9 +8533,10 @@ private fun TvPowerHubDialog(
                                             )
                                         }
                                         item {
+                                            val voiceAiModelBadge by RnaFreeAiRouter.activeProviderAndModelBadge.collectAsState()
                                             ExpressiveFunctionCard(
-                                                title = "EdVanced Voice AI",
-                                                badge = "1.1 Pro Assistant",
+                                                title = "RNA Voice AI",
+                                                badge = voiceAiModelBadge.ifBlank { RnaFreeAiRouter.getActiveCompactModelBadge(context) },
                                                 icon = Icons.Default.GraphicEq,
                                                 accentColor = AmberAccent,
                                                 onClick = onOpenVoiceAssistant,
@@ -8182,6 +8575,16 @@ private fun TvPowerHubDialog(
                                         }
                                         item {
                                             ExpressiveFunctionCard(
+                                                title = "Setup Wizard",
+                                                badge = "First-Run Setup",
+                                                icon = Icons.Default.RestartAlt,
+                                                accentColor = EmeraldSuccess,
+                                                onClick = onOpenSetupWizard,
+                                                modifier = Modifier.testTag("power_hub_setup_wizard_button")
+                                            )
+                                        }
+                                        item {
+                                            ExpressiveFunctionCard(
                                                 title = "Clear Recent Apps",
                                                 badge = "Reset History",
                                                 icon = Icons.Default.DeleteSweep,
@@ -8212,8 +8615,8 @@ private fun ExpressiveToggleTile(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.03f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
         label = "expressive_toggle_scale"
     )
     Surface(
@@ -8307,8 +8710,8 @@ private fun ExpressiveFunctionCard(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
         label = "expressive_fn_scale"
     )
     Surface(
@@ -8389,7 +8792,7 @@ private fun ExpressiveFunctionCard(
     }
 }
 
-private fun getDeviceLocalIpAddress(): String {
+internal fun getDeviceLocalIpAddress(): String {
     return try {
         val interfaces = NetworkInterface.getNetworkInterfaces()
         while (interfaces.hasMoreElements()) {
@@ -8507,162 +8910,12 @@ private fun AmbientScreensaverOverlay(
 }
 
 private fun launchTvHardwareInput(context: Context, chosenInput: String) {
-    val tvInputManager = context.getSystemService(Context.TV_INPUT_SERVICE) as? TvInputManager
-    val allInputs: List<TvInputInfo> = runCatching { tvInputManager?.tvInputList ?: emptyList() }.getOrDefault(emptyList())
-
-    fun tryStartIntent(intent: Intent): Boolean {
-        return try {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    // 1. Try matching a real TvInputInfo from Android's TvInputManager
-    val matchedInput: TvInputInfo? = when {
-        chosenInput.startsWith("HDMI", ignoreCase = true) -> {
-            val portNum = chosenInput.removePrefix("HDMI").trim().toIntOrNull() ?: 1
-            val hdmiInputs = allInputs.filter { info ->
-                info.type == TvInputInfo.TYPE_HDMI ||
-                    info.id.contains("hdmi", ignoreCase = true) ||
-                    info.loadLabel(context)?.toString()?.contains("hdmi", ignoreCase = true) == true
-            }.sortedBy { it.id }
-
-            hdmiInputs.firstOrNull { info ->
-                val label = info.loadLabel(context)?.toString().orEmpty()
-                val customLabel = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                    info.loadCustomLabel(context)?.toString().orEmpty()
-                } else {
-                    ""
-                }
-                val id = info.id
-                label.contains("HDMI $portNum", ignoreCase = true) ||
-                    label.contains("HDMI$portNum", ignoreCase = true) ||
-                    customLabel.contains("HDMI $portNum", ignoreCase = true) ||
-                    id.contains("hdmi$portNum", ignoreCase = true) ||
-                    id.contains("hdmi_$portNum", ignoreCase = true) ||
-                    id.endsWith("/HW$portNum", ignoreCase = true) ||
-                    id.endsWith("_$portNum") ||
-                    id.endsWith("$portNum")
-            } ?: hdmiInputs.getOrNull(portNum - 1)
-        }
-
-        chosenInput.equals("AV", ignoreCase = true) -> {
-            allInputs.firstOrNull { info ->
-                info.type == TvInputInfo.TYPE_COMPOSITE ||
-                    info.type == TvInputInfo.TYPE_COMPONENT ||
-                    info.type == TvInputInfo.TYPE_SVIDEO ||
-                    info.type == TvInputInfo.TYPE_SCART ||
-                    info.id.contains("av", ignoreCase = true) ||
-                    info.id.contains("composite", ignoreCase = true) ||
-                    info.id.contains("cvbs", ignoreCase = true) ||
-                    info.loadLabel(context)?.toString()?.contains("AV", ignoreCase = true) == true ||
-                    info.loadLabel(context)?.toString()?.contains("Composite", ignoreCase = true) == true
-            }
-        }
-
-        chosenInput.equals("TV", ignoreCase = true) -> {
-            allInputs.firstOrNull { info ->
-                info.type == TvInputInfo.TYPE_TUNER ||
-                    info.id.contains("tuner", ignoreCase = true) ||
-                    info.id.contains("dtv", ignoreCase = true) ||
-                    info.id.contains("atv", ignoreCase = true) ||
-                    info.loadLabel(context)?.toString()?.contains("TV", ignoreCase = true) == true ||
-                    info.loadLabel(context)?.toString()?.contains("Channels", ignoreCase = true) == true
-            }
-        }
-
-        else -> null
-    }
-
-    if (matchedInput != null) {
-        val uri = if (matchedInput.isPassthroughInput) {
-            TvContract.buildChannelUriForPassthroughInput(matchedInput.id)
-        } else {
-            TvContract.buildChannelsUriForInput(matchedInput.id)
-        }
-        if (tryStartIntent(Intent(Intent.ACTION_VIEW, uri))) return
-        if (tryStartIntent(Intent("com.android.tv.action.VIEW_INPUT", uri).apply {
-                putExtra("input_id", matchedInput.id)
-            })
-        ) return
-    }
-
-    // 2. If "TV" (Live Tuner / Channels) was chosen, try opening Live TV / Channels URI directly
-    if (chosenInput.equals("TV", ignoreCase = true)) {
-        if (tryStartIntent(Intent(Intent.ACTION_VIEW, TvContract.Channels.CONTENT_URI))) return
-        val liveTvPackages = listOf(
-            "com.google.android.tv",
-            "com.android.tv",
-            "com.sony.dtv.tvx",
-            "com.tcl.tv",
-            "com.hisense.tv",
-            "com.xiaomi.mitv.tvplayer",
-            "org.dtvkit.inputsource"
-        )
-        for (pkg in liveTvPackages) {
-            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-            if (launch != null && tryStartIntent(launch)) return
-        }
-    }
-
-    // 3. Try common OEM passthrough URIs for HDMI 1..3 and AV (Amlogic / MediaTek / Realtek / Google TV / Sony / TCL)
-    val candidateInputIds = when {
-        chosenInput.startsWith("HDMI", ignoreCase = true) -> {
-            val portNum = chosenInput.removePrefix("HDMI").trim().toIntOrNull() ?: 1
-            val amlogicHw = portNum + 4 // Amlogic typically maps HDMI1..3 to HW5..HW7
-            listOf(
-                "com.droidlogic.tvinput/.services.Hdmi${portNum}InputService/HW$amlogicHw",
-                "com.droidlogic.tvinput/.services.Hdmi${portNum}InputService/HW$portNum",
-                "com.mediatek.tvinput/.hdmi.HDMIInputService/HW$portNum",
-                "com.realtek.tv.tvinput/.hdmi.HdmiInputService/HW$portNum",
-                "com.google.android.tv.btservices/.HdmiInputService/HW$portNum",
-                "com.tcl.tvinput/.hdmi.HDMI${portNum}Service",
-                "com.sony.dtv.tvinput/.hdmi.Hdmi${portNum}Service"
-            )
-        }
-        chosenInput.equals("AV", ignoreCase = true) -> {
-            listOf(
-                "com.droidlogic.tvinput/.services.Av1InputService/HW1",
-                "com.droidlogic.tvinput/.services.AvInputService/HW1",
-                "com.mediatek.tvinput/.composite.CompositeInputService/HW1",
-                "com.realtek.tv.tvinput/.av.AvInputService/HW1"
-            )
-        }
-        else -> emptyList()
-    }
-
-    for (candidateId in candidateInputIds) {
-        val passthroughUri = TvContract.buildChannelUriForPassthroughInput(candidateId)
-        val viewIntent = Intent(Intent.ACTION_VIEW, passthroughUri)
-        if (context.packageManager.resolveActivity(viewIntent, 0) != null) {
-            if (tryStartIntent(viewIntent)) return
-        }
-    }
-
-    // 4. Try OEM input switch intents with port parameters
-    val switchActions = listOf(
-        "com.android.tv.action.SWITCH_INPUT",
-        "android.media.tv.action.SWITCH_INPUT",
-        "android.intent.action.TV_INPUT_BUTTON",
-        TvInputManager.ACTION_SETUP_INPUTS
+    TvInputSourceManager.launchTvHardwareInput(
+        context = context,
+        chosenInput = chosenInput,
+        recordAsLast = true,
+        showFallbackToast = true
     )
-    for (action in switchActions) {
-        val intent = Intent(action).apply {
-            putExtra("input_label", chosenInput)
-            putExtra("source", chosenInput)
-            if (chosenInput.startsWith("HDMI", ignoreCase = true)) {
-                val portNum = chosenInput.removePrefix("HDMI").trim().toIntOrNull() ?: 1
-                putExtra("hdmi_port", portNum)
-            }
-        }
-        if (tryStartIntent(intent)) return
-    }
-
-    // 5. Fallback if running on a device/emulator without hardware TIF inputs registered
-    Toast.makeText(context, "Opening $chosenInput...", Toast.LENGTH_SHORT).show()
 }
 
 @Composable
@@ -8725,8 +8978,8 @@ private fun RnaTvInputSelectorDialog(
                 inputOptions.forEach { (inputName, icon) ->
                     var isFocused by remember { mutableStateOf(false) }
                     val isSelected = selectedInput == inputName
-                    val scale by animateFloatAsState(
-                        targetValue = if (isFocused) 1.03f else 1f,
+                    val scale by animateFloatPerf(
+                        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "InputOptionScale"
                     )
@@ -9007,8 +9260,8 @@ private fun ContextMenuActionRow(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.03f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "ContextMenuActionScale"
     )
@@ -9650,8 +9903,8 @@ private fun TvWhoIsWatchingBootOverlay(
                 ) {
                     itemsIndexed(profiles, key = { _, p -> p.id }) { index, prof ->
                         var isFocused by remember { mutableStateOf(false) }
-                        val scale by animateFloatAsState(
-                            targetValue = if (isFocused) 1.12f else 1.0f,
+                        val scale by animateFloatPerf(
+                            targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1.0f,
                             label = "BootProfileScale"
                         )
                         Column(
@@ -9661,7 +9914,6 @@ private fun TvWhoIsWatchingBootOverlay(
                                 .scale(scale)
                                 .onFocusChanged { isFocused = it.isFocused }
                                 .clickable { onSelectProfile(prof) }
-                                .focusable()
                                 .testTag("boot_profile_${prof.id}")
                         ) {
                             Surface(
@@ -9692,8 +9944,8 @@ private fun TvWhoIsWatchingBootOverlay(
 
                     item {
                         var addFocused by remember { mutableStateOf(false) }
-                        val scale by animateFloatAsState(
-                            targetValue = if (addFocused) 1.12f else 1.0f,
+                        val scale by animateFloatPerf(
+                            targetValue = if (addFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1.0f,
                             label = "BootAddProfileScale"
                         )
                         Column(
@@ -9702,7 +9954,6 @@ private fun TvWhoIsWatchingBootOverlay(
                                 .scale(scale)
                                 .onFocusChanged { addFocused = it.isFocused }
                                 .clickable { onAddProfile() }
-                                .focusable()
                                 .testTag("boot_add_profile_btn")
                         ) {
                             Surface(
@@ -9733,1340 +9984,6 @@ private fun TvWhoIsWatchingBootOverlay(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TvFirstRunSetupWizardOverlay(
-    initialProfile: TvUserProfile,
-    selectedAppIconShape: TvAppIconShape,
-    singleRowHomeApps: Boolean,
-    showRecentAppsRow: Boolean,
-    splashScreenEnabled: Boolean,
-    ambientIdleMinutes: Int,
-    initialReplaceGoogleAssistant: Boolean = false,
-    onCompleteSetup: (
-        updatedProfile: TvUserProfile,
-        chosenShape: TvAppIconShape,
-        singleRow: Boolean,
-        showRecent: Boolean,
-        splashOn: Boolean,
-        ambientMins: Int,
-        askWhoIsWatching: Boolean,
-        replaceGoogleAssistant: Boolean
-    ) -> Unit
-) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val wizardPrefs = remember {
-        context.getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
-    }
-
-    var step by remember { mutableIntStateOf(0) } // 0: Profile, 1: Wallpaper, 2: 4K Ambient Mode, 3: Layout & Icon Shapes, 4: System Defaults
-    var profileName by remember { mutableStateOf(initialProfile.name.ifBlank { "Main" }) }
-    var selectedAvatarUri by remember {
-        mutableStateOf(initialProfile.avatarUri.ifBlank { PRESET_PROFILE_AVATARS.first().presetUri })
-    }
-    var chosenWallpaperMode by remember { mutableStateOf("STATIC") }
-    var chosenStaticWallpaper by remember { mutableStateOf(PRESET_WALLPAPER_ASSET_URIS.first()) }
-    var chosenLiveWallpaper by remember { mutableStateOf(BUNDLED_LIVE_WALLPAPERS.first().uri) }
-    var chosenAmbientMins by remember { mutableIntStateOf(if (ambientIdleMinutes > 0) ambientIdleMinutes else 5) }
-    var chosenShape by remember { mutableStateOf(selectedAppIconShape) }
-    var chosenSingleRow by remember { mutableStateOf(singleRowHomeApps) }
-    var chosenShowRecent by remember { mutableStateOf(showRecentAppsRow) }
-    var chosenSplash by remember { mutableStateOf(splashScreenEnabled) }
-    var chosenAskWhoWatching by remember { mutableStateOf(false) }
-    var chosenRnaKeyboardDefault by remember { mutableStateOf(isRnaKeyboardDefaultIme(context)) }
-    var chosenReplaceGoogleAssistant by remember { mutableStateOf(initialReplaceGoogleAssistant) }
-    var isAccessibilityReady by remember {
-        mutableStateOf(RnaHomeInterceptorService.isAccessibilityServiceEnabled(context))
-    }
-    var isRnaImeActiveNow by remember {
-        mutableStateOf(RnaTvInputMethodService.isDefaultSystemIme(context))
-    }
-    var showNameKeyboard by remember { mutableStateOf(false) }
-
-    val step0Focus = remember { FocusRequester() }
-    val step1Focus = remember { FocusRequester() }
-    val step2Focus = remember { FocusRequester() }
-    val step3Focus = remember { FocusRequester() }
-    val step4Focus = remember { FocusRequester() }
-    val nameFieldFocusRequester = remember { FocusRequester() }
-    val primaryBtnFocus = remember { FocusRequester() }
-
-    LaunchedEffect(step) {
-        delay(90L)
-        when (step) {
-            0 -> step0Focus.safeRequestFocus()
-            1 -> step1Focus.safeRequestFocus()
-            2 -> step2Focus.safeRequestFocus()
-            3 -> step3Focus.safeRequestFocus()
-            else -> step4Focus.safeRequestFocus()
-        }
-    }
-
-    // Live-poll Accessibility & Keyboard status while on Step 5 (System Defaults) so returning from Settings updates immediately
-    LaunchedEffect(step) {
-        if (step == 4) {
-            wizardPrefs.edit().putBoolean(RnaHomeInterceptorService.KEY_INTERCEPT_HOME, true).apply()
-            while (step == 4) {
-                isAccessibilityReady = RnaHomeInterceptorService.isAccessibilityServiceEnabled(context)
-                isRnaImeActiveNow = RnaTvInputMethodService.isDefaultSystemIme(context)
-                if (isRnaImeActiveNow) {
-                    chosenRnaKeyboardDefault = true
-                }
-                delay(1200L)
-            }
-        }
-    }
-
-    Dialog(
-        onDismissRequest = {},
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false
-        )
-    ) {
-        EnableSystemKeyboardInDialog()
-        val dialogView = LocalView.current
-        val dialogKeyboardController = LocalSoftwareKeyboardController.current
-
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(Color(0xFF161F38), Color(0xFF070A14))
-                    )
-                )
-                .testTag("tv_first_run_setup_wizard")
-        ) {
-            Card(
-                shape = RoundedCornerShape(30.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xF5151928)),
-                border = BorderStroke(1.5.dp, CyanPrimary.copy(alpha = 0.65f)),
-                modifier = Modifier
-                    .fillMaxWidth(0.88f)
-                    .fillMaxHeight(0.88f)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    // Header + Animated Step Progress Pills
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = when (step) {
-                                    0 -> "Welcome to RNA. TV • Setup Your Profile"
-                                    1 -> "Choose Your Wallpaper (Static or Live)"
-                                    2 -> "4K Ambient Mode Timer"
-                                    3 -> "Home Layout & App Icon Shapes"
-                                    else -> "System Defaults • Launcher, Assistant & Keyboard"
-                                },
-                                color = Color.White,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = CyanPrimary.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, CyanPrimary)
-                            ) {
-                                Text(
-                                    text = "Step ${step + 1} of 5",
-                                    color = CyanPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            (0..4).forEach { idx ->
-                                val isActive = idx <= step
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (isActive) CyanPrimary else Color(0x33FFFFFF))
-                                )
-                            }
-                        }
-                    }
-
-                    // Body Content with Smooth Step Transitions
-                    AnimatedContent(
-                        targetState = step,
-                        label = "SetupWizardStepContent",
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(vertical = 16.dp)
-                    ) { currentStep ->
-                        when (currentStep) {
-                            0 -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = Color(0xFF1E2235),
-                                            border = BorderStroke(2.5.dp, CyanPrimary),
-                                            modifier = Modifier.size(76.dp)
-                                        ) {
-                                            TvProfileAvatarImage(
-                                                avatarUri = selectedAvatarUri,
-                                                contentDescription = profileName,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
-
-                                        var editNameBtnFocused by remember { mutableStateOf(false) }
-                                        val editNameScale by animateFloatAsState(
-                                            targetValue = if (editNameBtnFocused) 1.04f else 1f,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                            label = "SetupEditNameBtnScale"
-                                        )
-
-                                        OutlinedTextField(
-                                            value = profileName,
-                                            onValueChange = { profileName = it.take(16) },
-                                            singleLine = true,
-                                            label = { Text("Profile Name") },
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                focusedBorderColor = Color.White,
-                                                unfocusedBorderColor = CyanPrimary,
-                                                focusedTextColor = Color.White,
-                                                unfocusedTextColor = Color.White,
-                                                cursorColor = CyanPrimary,
-                                                focusedLabelColor = CyanPrimary,
-                                                unfocusedLabelColor = Color(0xFFB5B8C8)
-                                            ),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .scale(editNameScale)
-                                                .focusRequester(nameFieldFocusRequester)
-                                                .onFocusChanged { editNameBtnFocused = it.isFocused }
-                                                .tvKeyboardFieldTrigger(
-                                                    context = context,
-                                                    view = dialogView,
-                                                    focusRequester = nameFieldFocusRequester,
-                                                    keyboardController = dialogKeyboardController,
-                                                    onOpenRnaKeyboard = { showNameKeyboard = true }
-                                                )
-                                        )
-
-                                        var typeBtnFocused by remember { mutableStateOf(false) }
-                                        val typeBtnScale by animateFloatAsState(
-                                            targetValue = if (typeBtnFocused) 1.06f else 1f,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                            label = "SetupTypeBtnScale"
-                                        )
-                                        Button(
-                                            onClick = {
-                                                if (isRnaKeyboardDefaultIme(context)) {
-                                                    showNameKeyboard = true
-                                                } else {
-                                                    openDeviceDefaultKeyboard(
-                                                        context = context,
-                                                        view = dialogView,
-                                                        focusRequester = nameFieldFocusRequester,
-                                                        keyboardController = dialogKeyboardController
-                                                    )
-                                                }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (typeBtnFocused) Color.White else CyanPrimary,
-                                                contentColor = Color(0xFF090D16)
-                                            ),
-                                            shape = RoundedCornerShape(14.dp),
-                                            border = BorderStroke(if (typeBtnFocused) 2.5.dp else 1.dp, Color.White),
-                                            modifier = Modifier
-                                                .scale(typeBtnScale)
-                                                .focusRequester(step0Focus)
-                                                .onFocusChanged { typeBtnFocused = it.isFocused }
-                                                .focusable()
-                                        ) {
-                                            Icon(Icons.Default.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Open Keyboard", fontWeight = FontWeight.ExtraBold)
-                                        }
-                                    }
-
-                                    Text(
-                                        text = "Select Avatar (Navigate with D-Pad & Press OK)",
-                                        color = Color(0xFFD5D7E6),
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)
-                                    ) {
-                                        items(PRESET_PROFILE_AVATARS, key = { it.id }) { preset ->
-                                            val isSelected = selectedAvatarUri == preset.presetUri
-                                            var avatarFocused by remember { mutableStateOf(false) }
-                                            val avatarScale by animateFloatAsState(
-                                                targetValue = if (avatarFocused) 1.16f else if (isSelected) 1.05f else 1f,
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                label = "SetupAvatarScale"
-                                            )
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = if (avatarFocused) Color.White else Color(0xFF222638),
-                                                border = BorderStroke(
-                                                    width = if (avatarFocused) 3.5.dp else if (isSelected) 2.5.dp else 1.dp,
-                                                    color = when {
-                                                        avatarFocused -> Color.White
-                                                        isSelected -> CyanPrimary
-                                                        else -> Color(0x33FFFFFF)
-                                                    }
-                                                ),
-                                                shadowElevation = if (avatarFocused) 14.dp else 2.dp,
-                                                modifier = Modifier
-                                                    .size(62.dp)
-                                                    .scale(avatarScale)
-                                                    .onFocusChanged { avatarFocused = it.isFocused }
-                                                    .clickable { selectedAvatarUri = preset.presetUri }
-                                            ) {
-                                                TvProfileAvatarImage(
-                                                    avatarUri = preset.presetUri,
-                                                    contentDescription = preset.label,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    var askWhoRowFocused by remember { mutableStateOf(false) }
-                                    val askWhoScale by animateFloatAsState(
-                                        targetValue = if (askWhoRowFocused) 1.02f else 1f,
-                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                        label = "SetupAskWhoScale"
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = if (askWhoRowFocused) Color(0xFF2A314A) else Color(0xFF1E2235),
-                                        border = BorderStroke(
-                                            width = if (askWhoRowFocused) 2.5.dp else 1.dp,
-                                            color = if (askWhoRowFocused) Color.White else Color(0x33FFFFFF)
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .scale(askWhoScale)
-                                            .onFocusChanged { askWhoRowFocused = it.isFocused }
-                                            .clickable { chosenAskWhoWatching = !chosenAskWhoWatching }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Ask 'Who is Watching?' on Startup",
-                                                color = Color.White,
-                                                fontSize = 14.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Switch(
-                                                checked = chosenAskWhoWatching,
-                                                onCheckedChange = null,
-                                                colors = SwitchDefaults.colors(
-                                                    checkedThumbColor = Color(0xFF12131A),
-                                                    checkedTrackColor = CyanPrimary
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            1 -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        var staticBtnFocused by remember { mutableStateOf(false) }
-                                        val staticScale by animateFloatAsState(
-                                            targetValue = if (staticBtnFocused) 1.08f else 1f,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                            label = "SetupStaticPillScale"
-                                        )
-                                        Button(
-                                            onClick = { chosenWallpaperMode = "STATIC" },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = when {
-                                                    staticBtnFocused -> Color.White
-                                                    chosenWallpaperMode == "STATIC" -> CyanPrimary
-                                                    else -> Color(0xFF222638)
-                                                },
-                                                contentColor = if (staticBtnFocused || chosenWallpaperMode == "STATIC") Color(0xFF090D16) else Color.White
-                                            ),
-                                            border = BorderStroke(
-                                                width = if (staticBtnFocused) 2.5.dp else 1.dp,
-                                                color = if (staticBtnFocused) CyanPrimary else Color(0x44FFFFFF)
-                                            ),
-                                            shape = RoundedCornerShape(20.dp),
-                                            modifier = Modifier
-                                                .scale(staticScale)
-                                                .focusRequester(step1Focus)
-                                                .onFocusChanged { staticBtnFocused = it.isFocused }
-                                                .focusable()
-                                        ) {
-                                            Text("Static", fontWeight = FontWeight.ExtraBold)
-                                        }
-
-                                        var liveBtnFocused by remember { mutableStateOf(false) }
-                                        val liveScale by animateFloatAsState(
-                                            targetValue = if (liveBtnFocused) 1.08f else 1f,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                            label = "SetupLivePillScale"
-                                        )
-                                        Button(
-                                            onClick = { chosenWallpaperMode = "LIVE" },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = when {
-                                                    liveBtnFocused -> Color.White
-                                                    chosenWallpaperMode == "LIVE" -> CyanPrimary
-                                                    else -> Color(0xFF222638)
-                                                },
-                                                contentColor = if (liveBtnFocused || chosenWallpaperMode == "LIVE") Color(0xFF090D16) else Color.White
-                                            ),
-                                            border = BorderStroke(
-                                                width = if (liveBtnFocused) 2.5.dp else 1.dp,
-                                                color = if (liveBtnFocused) CyanPrimary else Color(0x44FFFFFF)
-                                            ),
-                                            shape = RoundedCornerShape(20.dp),
-                                            modifier = Modifier
-                                                .scale(liveScale)
-                                                .onFocusChanged { liveBtnFocused = it.isFocused }
-                                                .focusable()
-                                        ) {
-                                            Text("Live", fontWeight = FontWeight.ExtraBold)
-                                        }
-                                    }
-
-                                    if (chosenWallpaperMode == "STATIC") {
-                                        LazyRow(
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp)
-                                        ) {
-                                            items(PRESET_WALLPAPER_ASSET_URIS.take(10), key = { it }) { uri ->
-                                                val isSel = chosenStaticWallpaper == uri
-                                                var wpFocused by remember { mutableStateOf(false) }
-                                                val wpScale by animateFloatAsState(
-                                                    targetValue = if (wpFocused) 1.08f else 1f,
-                                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                    label = "SetupStaticWpScale"
-                                                )
-                                                Card(
-                                                    shape = RoundedCornerShape(16.dp),
-                                                    border = BorderStroke(
-                                                        width = if (wpFocused) 3.5.dp else if (isSel) 2.5.dp else 1.dp,
-                                                        color = when {
-                                                            wpFocused -> Color.White
-                                                            isSel -> CyanPrimary
-                                                            else -> Color(0x33FFFFFF)
-                                                        }
-                                                    ),
-                                                    modifier = Modifier
-                                                        .size(width = 215.dp, height = 124.dp)
-                                                        .scale(wpScale)
-                                                        .onFocusChanged { wpFocused = it.isFocused }
-                                                        .clickable { chosenStaticWallpaper = uri }
-                                                        .focusable()
-                                                ) {
-                                                    Box(modifier = Modifier.fillMaxSize()) {
-                                                        AsyncImage(
-                                                            model = uri,
-                                                            contentDescription = null,
-                                                            contentScale = ContentScale.Crop,
-                                                            modifier = Modifier.fillMaxSize()
-                                                        )
-                                                        if (isSel) {
-                                                            Surface(
-                                                                shape = CircleShape,
-                                                                color = CyanPrimary,
-                                                                modifier = Modifier
-                                                                    .align(Alignment.TopEnd)
-                                                                    .padding(8.dp)
-                                                                    .size(24.dp)
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Check,
-                                                                    contentDescription = null,
-                                                                    tint = Color(0xFF090D16),
-                                                                    modifier = Modifier.padding(4.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        LazyRow(
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp)
-                                        ) {
-                                            items(BUNDLED_LIVE_WALLPAPERS, key = { it.id }) { liveItem ->
-                                                val isSel = chosenLiveWallpaper == liveItem.uri
-                                                var liveCardFocused by remember { mutableStateOf(false) }
-                                                val liveCardScale by animateFloatAsState(
-                                                    targetValue = if (liveCardFocused) 1.08f else 1f,
-                                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                    label = "SetupLiveWpScale"
-                                                )
-                                                Card(
-                                                    shape = RoundedCornerShape(16.dp),
-                                                    colors = CardDefaults.cardColors(
-                                                        containerColor = if (liveCardFocused) Color(0xFF28304A) else Color(0xFF1E2235)
-                                                    ),
-                                                    border = BorderStroke(
-                                                        width = if (liveCardFocused) 3.5.dp else if (isSel) 2.5.dp else 1.dp,
-                                                        color = when {
-                                                            liveCardFocused -> Color.White
-                                                            isSel -> CyanPrimary
-                                                            else -> Color(0x33FFFFFF)
-                                                        }
-                                                    ),
-                                                    modifier = Modifier
-                                                        .size(width = 215.dp, height = 124.dp)
-                                                        .scale(liveCardScale)
-                                                        .onFocusChanged { liveCardFocused = it.isFocused }
-                                                        .clickable { chosenLiveWallpaper = liveItem.uri }
-                                                        .focusable()
-                                                ) {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.PlayArrow,
-                                                            contentDescription = null,
-                                                            tint = if (isSel || liveCardFocused) CyanPrimary else Color.White,
-                                                            modifier = Modifier.size(38.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            2 -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    Text(
-                                        text = "Select Inactivity Timeout (Default: 5m)",
-                                        color = Color.White,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp)
-                                    ) {
-                                        itemsIndexed(AMBIENT_IDLE_MINUTE_OPTIONS) { idx, mins ->
-                                            val isSel = chosenAmbientMins == mins
-                                            var minFocused by remember { mutableStateOf(false) }
-                                            val minScale by animateFloatAsState(
-                                                targetValue = if (minFocused) 1.1f else 1f,
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                label = "SetupAmbientMinScale"
-                                            )
-                                            Button(
-                                                onClick = { chosenAmbientMins = mins },
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = when {
-                                                        minFocused -> Color.White
-                                                        isSel -> CyanPrimary
-                                                        else -> Color(0xFF222638)
-                                                    },
-                                                    contentColor = if (minFocused || isSel) Color(0xFF090D16) else Color.White
-                                                ),
-                                                border = BorderStroke(
-                                                    width = if (minFocused) 2.5.dp else 1.dp,
-                                                    color = if (minFocused) CyanPrimary else Color(0x44FFFFFF)
-                                                ),
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier
-                                                    .scale(minScale)
-                                                    .then(if (idx == 0) Modifier.focusRequester(step2Focus) else Modifier)
-                                                    .onFocusChanged { minFocused = it.isFocused }
-                                                    .focusable()
-                                            ) {
-                                                Text(
-                                                    text = if (mins == 0) "Off" else "${mins}m",
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 14.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            3 -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                    Text(
-                                        text = "App Icon Shape (${chosenShape.label})",
-                                        color = Color.White,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp)
-                                    ) {
-                                        itemsIndexed(TvAppIconShape.entries) { idx, shapeOpt ->
-                                            val isSel = chosenShape == shapeOpt
-                                            var shapeFocused by remember { mutableStateOf(false) }
-                                            val shapeScale by animateFloatAsState(
-                                                targetValue = if (shapeFocused) 1.08f else 1f,
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                label = "SetupShapeBtnScale"
-                                            )
-                                            Button(
-                                                onClick = { chosenShape = shapeOpt },
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = when {
-                                                        shapeFocused -> Color.White
-                                                        isSel -> CyanPrimary
-                                                        else -> Color(0xFF222638)
-                                                    },
-                                                    contentColor = if (shapeFocused || isSel) Color(0xFF090D16) else Color.White
-                                                ),
-                                                border = BorderStroke(
-                                                    width = if (shapeFocused) 2.5.dp else 1.dp,
-                                                    color = if (shapeFocused) CyanPrimary else Color(0x44FFFFFF)
-                                                ),
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier
-                                                    .scale(shapeScale)
-                                                    .then(if (idx == 0) Modifier.focusRequester(step3Focus) else Modifier)
-                                                    .onFocusChanged { shapeFocused = it.isFocused }
-                                            ) {
-                                                Text(shapeOpt.label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        var singleRowCardFocused by remember { mutableStateOf(false) }
-                                        val singleRowScale by animateFloatAsState(
-                                            targetValue = if (singleRowCardFocused) 1.04f else 1f,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                            label = "SetupSingleRowScale"
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = if (singleRowCardFocused) Color(0xFF2A314A) else Color(0xFF1E2235),
-                                            border = BorderStroke(
-                                                width = if (singleRowCardFocused) 2.5.dp else 1.dp,
-                                                color = if (singleRowCardFocused) Color.White else Color(0x33FFFFFF)
-                                            ),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .scale(singleRowScale)
-                                                .onFocusChanged { singleRowCardFocused = it.isFocused }
-                                                .clickable { chosenSingleRow = !chosenSingleRow }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(14.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text("App-Rows", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                                Switch(checked = chosenSingleRow, onCheckedChange = null)
-                                            }
-                                        }
-
-                                        var recentCardFocused by remember { mutableStateOf(false) }
-                                        val recentScale by animateFloatAsState(
-                                            targetValue = if (recentCardFocused) 1.04f else 1f,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                            label = "SetupRecentScale"
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = if (recentCardFocused) Color(0xFF2A314A) else Color(0xFF1E2235),
-                                            border = BorderStroke(
-                                                width = if (recentCardFocused) 2.5.dp else 1.dp,
-                                                color = if (recentCardFocused) Color.White else Color(0x33FFFFFF)
-                                            ),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .scale(recentScale)
-                                                .onFocusChanged { recentCardFocused = it.isFocused }
-                                                .clickable { chosenShowRecent = !chosenShowRecent }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(14.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text("Show Recent Apps Row", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                                Switch(checked = chosenShowRecent, onCheckedChange = null)
-                                            }
-                                        }
-
-                                        var splashCardFocused by remember { mutableStateOf(false) }
-                                        val splashScale by animateFloatAsState(
-                                            targetValue = if (splashCardFocused) 1.04f else 1f,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                            label = "SetupSplashScale"
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = if (splashCardFocused) Color(0xFF2A314A) else Color(0xFF1E2235),
-                                            border = BorderStroke(
-                                                width = if (splashCardFocused) 2.5.dp else 1.dp,
-                                                color = if (splashCardFocused) Color.White else Color(0x33FFFFFF)
-                                            ),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .scale(splashScale)
-                                                .onFocusChanged { splashCardFocused = it.isFocused }
-                                                .clickable { chosenSplash = !chosenSplash }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(14.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text("Startup Splash Screen", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                                Switch(checked = chosenSplash, onCheckedChange = null)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            else -> {
-                                // Step 5 of 5: Dedicated System Defaults Page (Launcher, RNA Assistant, RNA Keyboard)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .testTag("tv_setup_wizard_step_system_defaults"),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    // CARD 1: Set RNA. TV Launcher as Default (with TV Accessibility instructions + Open Settings)
-                                    Surface(
-                                        shape = RoundedCornerShape(24.dp),
-                                        color = Color(0xFF171F34),
-                                        border = BorderStroke(
-                                            width = 1.5.dp,
-                                            color = if (isAccessibilityReady) EmeraldSuccess else CyanPrimary.copy(alpha = 0.65f)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1.15f)
-                                            .fillMaxHeight()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(20.dp),
-                                            verticalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(14.dp),
-                                                        color = CyanPrimary.copy(alpha = 0.2f),
-                                                        border = BorderStroke(1.dp, CyanPrimary),
-                                                        modifier = Modifier.size(44.dp)
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Tv,
-                                                                contentDescription = null,
-                                                                tint = CyanPrimary,
-                                                                modifier = Modifier.size(22.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(50),
-                                                        color = if (isAccessibilityReady) EmeraldSuccess.copy(alpha = 0.22f) else AmberAccent.copy(alpha = 0.2f),
-                                                        border = BorderStroke(
-                                                            1.dp,
-                                                            if (isAccessibilityReady) EmeraldSuccess else AmberAccent
-                                                        )
-                                                    ) {
-                                                        Text(
-                                                            text = if (isAccessibilityReady) "ACTIVE" else "REQUIRED",
-                                                            color = if (isAccessibilityReady) EmeraldSuccess else AmberAccent,
-                                                            fontSize = 10.5.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = "Default TV Launcher",
-                                                    color = Color.White,
-                                                    fontSize = 17.sp,
-                                                    fontWeight = FontWeight.Black
-                                                )
-                                                Text(
-                                                    text = "Android TV restricts opening Accessibility directly. Follow these steps after opening Settings:",
-                                                    color = Color(0xFFB5C0DC),
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 16.sp
-                                                )
-                                                Surface(
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = Color(0xFF101626),
-                                                    border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.35f)),
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier.padding(12.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = "1. Device Preferences",
-                                                            color = CyanPrimary,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                        Text(
-                                                            text = "2. Accessibility → Services",
-                                                            color = Color.White,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                        Text(
-                                                            text = "3. Enable RNA. TV & Press Back",
-                                                            color = EmeraldSuccess,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.ExtraBold
-                                                        )
-                                                    }
-                                                }
-                                            }
-
-                                            var openSettingsFocused by remember { mutableStateOf(false) }
-                                            val openSettingsScale by animateFloatAsState(
-                                                targetValue = if (openSettingsFocused) 1.05f else 1f,
-                                                label = "WizardOpenAccSettingsScale"
-                                            )
-                                            Button(
-                                                onClick = {
-                                                    wizardPrefs.edit()
-                                                        .putBoolean(RnaHomeInterceptorService.KEY_INTERCEPT_HOME, true)
-                                                        .apply()
-                                                    try {
-                                                        context.startActivity(
-                                                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                            }
-                                                        )
-                                                    } catch (_: Exception) {
-                                                        launchNormalAndroidSettings(context)
-                                                    }
-                                                },
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = if (openSettingsFocused) Color.White else CyanPrimary,
-                                                    contentColor = Color(0xFF090D16)
-                                                ),
-                                                shape = RoundedCornerShape(14.dp),
-                                                border = BorderStroke(
-                                                    if (openSettingsFocused) 2.5.dp else 1.dp,
-                                                    if (openSettingsFocused) CyanPrimary else Color.White.copy(alpha = 0.4f)
-                                                ),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(46.dp)
-                                                    .scale(openSettingsScale)
-                                                    .focusRequester(step4Focus)
-                                                    .onFocusChanged { openSettingsFocused = it.isFocused }
-                                                    .testTag("wizard_open_accessibility_settings_btn")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Settings,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(17.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(
-                                                    text = if (isAccessibilityReady) "Settings (Enabled)" else "Open Settings",
-                                                    fontWeight = FontWeight.Black,
-                                                    fontSize = 13.sp
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // CARD 2: Set RNA Assistant Default over Google Assistant
-                                    Surface(
-                                        shape = RoundedCornerShape(24.dp),
-                                        color = Color(0xFF171F34),
-                                        border = BorderStroke(
-                                            width = 1.5.dp,
-                                            color = if (chosenReplaceGoogleAssistant) AmberAccent else Color(0x30FFFFFF)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(20.dp),
-                                            verticalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(14.dp),
-                                                        color = AmberAccent.copy(alpha = 0.2f),
-                                                        border = BorderStroke(1.dp, AmberAccent),
-                                                        modifier = Modifier.size(44.dp)
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Mic,
-                                                                contentDescription = null,
-                                                                tint = AmberAccent,
-                                                                modifier = Modifier.size(22.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(50),
-                                                        color = if (chosenReplaceGoogleAssistant) AmberAccent.copy(alpha = 0.22f) else Color(0xFF232B42),
-                                                        border = BorderStroke(
-                                                            1.dp,
-                                                            if (chosenReplaceGoogleAssistant) AmberAccent else Color(0x33FFFFFF)
-                                                        )
-                                                    ) {
-                                                        Text(
-                                                            text = if (chosenReplaceGoogleAssistant) "RNA AI" else "GOOGLE",
-                                                            color = if (chosenReplaceGoogleAssistant) AmberAccent else Color(0xFFAAB4CF),
-                                                            fontSize = 10.5.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = "RNA Assistant Default",
-                                                    color = Color.White,
-                                                    fontSize = 17.sp,
-                                                    fontWeight = FontWeight.Black
-                                                )
-                                                Text(
-                                                    text = "Replace Google Assistant with EdVanced AI when pressing the remote Voice Key across your TV.",
-                                                    color = Color(0xFFB5C0DC),
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 17.sp
-                                                )
-                                            }
-
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                var assistToggleFocused by remember { mutableStateOf(false) }
-                                                val assistToggleScale by animateFloatAsState(
-                                                    targetValue = if (assistToggleFocused) 1.04f else 1f,
-                                                    label = "WizardAssistToggleScale"
-                                                )
-                                                Surface(
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = when {
-                                                        assistToggleFocused -> AmberAccent
-                                                        chosenReplaceGoogleAssistant -> AmberAccent.copy(alpha = 0.22f)
-                                                        else -> Color(0xFF222A40)
-                                                    },
-                                                    border = BorderStroke(
-                                                        width = if (assistToggleFocused) 2.5.dp else 1.2.dp,
-                                                        color = if (assistToggleFocused) Color.White else AmberAccent.copy(alpha = 0.7f)
-                                                    ),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(48.dp)
-                                                        .scale(assistToggleScale)
-                                                        .onFocusChanged { assistToggleFocused = it.isFocused }
-                                                        .clickable {
-                                                            val next = !chosenReplaceGoogleAssistant
-                                                            chosenReplaceGoogleAssistant = next
-                                                            wizardPrefs.edit()
-                                                                .putBoolean(RnaHomeInterceptorService.KEY_REPLACE_GOOGLE_ASSISTANT, next)
-                                                                .commit()
-                                                        }
-                                                        .testTag("wizard_toggle_rna_assistant_default")
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .padding(horizontal = 14.dp),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Text(
-                                                            text = if (chosenReplaceGoogleAssistant) "RNA AI Active" else "Use RNA Assistant",
-                                                            color = if (assistToggleFocused) Color(0xFF090D16) else Color.White,
-                                                            fontWeight = FontWeight.Black,
-                                                            fontSize = 12.5.sp
-                                                        )
-                                                        Switch(
-                                                            checked = chosenReplaceGoogleAssistant,
-                                                            onCheckedChange = null,
-                                                            colors = SwitchDefaults.colors(
-                                                                checkedThumbColor = if (assistToggleFocused) Color.White else Color(0xFF090D16),
-                                                                checkedTrackColor = if (assistToggleFocused) Color(0xFF090D16) else AmberAccent
-                                                            )
-                                                        )
-                                                    }
-                                                }
-
-                                                var assistSysFocused by remember { mutableStateOf(false) }
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        try {
-                                                            context.startActivity(
-                                                                Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
-                                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                                }
-                                                            )
-                                                        } catch (_: Exception) {
-                                                            launchNormalAndroidSettings(context)
-                                                        }
-                                                    },
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    border = BorderStroke(
-                                                        if (assistSysFocused) 2.dp else 1.dp,
-                                                        if (assistSysFocused) Color.White else Color(0x44FFFFFF)
-                                                    ),
-                                                    colors = ButtonDefaults.outlinedButtonColors(
-                                                        containerColor = if (assistSysFocused) Color.White else Color(0xFF1F263B),
-                                                        contentColor = if (assistSysFocused) Color(0xFF090D16) else Color.White
-                                                    ),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(42.dp)
-                                                        .onFocusChanged { assistSysFocused = it.isFocused }
-                                                        .testTag("wizard_open_assistant_settings_btn")
-                                                ) {
-                                                    Text(
-                                                        text = "Assistant Settings",
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        fontSize = 12.sp
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // CARD 3: Set RNA Keyboard over System Keyboard
-                                    Surface(
-                                        shape = RoundedCornerShape(24.dp),
-                                        color = Color(0xFF171F34),
-                                        border = BorderStroke(
-                                            width = 1.5.dp,
-                                            color = if (isRnaImeActiveNow || chosenRnaKeyboardDefault) VioletSecondary else Color(0x30FFFFFF)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(20.dp),
-                                            verticalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(14.dp),
-                                                        color = VioletSecondary.copy(alpha = 0.22f),
-                                                        border = BorderStroke(1.dp, VioletSecondary),
-                                                        modifier = Modifier.size(44.dp)
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Keyboard,
-                                                                contentDescription = null,
-                                                                tint = VioletSecondary,
-                                                                modifier = Modifier.size(22.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(50),
-                                                        color = if (isRnaImeActiveNow) EmeraldSuccess.copy(alpha = 0.22f) else VioletSecondary.copy(alpha = 0.2f),
-                                                        border = BorderStroke(
-                                                            1.dp,
-                                                            if (isRnaImeActiveNow) EmeraldSuccess else VioletSecondary
-                                                        )
-                                                    ) {
-                                                        Text(
-                                                            text = if (isRnaImeActiveNow) "ACTIVE" else "OPTIONAL",
-                                                            color = if (isRnaImeActiveNow) EmeraldSuccess else VioletSecondary,
-                                                            fontSize = 10.5.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = "RNA TV Keyboard",
-                                                    color = Color.White,
-                                                    fontSize = 17.sp,
-                                                    fontWeight = FontWeight.Black
-                                                )
-                                                Text(
-                                                    text = "Use RNA Keyboard over the stock TV keyboard for faster D-Pad typing, voice dictation, and remote phone input.",
-                                                    color = Color(0xFFB5C0DC),
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 17.sp
-                                                )
-                                            }
-
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                var selectImeFocused by remember { mutableStateOf(false) }
-                                                val selectImeScale by animateFloatAsState(
-                                                    targetValue = if (selectImeFocused) 1.04f else 1f,
-                                                    label = "WizardSelectImeScale"
-                                                )
-                                                Button(
-                                                    onClick = {
-                                                        chosenRnaKeyboardDefault = true
-                                                        setRnaKeyboardPreferredDefault(context, true)
-                                                        try {
-                                                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-                                                            imm?.showInputMethodPicker()
-                                                        } catch (_: Exception) {
-                                                            Toast.makeText(
-                                                                context,
-                                                                "Enable RNA Keyboard in Keyboard Settings first",
-                                                                Toast.LENGTH_SHORT
-                                                            ).show()
-                                                        }
-                                                    },
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = if (selectImeFocused) Color.White else VioletSecondary,
-                                                        contentColor = if (selectImeFocused) Color(0xFF090D16) else Color.White
-                                                    ),
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    border = BorderStroke(
-                                                        if (selectImeFocused) 2.5.dp else 1.dp,
-                                                        if (selectImeFocused) VioletSecondary else Color.White.copy(alpha = 0.4f)
-                                                    ),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(46.dp)
-                                                        .scale(selectImeScale)
-                                                        .onFocusChanged { selectImeFocused = it.isFocused }
-                                                        .testTag("wizard_select_rna_keyboard_btn")
-                                                ) {
-                                                    Text(
-                                                        text = if (isRnaImeActiveNow) "RNA Keyboard Active" else "Select RNA Keyboard",
-                                                        fontWeight = FontWeight.Black,
-                                                        fontSize = 12.5.sp
-                                                    )
-                                                }
-
-                                                var kbSettingsFocused by remember { mutableStateOf(false) }
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        try {
-                                                            context.startActivity(
-                                                                Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).apply {
-                                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                                }
-                                                            )
-                                                        } catch (_: Exception) {
-                                                            launchNormalAndroidSettings(context)
-                                                        }
-                                                    },
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    border = BorderStroke(
-                                                        if (kbSettingsFocused) 2.dp else 1.dp,
-                                                        if (kbSettingsFocused) Color.White else Color(0x44FFFFFF)
-                                                    ),
-                                                    colors = ButtonDefaults.outlinedButtonColors(
-                                                        containerColor = if (kbSettingsFocused) Color.White else Color(0xFF1F263B),
-                                                        contentColor = if (kbSettingsFocused) Color(0xFF090D16) else Color.White
-                                                    ),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(42.dp)
-                                                        .onFocusChanged { kbSettingsFocused = it.isFocused }
-                                                        .testTag("wizard_open_keyboard_settings_btn")
-                                                ) {
-                                                    Text(
-                                                        text = "Keyboard Settings",
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        fontSize = 12.sp
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Bottom Navigation Row with High-Contrast D-Pad Focus Highlights
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (step > 0) {
-                            var backBtnFocused by remember { mutableStateOf(false) }
-                            val backScale by animateFloatAsState(
-                                targetValue = if (backBtnFocused) 1.06f else 1f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                label = "SetupBackBtnScale"
-                            )
-                            OutlinedButton(
-                                onClick = { step-- },
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(
-                                    width = if (backBtnFocused) 2.5.dp else 1.dp,
-                                    color = if (backBtnFocused) CyanPrimary else Color.White
-                                ),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (backBtnFocused) Color.White else Color(0xFF222638),
-                                    contentColor = if (backBtnFocused) Color(0xFF090D16) else Color.White
-                                ),
-                                modifier = Modifier
-                                    .scale(backScale)
-                                    .onFocusChanged { backBtnFocused = it.isFocused }
-                                    .testTag("tv_setup_wizard_back_btn")
-                            ) {
-                                Text(
-                                    text = "Back",
-                                    color = if (backBtnFocused) Color(0xFF090D16) else Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                )
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.width(1.dp))
-                        }
-
-                        var nextBtnFocused by remember { mutableStateOf(false) }
-                        val nextScale by animateFloatAsState(
-                            targetValue = if (nextBtnFocused) 1.07f else 1f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            label = "SetupNextBtnScale"
-                        )
-                        Button(
-                            onClick = {
-                                if (step < 4) {
-                                    step++
-                                } else {
-                                    val finalProf = initialProfile.copy(
-                                        name = profileName.trim().ifBlank { "Main" },
-                                        avatarUri = selectedAvatarUri,
-                                        wallpaperUri = chosenStaticWallpaper,
-                                        wallpaperModeType = chosenWallpaperMode,
-                                        liveWallpaperUri = if (chosenWallpaperMode == "LIVE") chosenLiveWallpaper else "",
-                                        appIconShape = chosenShape.id,
-                                        singleRowHomeApps = chosenSingleRow,
-                                        showRecentAppsRow = chosenShowRecent,
-                                        ambientIdleMinutes = chosenAmbientMins
-                                    )
-                                    onCompleteSetup(
-                                        finalProf,
-                                        chosenShape,
-                                        chosenSingleRow,
-                                        chosenShowRecent,
-                                        chosenSplash,
-                                        chosenAmbientMins,
-                                        chosenAskWhoWatching,
-                                        chosenReplaceGoogleAssistant
-                                    )
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (nextBtnFocused) Color.White else CyanPrimary,
-                                contentColor = Color(0xFF090D16)
-                            ),
-                            border = BorderStroke(
-                                width = if (nextBtnFocused) 3.dp else 1.dp,
-                                color = if (nextBtnFocused) CyanPrimary else Color.White.copy(alpha = 0.4f)
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .scale(nextScale)
-                                .focusRequester(primaryBtnFocus)
-                                .onFocusChanged { nextBtnFocused = it.isFocused }
-                                .testTag("tv_setup_wizard_next_btn")
-                        ) {
-                            Text(
-                                text = if (step < 4) "Next" else "Finish Setup",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 15.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (isRnaKeyboardDefaultIme(context)) {
-                RnaTvKeyboardOverlay(
-                    visible = showNameKeyboard,
-                    currentText = profileName,
-                    fieldHint = "Profile Name",
-                    showTextPreviewBar = true,
-                    onTextChange = { profileName = it },
-                    onCommitChar = { profileName += it },
-                    onBackspace = {
-                        if (profileName.isNotEmpty()) {
-                            profileName = profileName.dropLast(1)
-                        }
-                    },
-                    onSearchOrSubmit = { showNameKeyboard = false },
-                    onDismiss = { showNameKeyboard = false }
-                )
             }
         }
     }

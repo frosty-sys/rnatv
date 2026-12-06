@@ -67,9 +67,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,6 +83,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,6 +95,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.toBitmap
 import com.example.MainActivity
+import com.example.ui.theme.BodyFontFamily
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -147,7 +153,9 @@ data class MediaTrackOption(
     val language: String,
     val isEmbeddedPlayerTrack: Boolean = true,
     val extractorTrackIndex: Int? = null,
-    val subtitleOrdinal: Int = 0
+    val subtitleOrdinal: Int = 0,
+    val mkvTrackNumber: Int? = null,
+    val isDefaultSubtitle: Boolean = false
 )
 
 data class ExplorerInstalledAppItem(
@@ -499,7 +507,7 @@ private fun resolveMimeTypeForFile(file: File): String {
     return mapped ?: "*/*"
 }
 
-private fun launchOpenWithChooser(context: Context, file: File) {
+internal fun launchOpenWithChooser(context: Context, file: File) {
     try {
         val uri = resolveFileContentUri(context, file)
         val mime = resolveMimeTypeForFile(file)
@@ -569,7 +577,7 @@ private fun openUnknownSourcesPermissionSettings(context: Context) {
     } catch (_: Exception) {}
 }
 
-private fun launchPackageInstallerForApk(context: Context, apkFile: File) {
+internal fun launchPackageInstallerForApk(context: Context, apkFile: File) {
     try {
         val apkUri = resolveFileContentUri(context, apkFile)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -582,7 +590,7 @@ private fun launchPackageInstallerForApk(context: Context, apkFile: File) {
     }
 }
 
-private fun launchRnaPackageInstaller(context: Context, rnaFile: File) {
+internal fun launchRnaPackageInstaller(context: Context, rnaFile: File) {
     try {
         val intent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
@@ -608,6 +616,18 @@ fun RnaFileExplorerScreen(
     onSelectLiveWallpaperVideo: ((String) -> Unit)? = null,
     onClose: () -> Unit
 ) {
+    if (TvPerformanceMode.isUltraMode) {
+        UltraLiteFileExplorerScreen(
+            initialPath = initialPath,
+            initialCategory = initialCategory,
+            pickerMode = pickerMode,
+            onFilePicked = onFilePicked,
+            onSelectWallpaperImage = onSelectWallpaperImage,
+            onSelectLiveWallpaperVideo = onSelectLiveWallpaperVideo,
+            onClose = onClose
+        )
+        return
+    }
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -2031,8 +2051,8 @@ private fun ExplorerPillTabButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.05f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "PillTabScale"
     )
@@ -2082,8 +2102,8 @@ private fun InstalledAppExplorerCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "InstalledAppScale"
     )
@@ -2213,8 +2233,8 @@ private fun DashboardTileCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.03f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "DashboardTileScale"
     )
@@ -2841,6 +2861,10 @@ internal fun BuiltInAudioPlayerOverlay(
     file: File,
     onClose: () -> Unit
 ) {
+    if (TvPerformanceMode.isUltraMode) {
+        UltraLiteAudioPlayerOverlay(file = file, onClose = onClose)
+        return
+    }
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableIntStateOf(0) }
@@ -2903,8 +2927,8 @@ internal fun BuiltInAudioPlayerOverlay(
         }
     }
 
-    val discScale by animateFloatAsState(
-        targetValue = if (isPlaying) 1.05f else 0.96f,
+    val discScale by animateFloatPerf(
+        targetValue = if (isPlaying && !TvPerformanceMode.animationsDisabled) 1.05f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessLow),
         label = "AudioDiscScale"
     )
@@ -2916,14 +2940,7 @@ internal fun BuiltInAudioPlayerOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF1E1B4B).copy(alpha = 0.94f),
-                            Color(0xFF090D16).copy(alpha = 0.97f)
-                        )
-                    )
-                )
+                .background(Color(0xE8060910))
                 .onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK) {
                         onClose()
@@ -2933,154 +2950,156 @@ internal fun BuiltInAudioPlayerOverlay(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(34.dp),
-                color = Color(0xFF11182B),
-                border = BorderStroke(
-                    width = 1.8.dp,
-                    brush = Brush.linearGradient(
-                        listOf(Color(0xFF38BDF8), Color(0xFFA855F7), Color(0xFFF59E0B))
-                    )
-                ),
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xFF0E131F),
+                border = BorderStroke(1.dp, Color(0x26FFFFFF)),
+                shadowElevation = 0.dp,
                 modifier = Modifier
-                    .width(680.dp)
+                    .width(640.dp)
                     .padding(24.dp)
+                    .testTag("audio_player_card")
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 32.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    // Top Expressive Studio Pill
+                    // Top Metadata Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = Color(0xFF38BDF8).copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isPlaying) Color(0xFF38BDF8) else Color(0xFF64748B))
+                            )
+                            Text(
+                                text = if (isPlaying) "NOW PLAYING" else "PAUSED",
+                                color = if (isPlaying) Color(0xFFE2E8F0) else Color(0xFF94A3B8),
+                                fontFamily = com.example.ui.theme.MonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                letterSpacing = 1.2.sp
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF161E31),
+                                border = BorderStroke(1.dp, Color(0x1FFFFFFF))
+                            ) {
+                                Text(
+                                    text = "${file.extension.uppercase().ifBlank { "AUDIO" }} · ${formatBytesSize(file.length())}",
+                                    color = Color(0xFF94A3B8),
+                                    fontFamily = com.example.ui.theme.MonoFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+
+                            var closeFocused by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (closeFocused) Color.White else Color(0xFF161E31),
+                                border = BorderStroke(1.dp, if (closeFocused) Color.White else Color(0x22FFFFFF)),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .onFocusChanged { closeFocused = it.isFocused }
+                                    .clickable { onClose() }
+                                    .testTag("audio_close_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close Audio Player",
+                                        tint = if (closeFocused) Color(0xFF0A0D14) else Color(0xFFCBD5E1),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Clean Minimalist Studio Disc + Track Title
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(22.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(96.dp)
+                                .scale(discScale)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color(0xFF151D2F))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isPlaying) Color(0x5538BDF8) else Color(0x22FFFFFF),
+                                    shape = RoundedCornerShape(22.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF0B101C))
+                                    .border(1.dp, Color(0x1EFFFFFF), CircleShape),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.GraphicEq,
+                                    imageVector = if (isPlaying) Icons.Default.GraphicEq else Icons.Default.MusicNote,
                                     contentDescription = null,
-                                    tint = Color(0xFF38BDF8),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (isPlaying) "HI-RES AUDIO • PLAYING" else "HI-RES AUDIO • PAUSED",
-                                    color = Color(0xFF38BDF8),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 11.sp
+                                    tint = if (isPlaying) Color(0xFF38BDF8) else Color(0xFF94A3B8),
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = Color(0xFF1E293B),
-                            border = BorderStroke(1.dp, Color(0x33FFFFFF))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "${file.extension.uppercase().ifBlank { "AUDIO" }} • ${formatBytesSize(file.length())}",
-                                color = Color(0xFFCBD5E1),
+                                text = file.nameWithoutExtension.ifBlank { file.name },
+                                color = Color(0xFFF8FAFC),
+                                fontFamily = com.example.ui.theme.DisplayFontFamily,
+                                fontSize = 23.sp,
+                                lineHeight = 29.sp,
+                                letterSpacing = (-0.4).sp,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = file.parentFile?.name ?: "Local Storage",
+                                color = Color(0xFF8B98B1),
+                                fontFamily = com.example.ui.theme.BodyFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    // Expressive Vinyl / Equalizer Disc
-                    Box(
-                        modifier = Modifier
-                            .size(124.dp)
-                            .scale(discScale)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.sweepGradient(
-                                    colors = listOf(
-                                        Color(0xFF38BDF8).copy(alpha = 0.32f),
-                                        Color(0xFFA855F7).copy(alpha = 0.32f),
-                                        Color(0xFFF59E0B).copy(alpha = 0.32f),
-                                        Color(0xFF38BDF8).copy(alpha = 0.32f)
-                                    )
-                                )
-                            )
-                            .border(2.5.dp, Color(0xFF38BDF8).copy(alpha = 0.7f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(82.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF0B1020))
-                                .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.GraphicEq else Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = if (isPlaying) Color(0xFF38BDF8) else Color(0xFFF59E0B),
-                                modifier = Modifier.size(40.dp)
-                            )
-                        }
-                    }
-
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = file.nameWithoutExtension.ifBlank { file.name },
-                            color = Color.White,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Black,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = file.parentFile?.name ?: "Local Storage",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    // Time & D-Pad Scrubbable Seekbar (Press Up from Play/Pause to focus Seekbar, Left/Right to scrub)
+                    // Clean Flat D-Pad Scrubbable Seekbar
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatDurationMs(currentPosMs.toLong()),
-                                color = Color(0xFF38BDF8),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = if (isSeekBarFocused) "D-Pad Left / Right to Scrub" else "Press Up on D-Pad to Scrub",
-                                color = if (isSeekBarFocused) Color(0xFF10B981) else Color(0xFF64748B),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = formatDurationMs(durationMs.toLong()),
-                                color = Color(0xFFCBD5E1),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-
                         val progressFraction = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                         Box(
                             modifier = Modifier
@@ -3126,9 +3145,9 @@ internal fun BuiltInAudioPlayerOverlay(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(if (isSeekBarFocused) 12.dp else 7.dp)
+                                    .height(if (isSeekBarFocused) 10.dp else 6.dp)
                                     .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = if (isSeekBarFocused) 0.32f else 0.16f))
+                                    .background(Color.White.copy(alpha = if (isSeekBarFocused) 0.24f else 0.12f))
                                     .then(
                                         if (isSeekBarFocused) {
                                             Modifier.border(1.5.dp, Color.White, CircleShape)
@@ -3140,109 +3159,223 @@ internal fun BuiltInAudioPlayerOverlay(
                                         .fillMaxWidth(progressFraction)
                                         .fillMaxHeight()
                                         .clip(CircleShape)
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                colors = if (isSeekBarFocused) {
-                                                    listOf(Color(0xFF10B981), Color(0xFF38BDF8))
-                                                } else {
-                                                    listOf(Color(0xFF38BDF8), Color(0xFFA855F7))
-                                                }
-                                            )
-                                        )
+                                        .background(if (isSeekBarFocused) Color.White else Color(0xFF38BDF8))
                                 )
                             }
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = formatDurationMs(currentPosMs.toLong()),
+                                color = Color(0xFFE2E8F0),
+                                fontFamily = com.example.ui.theme.MonoFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (isSeekBarFocused) "LEFT / RIGHT TO SCRUB" else "UP TO SCRUB",
+                                color = if (isSeekBarFocused) Color(0xFF38BDF8) else Color(0xFF56637A),
+                                fontFamily = com.example.ui.theme.MonoFontFamily,
+                                fontSize = 10.sp,
+                                letterSpacing = 0.8.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = formatDurationMs(durationMs.toLong()),
+                                color = Color(0xFF8B98B1),
+                                fontFamily = com.example.ui.theme.MonoFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
 
-                    // Transport Controls Row
+                    // Clean Icon-First Transport Controls (NO "Pause"/"Play" text label after play/pause icon)
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ExplorerHeaderButton(
-                            label = "-10s",
-                            icon = Icons.Default.Replay10,
-                            testTag = "audio_rw_btn",
-                            onClick = {
-                                if (isAudioPrepared) {
-                                    runCatching {
-                                        val target = (mediaPlayer.currentPosition - 10_000).coerceAtLeast(0)
-                                        mediaPlayer.seekTo(target)
-                                        currentPosMs = target
-                                    }
+                        // Left secondary: Loop toggle
+                        var loopFocused by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = CircleShape,
+                            color = when {
+                                loopFocused -> Color.White
+                                isLooping -> Color(0xFF1B2B45)
+                                else -> Color(0xFF151C2C)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    loopFocused -> Color.White
+                                    isLooping -> Color(0xFF38BDF8)
+                                    else -> Color(0x1FFFFFFF)
                                 }
-                            }
-                        )
-                        Box(
+                            ),
                             modifier = Modifier
-                                .focusRequester(playBtnFocus)
-                                .onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                                        runCatching { seekBarFocus.requestFocus() }.isSuccess
-                                    } else false
-                                }
-                        ) {
-                            ExplorerHeaderButton(
-                                label = if (isPlaying) "Pause" else "Play",
-                                icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                accentColor = Color(0xFF10B981),
-                                testTag = "audio_play_pause_btn",
-                                onClick = {
+                                .size(44.dp)
+                                .onFocusChanged { loopFocused = it.isFocused }
+                                .clickable {
                                     if (isAudioPrepared) {
                                         runCatching {
-                                            if (mediaPlayer.isPlaying) {
-                                                mediaPlayer.pause()
-                                                isPlaying = false
-                                            } else {
-                                                mediaPlayer.start()
-                                                isPlaying = true
-                                            }
+                                            isLooping = !isLooping
+                                            mediaPlayer.isLooping = isLooping
                                         }
                                     }
                                 }
-                            )
+                                .testTag("audio_loop_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Repeat,
+                                    contentDescription = if (isLooping) "Disable Loop" else "Enable Loop",
+                                    tint = when {
+                                        loopFocused -> Color(0xFF0A0D14)
+                                        isLooping -> Color(0xFF38BDF8)
+                                        else -> Color(0xFF94A3B8)
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
-                        ExplorerHeaderButton(
-                            label = "+10s",
-                            icon = Icons.Default.Forward10,
-                            testTag = "audio_ff_btn",
-                            onClick = {
-                                if (isAudioPrepared) {
-                                    runCatching {
-                                        val target = (mediaPlayer.currentPosition + 10_000).coerceAtMost(durationMs)
-                                        mediaPlayer.seekTo(target)
-                                        currentPosMs = target
+
+                        // Center primary transport cluster: -10s, Icon-Only Play/Pause, +10s
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            var rwFocused by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (rwFocused) Color.White else Color(0xFF151C2C),
+                                border = BorderStroke(1.dp, if (rwFocused) Color.White else Color(0x22FFFFFF)),
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .onFocusChanged { rwFocused = it.isFocused }
+                                    .clickable {
+                                        if (isAudioPrepared) {
+                                            runCatching {
+                                                val target = (mediaPlayer.currentPosition - 10_000).coerceAtLeast(0)
+                                                mediaPlayer.seekTo(target)
+                                                currentPosMs = target
+                                            }
+                                        }
                                     }
+                                    .testTag("audio_rw_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Replay10,
+                                        contentDescription = "Rewind 10 seconds",
+                                        tint = if (rwFocused) Color(0xFF0A0D14) else Color(0xFFE2E8F0),
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             }
-                        )
-                        ExplorerHeaderButton(
-                            label = if (isLooping) "Loop: ON" else "Loop: OFF",
-                            icon = Icons.Default.Repeat,
-                            accentColor = if (isLooping) Color(0xFFF59E0B) else Color(0xFF38BDF8),
-                            testTag = "audio_loop_btn",
-                            onClick = {
-                                if (isAudioPrepared) {
-                                    runCatching {
-                                        isLooping = !isLooping
-                                        mediaPlayer.isLooping = isLooping
+
+                            var playFocused by remember { mutableStateOf(false) }
+                            val playScale by animateFloatPerf(
+                                targetValue = if (playFocused) 1.08f else 1f,
+                                label = "AudioPlayBtnScale"
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = if (playFocused) Color.White else Color(0xFF38BDF8),
+                                border = BorderStroke(
+                                    width = if (playFocused) 2.dp else 0.dp,
+                                    color = if (playFocused) Color.White else Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .scale(playScale)
+                                    .focusRequester(playBtnFocus)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                                            runCatching { seekBarFocus.requestFocus() }.isSuccess
+                                        } else false
                                     }
+                                    .onFocusChanged { playFocused = it.isFocused }
+                                    .clickable {
+                                        if (isAudioPrepared) {
+                                            runCatching {
+                                                if (mediaPlayer.isPlaying) {
+                                                    mediaPlayer.pause()
+                                                    isPlaying = false
+                                                } else {
+                                                    mediaPlayer.start()
+                                                    isPlaying = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .testTag("audio_play_pause_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause" else "Play",
+                                        tint = Color(0xFF070A12),
+                                        modifier = Modifier.size(30.dp)
+                                    )
                                 }
                             }
-                        )
-                        ExplorerHeaderButton(
-                            label = "Open with",
-                            icon = Icons.Default.Share,
-                            testTag = "audio_open_with_btn",
-                            onClick = { launchOpenWithChooser(context, file) }
-                        )
-                        ExplorerHeaderButton(
-                            label = "Close",
-                            icon = Icons.Default.Close,
-                            accentColor = Color(0xFFEF4444),
-                            testTag = "audio_close_btn",
-                            onClick = onClose
-                        )
+
+                            var ffFocused by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (ffFocused) Color.White else Color(0xFF151C2C),
+                                border = BorderStroke(1.dp, if (ffFocused) Color.White else Color(0x22FFFFFF)),
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .onFocusChanged { ffFocused = it.isFocused }
+                                    .clickable {
+                                        if (isAudioPrepared) {
+                                            runCatching {
+                                                val target = (mediaPlayer.currentPosition + 10_000).coerceAtMost(durationMs)
+                                                mediaPlayer.seekTo(target)
+                                                currentPosMs = target
+                                            }
+                                        }
+                                    }
+                                    .testTag("audio_ff_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Forward10,
+                                        contentDescription = "Forward 10 seconds",
+                                        tint = if (ffFocused) Color(0xFF0A0D14) else Color(0xFFE2E8F0),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Right secondary: Open with external app
+                        var openWithFocused by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (openWithFocused) Color.White else Color(0xFF151C2C),
+                            border = BorderStroke(1.dp, if (openWithFocused) Color.White else Color(0x1FFFFFFF)),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .onFocusChanged { openWithFocused = it.isFocused }
+                                .clickable { launchOpenWithChooser(context, file) }
+                                .testTag("audio_open_with_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Open with another app",
+                                    tint = if (openWithFocused) Color(0xFF0A0D14) else Color(0xFF94A3B8),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3286,15 +3419,17 @@ fun BuiltInVideoPlayerOverlay(
     var showAudioDialog by remember { mutableStateOf(false) }
 
     // Embedded Subtitle Tracks (.mkv / .mp4) + Optional Imported External Subtitle File
-    var embeddedSubtitleTracks by remember { mutableStateOf<List<MediaTrackOption>>(emptyList()) }
-    var selectedEmbeddedSubtitleIndex by remember { mutableIntStateOf(-1) }
-    var embeddedTimedTextCue by remember { mutableStateOf<String?>(null) }
+    var embeddedSubtitleTracks by remember(file.absolutePath) { mutableStateOf<List<MediaTrackOption>>(emptyList()) }
+    var selectedEmbeddedSubtitleIndex by remember(file.absolutePath) { mutableIntStateOf(-1) }
+    var embeddedTimedTextCue by remember(file.absolutePath) { mutableStateOf<String?>(null) }
     var parsedEmbeddedSubtitles by remember(file.absolutePath) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
-    var isExtractingEmbeddedSubtitles by remember { mutableStateOf(false) }
+    var isExtractingEmbeddedSubtitles by remember(file.absolutePath) { mutableStateOf(false) }
+    var mkvParsedHeader by remember(file.absolutePath) { mutableStateOf<MkvParsedHeader?>(null) }
+    var userManuallyDisabledSubtitles by remember(file.absolutePath) { mutableStateOf(false) }
 
-    var activeExternalSubtitleFile by remember { mutableStateOf<File?>(null) }
-    var parsedExternalSubtitles by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
-    var subtitlesEnabled by remember { mutableStateOf(false) }
+    var activeExternalSubtitleFile by remember(file.absolutePath) { mutableStateOf<File?>(null) }
+    var parsedExternalSubtitles by remember(file.absolutePath) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var subtitlesEnabled by remember(file.absolutePath) { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var showSubtitleFileImporterDialog by remember { mutableStateOf(false) }
     var availableDeviceSubtitleFiles by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -3304,18 +3439,62 @@ fun BuiltInVideoPlayerOverlay(
     var subtitleColor by remember { mutableStateOf(Color.White) }
     var subtitleBgAlpha by remember { mutableFloatStateOf(0.55f) }
 
-    fun notifyPlayerUserActivity() {
-        lastControlActivityRealtimeMs = SystemClock.elapsedRealtime()
-        if (!controlsVisible) {
-            controlsVisible = true
-            scope.launch {
-                delay(45L)
-                runCatching { playPauseFocusRequester.requestFocus() }
+    // Remote Seek & Focus Wake State
+    var wakeFocusTarget by remember { mutableStateOf("PLAY_PAUSE") }
+    var consumeNextWakeKeyUp by remember { mutableStateOf(false) }
+    var seekOverlayText by remember { mutableStateOf<String?>(null) }
+    var seekOverlaySeq by remember { mutableIntStateOf(0) }
+    val isUltraHud = TvPerformanceMode.isUltraMode
+
+    LaunchedEffect(seekOverlaySeq) {
+        if (seekOverlaySeq > 0) {
+            delay(950L)
+            seekOverlayText = null
+        }
+    }
+
+    fun performSeekTo(targetMs: Long, deltaLabel: String? = null) {
+        val mp = mediaPlayerRef ?: return
+        if (!isVideoPrepared) return
+        val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST)
+            } else {
+                mp.seekTo(clamped.toInt())
+            }
+            currentPosMs = clamped
+            if (deltaLabel != null) {
+                seekOverlayText = "$deltaLabel  •  ${formatDurationMs(clamped)}"
+                seekOverlaySeq++
             }
         }
     }
 
+    fun toggleVideoPlayPause() {
+        val mp = mediaPlayerRef ?: return
+        if (!isVideoPrepared) return
+        runCatching {
+            if (mp.isPlaying) {
+                mp.pause()
+                isPlaying = false
+            } else {
+                mp.start()
+                isPlaying = true
+            }
+        }
+    }
+
+    fun notifyPlayerUserActivity(preferredTarget: String = "PLAY_PAUSE") {
+        lastControlActivityRealtimeMs = SystemClock.elapsedRealtime()
+        if (!controlsVisible) {
+            wakeFocusTarget = preferredTarget
+            controlsVisible = true
+        }
+    }
+
     fun selectEmbeddedSubtitleTrack(track: MediaTrackOption) {
+        userManuallyDisabledSubtitles = false
         subtitlesEnabled = true
         activeExternalSubtitleFile = null
         selectedEmbeddedSubtitleIndex = track.index
@@ -3329,7 +3508,9 @@ fun BuiltInVideoPlayerOverlay(
                 extractEmbeddedSubtitleCues(
                     file = file,
                     targetExtractorTrackIndex = track.extractorTrackIndex,
-                    subtitleOrdinal = track.subtitleOrdinal
+                    subtitleOrdinal = track.subtitleOrdinal,
+                    mkvTrackNumber = track.mkvTrackNumber,
+                    mkvHeader = mkvParsedHeader
                 )
             }
             if (selectedEmbeddedSubtitleIndex == track.index) {
@@ -3339,14 +3520,52 @@ fun BuiltInVideoPlayerOverlay(
         }
     }
 
+    // Native Matroska (.mkv/.webm) EBML Subtitle Track Discovery on IO dispatcher
+    // Catches ALL embedded S_TEXT/UTF8, S_TEXT/ASS, S_TEXT/SSA, S_TEXT/WEBVTT tracks even when
+    // Android TV MediaExtractor/MediaPlayer ignores them, and auto-activates the default track!
+    LaunchedEffect(file.absolutePath) {
+        val header = withContext(Dispatchers.IO) {
+            if (file.extension.equals("mkv", ignoreCase = true) ||
+                file.extension.equals("webm", ignoreCase = true) ||
+                MkvSubtitleParser.isMatroskaFile(file)
+            ) {
+                MkvSubtitleParser.inspectHeader(file)
+            } else {
+                null
+            }
+        }
+        mkvParsedHeader = header
+        if (header != null && header.tracks.isNotEmpty()) {
+            val mkvTrackOptions = header.tracks.mapIndexed { idx, info ->
+                MediaTrackOption(
+                    index = 2000 + info.trackNumber,
+                    label = info.buildDisplayLabel(idx + 1),
+                    language = info.language.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) } ?: "Default",
+                    isEmbeddedPlayerTrack = false,
+                    extractorTrackIndex = null,
+                    subtitleOrdinal = idx,
+                    mkvTrackNumber = info.trackNumber,
+                    isDefaultSubtitle = info.isDefault
+                )
+            }
+            // Prefer native MKV parsed tracks (rich names, exact codecs, exact EBML BlockDuration)
+            embeddedSubtitleTracks = mkvTrackOptions
+            if (!userManuallyDisabledSubtitles && activeExternalSubtitleFile == null && selectedEmbeddedSubtitleIndex < 0) {
+                val defaultTrack = mkvTrackOptions.firstOrNull { it.isDefaultSubtitle } ?: mkvTrackOptions.first()
+                selectEmbeddedSubtitleTrack(defaultTrack)
+            }
+        }
+    }
+
     // Whenever controls auto-hide, immediately move focus to the persistent playerRootFocusRequester
     // so D-Pad OK / Center / Directions are caught by the video player and NEVER leak to the underlying File Explorer!
-    LaunchedEffect(controlsVisible) {
+    LaunchedEffect(controlsVisible, wakeFocusTarget) {
         if (!controlsVisible) {
             runCatching { playerRootFocusRequester.requestFocus() }
         } else {
-            delay(45L)
-            runCatching { playPauseFocusRequester.requestFocus() }
+            delay(35L)
+            val targetRequester = if (wakeFocusTarget == "SEEKBAR") seekBarFocusRequester else playPauseFocusRequester
+            runCatching { targetRequester.requestFocus() }
         }
     }
 
@@ -3378,7 +3597,7 @@ fun BuiltInVideoPlayerOverlay(
         }
     }
 
-    LaunchedEffect(mediaPlayerRef, isPlaying, isVideoPrepared) {
+    LaunchedEffect(mediaPlayerRef, isPlaying, isVideoPrepared, subtitlesEnabled) {
         while (isPlaying && isVideoPrepared) {
             try {
                 val mp = mediaPlayerRef
@@ -3386,7 +3605,7 @@ fun BuiltInVideoPlayerOverlay(
                     currentPosMs = mp.currentPosition.toLong()
                 }
             } catch (_: Exception) {}
-            delay(180L)
+            delay(if (subtitlesEnabled) 80L else 180L)
         }
     }
 
@@ -3439,8 +3658,8 @@ fun BuiltInVideoPlayerOverlay(
                 .background(Color.Black)
                 .focusRequester(playerRootFocusRequester)
                 .onPreviewKeyEvent { ev ->
+                    val code = ev.nativeKeyEvent.keyCode
                     if (ev.type == KeyEventType.KeyDown) {
-                        val code = ev.nativeKeyEvent.keyCode
                         if (code == KeyEvent.KEYCODE_BACK) {
                             if (showSubtitleFileImporterDialog) {
                                 showSubtitleFileImporterDialog = false
@@ -3458,14 +3677,53 @@ fun BuiltInVideoPlayerOverlay(
                             return@onPreviewKeyEvent true
                         }
                         if (!controlsVisible) {
-                            notifyPlayerUserActivity()
-                            return@onPreviewKeyEvent true
+                            consumeNextWakeKeyUp = true
+                            when (code) {
+                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                    notifyPlayerUserActivity("SEEKBAR")
+                                    return@onPreviewKeyEvent true
+                                }
+                                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                                    performSeekTo(currentPosMs - 10_000L, "-10s")
+                                    notifyPlayerUserActivity("SEEKBAR")
+                                    return@onPreviewKeyEvent true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                                    performSeekTo(currentPosMs + 10_000L, "+10s")
+                                    notifyPlayerUserActivity("SEEKBAR")
+                                    return@onPreviewKeyEvent true
+                                }
+                                KeyEvent.KEYCODE_DPAD_CENTER,
+                                KeyEvent.KEYCODE_ENTER,
+                                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                                    toggleVideoPlayPause()
+                                    notifyPlayerUserActivity("PLAY_PAUSE")
+                                    return@onPreviewKeyEvent true
+                                }
+                                else -> {
+                                    notifyPlayerUserActivity("PLAY_PAUSE")
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
                         }
                         lastControlActivityRealtimeMs = SystemClock.elapsedRealtime()
+                        when (code) {
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                                toggleVideoPlayPause()
+                                return@onPreviewKeyEvent true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                                performSeekTo(currentPosMs - 10_000L, "-10s")
+                                return@onPreviewKeyEvent true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                                performSeekTo(currentPosMs + 10_000L, "+10s")
+                                return@onPreviewKeyEvent true
+                            }
+                        }
                     } else if (ev.type == KeyEventType.KeyUp) {
-                        // Also consume KeyUp when waking controls so OK KeyUp doesn't trigger an unintended click
-                        if (!controlsVisible) {
-                            notifyPlayerUserActivity()
+                        if (consumeNextWakeKeyUp) {
+                            consumeNextWakeKeyUp = false
                             return@onPreviewKeyEvent true
                         }
                     }
@@ -3598,7 +3856,14 @@ fun BuiltInVideoPlayerOverlay(
                                         if (discoveredAudio.isNotEmpty() && selectedAudioTrackIndex == -1) {
                                             selectedAudioTrackIndex = discoveredAudio.first().index
                                         }
-                                        embeddedSubtitleTracks = discoveredSubs
+                                        // Preserve native MKV EBML tracks if already parsed (they include exact codec, names & BlockDuration)
+                                        val existingHasMkv = embeddedSubtitleTracks.any { it.mkvTrackNumber != null }
+                                        if (!existingHasMkv && discoveredSubs.isNotEmpty()) {
+                                            embeddedSubtitleTracks = discoveredSubs
+                                            if (!userManuallyDisabledSubtitles && activeExternalSubtitleFile == null && selectedEmbeddedSubtitleIndex < 0) {
+                                                selectEmbeddedSubtitleTrack(discoveredSubs.first())
+                                            }
+                                        }
                                     }
                                     mp.prepareAsync()
                                 } catch (e: Exception) {
@@ -3620,29 +3885,62 @@ fun BuiltInVideoPlayerOverlay(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Synchronized Subtitle Overlay (supports MKV embedded extracted cues, MediaPlayer timed text, and imported SRT/VTT/ASS)
+            // Synchronized Subtitle Overlay
             if (!currentSubtitleText.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = if (controlsVisible) 172.dp else 44.dp, start = 56.dp, end = 56.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(if (isUltraHud) 6.dp else 12.dp))
                         .background(Color.Black.copy(alpha = subtitleBgAlpha))
-                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .padding(horizontal = 22.dp, vertical = 10.dp)
                 ) {
                     Text(
                         text = currentSubtitleText,
                         color = subtitleColor,
+                        fontFamily = BodyFontFamily,
                         fontSize = subtitleFontSizeSp.sp,
-                        lineHeight = (subtitleFontSizeSp + 6).sp,
+                        lineHeight = (subtitleFontSizeSp + 7).sp,
                         fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        style = if (isUltraHud) {
+                            TextStyle.Default
+                        } else {
+                            TextStyle(
+                                shadow = Shadow(
+                                    color = Color.Black.copy(alpha = 0.92f),
+                                    offset = Offset(1.5f, 2f),
+                                    blurRadius = 4f
+                                )
+                            )
+                        }
+                    )
+                }
+            }
+
+            // Floating Seek Feedback Pill
+            if (!seekOverlayText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (controlsVisible) 92.dp else 42.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xE60B1220))
+                        .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 18.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = seekOverlayText.orEmpty(),
+                        color = Color.White,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
 
             // Top Floating Cinema Header Bar (Auto-Hides with HUD)
-            AnimatedVisibility(
+            PerfAnimatedVisibility(
                 visible = controlsVisible,
                 enter = fadeIn() + slideInVertically { -it / 2 },
                 exit = fadeOut() + slideOutVertically { -it / 2 },
@@ -3651,16 +3949,22 @@ fun BuiltInVideoPlayerOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xE6020617),
-                                    Color(0x88020617),
-                                    Color.Transparent
+                        .then(
+                            if (isUltraHud) {
+                                Modifier.background(Color(0xE0050811))
+                            } else {
+                                Modifier.background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color(0xE6020617),
+                                            Color(0x88020617),
+                                            Color.Transparent
+                                        )
+                                    )
                                 )
-                            )
+                            }
                         )
-                        .padding(horizontal = 32.dp, vertical = 22.dp),
+                        .padding(horizontal = 32.dp, vertical = 20.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3669,24 +3973,27 @@ fun BuiltInVideoPlayerOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFF0EA5E9).copy(alpha = 0.22f),
-                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.65f))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF0EA5E9).copy(alpha = 0.22f))
+                                .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 text = file.extension.uppercase().ifBlank { "VIDEO" },
                                 color = Color(0xFF7DD3FC),
+                                fontFamily = MonoFontFamily,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                letterSpacing = 1.sp
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = file.nameWithoutExtension.ifBlank { file.name },
                                 color = Color.White,
+                                fontFamily = DisplayFontFamily,
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
@@ -3699,14 +4006,16 @@ fun BuiltInVideoPlayerOverlay(
                                 Text(
                                     text = if (isPlaying) "NOW PLAYING" else "PAUSED",
                                     color = if (isPlaying) Color(0xFF34D399) else Color(0xFFFBBF24),
+                                    fontFamily = MonoFontFamily,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.8.sp
                                 )
                                 if (subtitlesEnabled) {
                                     Text(
-                                        text = if (isExtractingEmbeddedSubtitles) "• Loading Subtitles..." else "• Subtitles Active",
+                                        text = if (isExtractingEmbeddedSubtitles) "• Loading Subtitles" else "• Subtitles",
                                         color = Color(0xFF38BDF8),
+                                        fontFamily = BodyFontFamily,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -3720,45 +4029,44 @@ fun BuiltInVideoPlayerOverlay(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         val remainingMs = (durationMs - currentPosMs).coerceAtLeast(0L)
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color(0xAA0F172A),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xAA0F172A))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = "-${formatDurationMs(remainingMs)} left",
+                                text = "-${formatDurationMs(remainingMs)}",
                                 color = Color(0xFFCBD5E1),
+                                fontFamily = MonoFontFamily,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
-                        Box(
+                        ExplorerHeaderButton(
+                            label = "Close",
+                            icon = Icons.Default.Close,
+                            accentColor = Color(0xFFF43F5E),
+                            testTag = "video_close_btn",
                             modifier = Modifier
                                 .focusRequester(topCloseFocusRequester)
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                                        notifyPlayerUserActivity()
+                                        notifyPlayerUserActivity("SEEKBAR")
                                         runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
                                     } else {
                                         false
                                     }
-                                }
-                        ) {
-                            ExplorerHeaderButton(
-                                label = "Close",
-                                icon = Icons.Default.Close,
-                                accentColor = Color(0xFFF43F5E),
-                                testTag = "video_close_btn",
-                                onClick = onClose
-                            )
-                        }
+                                },
+                            onClick = onClose
+                        )
                     }
                 }
             }
 
-            // Bottom Floating Glassmorphic Cinema Transport Dock (Auto-Hides after 10 seconds of inactivity)
-            AnimatedVisibility(
+            // Bottom Transport Dock (Auto-Hides after 10 seconds of inactivity)
+            PerfAnimatedVisibility(
                 visible = controlsVisible,
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 },
@@ -3767,294 +4075,247 @@ fun BuiltInVideoPlayerOverlay(
                 var isSeekBarFocused by remember { mutableStateOf(false) }
                 val progressFraction = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
+                val upToSeekModifier = Modifier.onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                        notifyPlayerUserActivity("SEEKBAR")
+                        runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
+                    } else {
+                        false
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color(0xCC020617), Color(0xF0020617))
-                            )
-                        )
-                        .padding(horizontal = 28.dp, vertical = 20.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(26.dp),
-                        color = Color(0xDC0B1220),
-                        border = BorderStroke(
-                            1.2.dp,
-                            if (isSeekBarFocused) Color(0xFF34D399).copy(alpha = 0.65f) else Color(0x3338BDF8)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 18.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            // Seekbar Row with Elapsed / Scrubber / Total Time
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Text(
-                                    text = formatDurationMs(currentPosMs),
-                                    color = if (isSeekBarFocused) Color(0xFF34D399) else Color(0xFF38BDF8),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                        .then(
+                            if (isUltraHud) {
+                                Modifier.background(Color(0xE6050811))
+                            } else {
+                                Modifier.background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color(0xCC020617), Color(0xF0020617))
+                                    )
                                 )
+                            }
+                        )
+                        .padding(horizontal = 28.dp, vertical = 18.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(if (isUltraHud) 14.dp else 24.dp))
+                            .background(Color(0xE80B1220))
+                            .border(
+                                width = if (isSeekBarFocused) 1.5.dp else 1.dp,
+                                color = if (isSeekBarFocused) Color(0xFF34D399) else Color(0x3338BDF8),
+                                shape = RoundedCornerShape(if (isUltraHud) 14.dp else 24.dp)
+                            )
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Seekbar Row with Elapsed / Scrubber / Total Time
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text(
+                                text = formatDurationMs(currentPosMs),
+                                color = if (isSeekBarFocused) Color(0xFF34D399) else Color(0xFF38BDF8),
+                                fontFamily = MonoFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
 
-                                // D-Pad Focusable Cinema Seekbar (Hold Left/Right on D-Pad to Rewind / Fast-Forward)
+                            // D-Pad Focusable Seekbar (Tap or Hold Left/Right to Skip / Scrub, OK to Play/Pause)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(seekBarFocusRequester)
+                                    .onFocusChanged {
+                                        isSeekBarFocused = it.isFocused
+                                        if (it.isFocused) notifyPlayerUserActivity("SEEKBAR")
+                                    }
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown) {
+                                            notifyPlayerUserActivity("SEEKBAR")
+                                            val code = ev.nativeKeyEvent.keyCode
+                                            val repeat = ev.nativeKeyEvent.repeatCount
+                                            val stepMs = when {
+                                                repeat > 12 -> 30_000L
+                                                repeat > 4 -> 15_000L
+                                                else -> 10_000L
+                                            }
+                                            when (code) {
+                                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                    performSeekTo(currentPosMs - stepMs, "-${stepMs / 1000}s")
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                    performSeekTo(currentPosMs + stepMs, "+${stepMs / 1000}s")
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_CENTER,
+                                                KeyEvent.KEYCODE_ENTER -> {
+                                                    toggleVideoPlayPause()
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                                    runCatching { topCloseFocusRequester.requestFocus() }.isSuccess
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                    runCatching { playPauseFocusRequester.requestFocus() }.isSuccess
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .focusable()
+                                    .padding(vertical = 10.dp)
+                                    .testTag("video_seekbar"),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .focusRequester(seekBarFocusRequester)
-                                        .onFocusChanged {
-                                            isSeekBarFocused = it.isFocused
-                                            if (it.isFocused) notifyPlayerUserActivity()
-                                        }
-                                        .onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown) {
-                                                notifyPlayerUserActivity()
-                                                val code = ev.nativeKeyEvent.keyCode
-                                                val repeat = ev.nativeKeyEvent.repeatCount
-                                                val stepMs = when {
-                                                    repeat > 12 -> 30_000L
-                                                    repeat > 4 -> 15_000L
-                                                    else -> 5_000L
-                                                }
-                                                when (code) {
-                                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                                        val mp = mediaPlayerRef
-                                                        if (mp != null && isVideoPrepared) {
-                                                            runCatching {
-                                                                val next = (currentPosMs - stepMs).coerceAtLeast(0L)
-                                                                mp.seekTo(next.toInt())
-                                                                currentPosMs = next
-                                                            }
-                                                        }
-                                                        true
-                                                    }
-                                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                        val mp = mediaPlayerRef
-                                                        if (mp != null && isVideoPrepared) {
-                                                            runCatching {
-                                                                val next = (currentPosMs + stepMs).coerceAtMost(durationMs)
-                                                                mp.seekTo(next.toInt())
-                                                                currentPosMs = next
-                                                            }
-                                                        }
-                                                        true
-                                                    }
-                                                    KeyEvent.KEYCODE_DPAD_UP -> {
-                                                        runCatching { topCloseFocusRequester.requestFocus() }.isSuccess
-                                                    }
-                                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                                        runCatching { playPauseFocusRequester.requestFocus() }.isSuccess
-                                                    }
-                                                    else -> false
-                                                }
+                                        .fillMaxWidth()
+                                        .height(if (isSeekBarFocused) 12.dp else 7.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = if (isSeekBarFocused) 0.28f else 0.16f))
+                                        .then(
+                                            if (isSeekBarFocused) {
+                                                Modifier.border(1.5.dp, Color.White, CircleShape)
                                             } else {
-                                                false
+                                                Modifier
                                             }
-                                        }
-                                        .focusable()
-                                        .padding(vertical = 8.dp)
-                                        .testTag("video_seekbar"),
-                                    contentAlignment = Alignment.CenterStart
+                                        )
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(if (isSeekBarFocused) 12.dp else 7.dp)
+                                            .fillMaxWidth(progressFraction)
+                                            .fillMaxHeight()
                                             .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = if (isSeekBarFocused) 0.28f else 0.16f))
-                                            .then(
-                                                if (isSeekBarFocused) {
-                                                    Modifier.border(1.5.dp, Color.White, CircleShape)
-                                                } else {
-                                                    Modifier
-                                                }
+                                            .background(
+                                                if (isSeekBarFocused) Color(0xFF34D399) else Color(0xFF38BDF8)
                                             )
+                                    )
+                                }
+                                if (isSeekBarFocused) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (progressFraction > 0.005f) {
+                                            Spacer(modifier = Modifier.weight(progressFraction))
+                                        }
                                         Box(
                                             modifier = Modifier
-                                                .fillMaxWidth(progressFraction)
-                                                .fillMaxHeight()
+                                                .size(18.dp)
                                                 .clip(CircleShape)
-                                                .background(
-                                                    Brush.horizontalGradient(
-                                                        colors = if (isSeekBarFocused) {
-                                                            listOf(Color(0xFF38BDF8), Color(0xFF10B981))
-                                                        } else {
-                                                            listOf(Color(0xFF0284C7), Color(0xFF38BDF8))
-                                                        }
-                                                    )
-                                                )
+                                                .background(Color.White)
+                                                .border(2.dp, Color(0xFF0B1220), CircleShape)
                                         )
+                                        if (1f - progressFraction > 0.005f) {
+                                            Spacer(modifier = Modifier.weight((1f - progressFraction).coerceAtLeast(0.001f)))
+                                        }
                                     }
                                 }
+                            }
 
-                                Text(
-                                    text = formatDurationMs(durationMs),
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
+                            Text(
+                                text = formatDurationMs(durationMs),
+                                color = Color(0xFF94A3B8),
+                                fontFamily = MonoFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        // Transport & Cinema Actions Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ExplorerHeaderButton(
+                                    label = "-10s",
+                                    icon = Icons.Default.Replay10,
+                                    testTag = "video_rw_btn",
+                                    modifier = upToSeekModifier,
+                                    onClick = {
+                                        notifyPlayerUserActivity("PLAY_PAUSE")
+                                        performSeekTo(currentPosMs - 10_000L, "-10s")
+                                    }
+                                )
+                                ExplorerHeaderButton(
+                                    label = if (isPlaying) "Pause" else "Play",
+                                    icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    accentColor = Color(0xFF10B981),
+                                    testTag = "video_play_pause_btn",
+                                    modifier = Modifier
+                                        .focusRequester(playPauseFocusRequester)
+                                        .then(upToSeekModifier),
+                                    onClick = {
+                                        notifyPlayerUserActivity("PLAY_PAUSE")
+                                        toggleVideoPlayPause()
+                                    }
+                                )
+                                ExplorerHeaderButton(
+                                    label = "+10s",
+                                    icon = Icons.Default.Forward10,
+                                    testTag = "video_ff_btn",
+                                    modifier = upToSeekModifier,
+                                    onClick = {
+                                        notifyPlayerUserActivity("PLAY_PAUSE")
+                                        performSeekTo(currentPosMs + 10_000L, "+10s")
+                                    }
                                 )
                             }
 
-                            // Transport & Cinema Actions Row
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                                                notifyPlayerUserActivity()
-                                                runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
-                                            } else false
-                                        }
-                                    ) {
-                                        ExplorerHeaderButton(
-                                            label = "-10s",
-                                            icon = Icons.Default.Replay10,
-                                            testTag = "video_rw_btn",
-                                            onClick = {
-                                                notifyPlayerUserActivity()
-                                                val mp = mediaPlayerRef ?: return@ExplorerHeaderButton
-                                                if (!isVideoPrepared) return@ExplorerHeaderButton
-                                                runCatching {
-                                                    val next = (mp.currentPosition - 10_000).coerceAtLeast(0)
-                                                    mp.seekTo(next)
-                                                    currentPosMs = next.toLong()
-                                                }
-                                            }
-                                        )
+                                ExplorerHeaderButton(
+                                    label = "Audio (${audioTracks.size.coerceAtLeast(1)})",
+                                    icon = Icons.Default.GraphicEq,
+                                    testTag = "video_audio_tracks_btn",
+                                    modifier = upToSeekModifier,
+                                    onClick = {
+                                        notifyPlayerUserActivity("PLAY_PAUSE")
+                                        showAudioDialog = true
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .focusRequester(playPauseFocusRequester)
-                                            .onPreviewKeyEvent { ev ->
-                                                if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                                                    notifyPlayerUserActivity()
-                                                    runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
-                                                } else false
-                                            }
-                                    ) {
-                                        ExplorerHeaderButton(
-                                            label = if (isPlaying) "Pause" else "Play",
-                                            icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            accentColor = Color(0xFF10B981),
-                                            testTag = "video_play_pause_btn",
-                                            onClick = {
-                                                notifyPlayerUserActivity()
-                                                val mp = mediaPlayerRef ?: return@ExplorerHeaderButton
-                                                if (!isVideoPrepared) return@ExplorerHeaderButton
-                                                runCatching {
-                                                    if (mp.isPlaying) {
-                                                        mp.pause()
-                                                        isPlaying = false
-                                                    } else {
-                                                        mp.start()
-                                                        isPlaying = true
-                                                    }
-                                                }
-                                            }
-                                        )
+                                )
+                                ExplorerHeaderButton(
+                                    label = when {
+                                        subtitlesEnabled -> "Subtitles ✓"
+                                        embeddedSubtitleTracks.isNotEmpty() -> "Subtitles (${embeddedSubtitleTracks.size})"
+                                        else -> "Subtitles"
+                                    },
+                                    icon = Icons.Default.Subtitles,
+                                    accentColor = if (subtitlesEnabled) Color(0xFF10B981) else Color(0xFF38BDF8),
+                                    testTag = "video_subtitles_btn",
+                                    modifier = upToSeekModifier,
+                                    onClick = {
+                                        notifyPlayerUserActivity("PLAY_PAUSE")
+                                        showSubtitleDialog = true
                                     }
-                                    Box(
-                                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                                                notifyPlayerUserActivity()
-                                                runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
-                                            } else false
-                                        }
-                                    ) {
-                                        ExplorerHeaderButton(
-                                            label = "+10s",
-                                            icon = Icons.Default.Forward10,
-                                            testTag = "video_ff_btn",
-                                            onClick = {
-                                                notifyPlayerUserActivity()
-                                                val mp = mediaPlayerRef ?: return@ExplorerHeaderButton
-                                                if (!isVideoPrepared) return@ExplorerHeaderButton
-                                                runCatching {
-                                                    val next = (mp.currentPosition + 10_000).coerceAtMost(durationMs.toInt())
-                                                    mp.seekTo(next)
-                                                    currentPosMs = next.toLong()
-                                                }
-                                            }
-                                        )
+                                )
+                                ExplorerHeaderButton(
+                                    label = "Open with",
+                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                    testTag = "video_open_with_btn",
+                                    modifier = upToSeekModifier,
+                                    onClick = {
+                                        notifyPlayerUserActivity("PLAY_PAUSE")
+                                        launchOpenWithChooser(context, file)
                                     }
-                                }
-
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                                                notifyPlayerUserActivity()
-                                                runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
-                                            } else false
-                                        }
-                                    ) {
-                                        ExplorerHeaderButton(
-                                            label = "Audio (${audioTracks.size.coerceAtLeast(1)})",
-                                            icon = Icons.Default.GraphicEq,
-                                            testTag = "video_audio_tracks_btn",
-                                            onClick = {
-                                                notifyPlayerUserActivity()
-                                                showAudioDialog = true
-                                            }
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                                                notifyPlayerUserActivity()
-                                                runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
-                                            } else false
-                                        }
-                                    ) {
-                                        ExplorerHeaderButton(
-                                            label = if (subtitlesEnabled) "Subtitles ✓" else "Subtitles",
-                                            icon = Icons.Default.Subtitles,
-                                            accentColor = if (subtitlesEnabled) Color(0xFF10B981) else Color(0xFF38BDF8),
-                                            testTag = "video_subtitles_btn",
-                                            onClick = {
-                                                notifyPlayerUserActivity()
-                                                showSubtitleDialog = true
-                                            }
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                                                notifyPlayerUserActivity()
-                                                runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
-                                            } else false
-                                        }
-                                    ) {
-                                        ExplorerHeaderButton(
-                                            label = "Open with",
-                                            icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                            testTag = "video_open_with_btn",
-                                            onClick = {
-                                                notifyPlayerUserActivity()
-                                                launchOpenWithChooser(context, file)
-                                            }
-                                        )
-                                    }
-                                }
+                                )
                             }
                         }
                     }
@@ -4183,6 +4444,7 @@ fun BuiltInVideoPlayerOverlay(
                                         icon = Icons.Default.SubtitlesOff,
                                         testTag = "sub_track_off",
                                         onClick = {
+                                            userManuallyDisabledSubtitles = true
                                             subtitlesEnabled = false
                                             selectedEmbeddedSubtitleIndex = -1
                                             activeExternalSubtitleFile = null
@@ -4392,8 +4654,8 @@ private fun CinemaSelectableTrackRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.02f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.02f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "trackRowScale"
     )
@@ -4470,8 +4732,8 @@ private fun CinemaOptionTickChip(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.05f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "subChipScale"
     )
@@ -4548,8 +4810,23 @@ private fun findSubtitleCueAtPosition(cues: List<SubtitleCue>, posMs: Long): Str
 private fun extractEmbeddedSubtitleCues(
     file: File,
     targetExtractorTrackIndex: Int?,
-    subtitleOrdinal: Int
+    subtitleOrdinal: Int,
+    mkvTrackNumber: Int? = null,
+    mkvHeader: MkvParsedHeader? = null
 ): List<SubtitleCue> {
+    // 1. Primary path for Matroska (.mkv / .webm): native EBML parser reads exact BlockDuration,
+    //    zlib-compressed / header-stripped packets, and S_TEXT/UTF8, S_TEXT/ASS, S_TEXT/SSA, S_TEXT/WEBVTT
+    //    even on Android TV devices where MediaExtractor skips MKV subtitle tracks completely.
+    if (mkvTrackNumber != null) {
+        val mkvCues = MkvSubtitleParser.extractTrackCues(
+            file = file,
+            targetTrackNumber = mkvTrackNumber,
+            preParsedHeader = mkvHeader
+        )
+        if (mkvCues.isNotEmpty()) return mkvCues
+    }
+
+    // 2. Fallback / standard path via Android MediaExtractor (MP4 tx3g, 3GPP, or device-supported MKV tracks)
     val rawSamples = mutableListOf<Pair<Long, String>>()
     val extractor = MediaExtractor()
     try {
@@ -4565,36 +4842,48 @@ private fun extractEmbeddedSubtitleCues(
             targetExtractorTrackIndex != null && targetExtractorTrackIndex in subTrackIndices -> targetExtractorTrackIndex
             subtitleOrdinal in subTrackIndices.indices -> subTrackIndices[subtitleOrdinal]
             subTrackIndices.isNotEmpty() -> subTrackIndices.first()
-            else -> return emptyList()
+            else -> -1
         }
 
-        val trackMime = extractor.getTrackFormat(trackToUse).getString(MediaFormat.KEY_MIME).orEmpty()
-        extractor.selectTrack(trackToUse)
-        val buffer = ByteBuffer.allocate(256 * 1024)
-        var safetyCounter = 0
+        if (trackToUse >= 0) {
+            val trackMime = extractor.getTrackFormat(trackToUse).getString(MediaFormat.KEY_MIME).orEmpty()
+            extractor.selectTrack(trackToUse)
+            val buffer = ByteBuffer.allocate(256 * 1024)
+            var safetyCounter = 0
 
-        while (safetyCounter < 50_000) {
-            buffer.clear()
-            val sampleSize = extractor.readSampleData(buffer, 0)
-            if (sampleSize < 0) break
-            val sampleTimeUs = extractor.sampleTime
-            val startMs = (sampleTimeUs / 1000L).coerceAtLeast(0L)
-            if (sampleSize > 0) {
-                val bytes = ByteArray(sampleSize)
-                buffer.position(0)
-                buffer.get(bytes)
-                val decoded = decodeSubtitleSamplePayload(bytes, trackMime)
-                rawSamples.add(startMs to decoded)
-            } else {
-                // Empty packet marks end-of-cue in some Matroska/MP4 subtitle streams
-                rawSamples.add(startMs to "")
+            while (safetyCounter < 50_000) {
+                buffer.clear()
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                val sampleTimeUs = extractor.sampleTime
+                val startMs = (sampleTimeUs / 1000L).coerceAtLeast(0L)
+                if (sampleSize > 0) {
+                    val bytes = ByteArray(sampleSize)
+                    buffer.position(0)
+                    buffer.get(bytes)
+                    val decoded = decodeSubtitleSamplePayload(bytes, trackMime)
+                    rawSamples.add(startMs to decoded)
+                } else {
+                    // Empty packet marks end-of-cue in some Matroska/MP4 subtitle streams
+                    rawSamples.add(startMs to "")
+                }
+                if (!extractor.advance()) break
+                safetyCounter++
             }
-            if (!extractor.advance()) break
-            safetyCounter++
         }
     } catch (_: Exception) {
     } finally {
         runCatching { extractor.release() }
+    }
+
+    // 3. Final Matroska EBML fallback if MediaExtractor returned 0 cues for an MKV file
+    if (rawSamples.isEmpty() && mkvTrackNumber == null && MkvSubtitleParser.isMatroskaFile(file)) {
+        val header = mkvHeader ?: MkvSubtitleParser.inspectHeader(file)
+        val fallbackTrack = header?.tracks?.getOrNull(subtitleOrdinal) ?: header?.tracks?.firstOrNull()
+        if (fallbackTrack != null) {
+            val mkvCues = MkvSubtitleParser.extractTrackCues(file, fallbackTrack.trackNumber, header)
+            if (mkvCues.isNotEmpty()) return mkvCues
+        }
     }
 
     if (rawSamples.isEmpty()) return emptyList()
@@ -4621,58 +4910,25 @@ private fun extractEmbeddedSubtitleCues(
 
 private fun decodeSubtitleSamplePayload(bytes: ByteArray, mime: String): String {
     // Handle MP4 tx3g / 3gpp 2-byte big-endian length prefix if present
-    val rawText = if (mime.contains("3gpp", ignoreCase = true) || mime.contains("tx3g", ignoreCase = true)) {
+    val payloadBytes = if (mime.contains("3gpp", ignoreCase = true) || mime.contains("tx3g", ignoreCase = true)) {
         if (bytes.size >= 2) {
             val len = ((bytes[0].toInt() and 0xFF) shl 8) or (bytes[1].toInt() and 0xFF)
             if (len in 1..(bytes.size - 2)) {
-                String(bytes, 2, len, StandardCharsets.UTF_8)
+                bytes.copyOfRange(2, 2 + len)
             } else {
-                String(bytes, StandardCharsets.UTF_8)
+                bytes
             }
         } else {
-            ""
+            return ""
         }
     } else {
-        String(bytes, StandardCharsets.UTF_8)
+        bytes
     }
 
-    var text = rawText.replace("\u0000", "").replace("\r\n", "\n").trim()
-    if (text.isEmpty()) return ""
-
-    // Matroska S_TEXT/ASS & S_TEXT/SSA samples format:
-    // ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text (8 commas before dialogue text)
-    if (mime.contains("ass", ignoreCase = true) || mime.contains("ssa", ignoreCase = true) || text.startsWith("Dialogue:", ignoreCase = true)) {
-        val commaCountTarget = if (text.startsWith("Dialogue:", ignoreCase = true)) 9 else 8
-        var commasFound = 0
-        var cutIdx = -1
-        for (idx in text.indices) {
-            if (text[idx] == ',') {
-                commasFound++
-                if (commasFound == commaCountTarget) {
-                    cutIdx = idx + 1
-                    break
-                }
-            }
-        }
-        if (cutIdx in 1 until text.length) {
-            text = text.substring(cutIdx)
-        }
-    }
-
-    return text
-        .replace(Regex("\\{[^}]*\\}"), "")
-        .replace(Regex("<[^>]*>"), "")
-        .replace("\\N", "\n")
-        .replace("\\n", "\n")
-        .replace("\\h", " ")
-        .lines()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .joinToString("\n")
-        .trim()
+    return MkvSubtitleParser.cleanMkvSubtitlePayload(payloadBytes, mime)
 }
 
-private fun formatDurationMs(ms: Long): String {
+internal fun formatDurationMs(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val hrs = totalSec / 3600L
     val mins = (totalSec % 3600L) / 60L

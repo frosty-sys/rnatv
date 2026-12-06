@@ -93,15 +93,17 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.data.model.RnaApp
 import com.example.ui.MainViewModel
-import com.example.ui.tabs.HomeScreen
-import com.example.ui.tabs.ManageScreen
-import com.example.ui.tabs.MoreScreen
+import com.example.ui.tabs.MobileCompanionScreen
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.tv.GoogleTvLauncherScreen
 import com.example.ui.tv.KEY_SPLASH_SCREEN_ENABLED
+import com.example.ui.tv.PerfAnimatedContent
+import com.example.ui.tv.PerfAnimatedVisibility
 import com.example.ui.tv.TvPerformanceMode
 import com.example.ui.tv.TvProfilePersistenceStore
+import com.example.ui.tv.TvRnaStudioScreen
+import com.example.ui.tv.animateFloatPerf
 import com.example.ui.tv.getMainTvProfileWallpaperUri
 import com.example.ui.tv.loadTvProfiles
 import com.example.ui.wizard.AppCreationWizardContent
@@ -119,6 +121,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_RESET_TO_HOME_TAB = "extra_reset_to_home_tab"
         const val EXTRA_BOOT_WARMUP_RETURN_TO_PREVIOUS = "extra_boot_warmup_return_to_previous"
         const val EXTRA_BOOT_WARMUP_RETURN_PACKAGE = "extra_boot_warmup_return_package"
+        const val EXTRA_BOOT_WARMUP_RETURN_HDMI_SOURCE = "extra_boot_warmup_return_hdmi_source"
 
         @Volatile
         internal var hasShownInitialWallpaperSplashInProcess: Boolean = false
@@ -139,6 +142,7 @@ class MainActivity : ComponentActivity() {
         activeInstanceRef = WeakReference(this)
         skipInitialSplashForBootWarmup =
             intent?.getBooleanExtra(EXTRA_BOOT_WARMUP_RETURN_TO_PREVIOUS, false) == true
+        TvPerformanceMode.syncFromPrefs(this)
         TvProfilePersistenceStore.ensureProfilesSyncedOnBootOrUpdate(this)
         configureAndroidSplashScreenApi()
         super.onCreate(savedInstanceState)
@@ -192,7 +196,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val prefs = getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
                 val splashEnabled = prefs.getBoolean(KEY_SPLASH_SCREEN_ENABLED, true)
-                val perfMode = prefs.getBoolean("performance_mode_enabled", false)
+                val perfMode = TvPerformanceMode.animationsDisabled
                 splashScreen.setOnExitAnimationListener { splashScreenView ->
                     if (!splashEnabled || perfMode || skipInitialSplashForBootWarmup) {
                         splashScreenView.remove()
@@ -223,19 +227,28 @@ class MainActivity : ComponentActivity() {
         pendingBootWarmupReturnRunnable = null
     }
 
-    private fun scheduleBootWarmupReturn(targetPkg: String) {
+    private fun scheduleBootWarmupReturn(targetPkg: String, targetHdmiSource: String = "") {
         cancelPendingBootWarmupReturn()
         val prefs = getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, MODE_PRIVATE)
         if (!prefs.getBoolean("tv_first_run_setup_completed_v1", false)) return
-        if (!RnaHomeInterceptorService.isEligiblePreviousAppPackage(this, targetPkg)) return
+
+        val hasHdmiTarget = targetHdmiSource.isNotBlank()
+        if (!hasHdmiTarget && !RnaHomeInterceptorService.isEligiblePreviousAppPackage(this, targetPkg)) return
 
         val runnable = Runnable {
             pendingBootWarmupReturnRunnable = null
             if (!isFinishing && !isDestroyed) {
-                com.example.ui.tv.RnaTriggersExecutor.completeBootWarmupReturnToPrevious(
-                    activity = this@MainActivity,
-                    targetPackage = targetPkg
-                )
+                if (hasHdmiTarget) {
+                    com.example.ui.tv.RnaTriggersExecutor.completeBootWarmupReturnToHdmi(
+                        activity = this@MainActivity,
+                        targetSource = targetHdmiSource
+                    )
+                } else {
+                    com.example.ui.tv.RnaTriggersExecutor.completeBootWarmupReturnToPrevious(
+                        activity = this@MainActivity,
+                        targetPackage = targetPkg
+                    )
+                }
             }
         }
         pendingBootWarmupReturnRunnable = runnable
@@ -251,8 +264,9 @@ class MainActivity : ComponentActivity() {
         val isBootWarmupReturn = intent.getBooleanExtra(EXTRA_BOOT_WARMUP_RETURN_TO_PREVIOUS, false)
         if (isBootWarmupReturn) {
             viewModel.setTvLauncherMode(true)
+            val returnHdmi = intent.getStringExtra(EXTRA_BOOT_WARMUP_RETURN_HDMI_SOURCE).orEmpty()
             val returnPkg = intent.getStringExtra(EXTRA_BOOT_WARMUP_RETURN_PACKAGE).orEmpty()
-            scheduleBootWarmupReturn(returnPkg)
+            scheduleBootWarmupReturn(targetPkg = returnPkg, targetHdmiSource = returnHdmi)
         } else {
             cancelPendingBootWarmupReturn()
         }
@@ -344,7 +358,7 @@ fun MainAppScreen(
 
     LaunchedEffect(showInitialWallpaperSplash) {
         if (showInitialWallpaperSplash) {
-            val waitMs = if (TvPerformanceMode.isEnabled) 450L else 1150L
+            val waitMs = if (TvPerformanceMode.animationsDisabled) 350L else 1150L
             delay(waitMs)
             showInitialWallpaperSplash = false
         }
@@ -384,108 +398,54 @@ fun MainAppScreen(
                 }
             )
         } else {
-            // rna. Studio / Manager Mode (Supports Sidebar on TV/Wide screens & BottomBar on Phones)
-            BackHandler(enabled = selectedTab != 0) {
-                viewModel.selectTab(0)
-            }
-            BackHandler(enabled = com.example.ui.tv.ControlPanelReturnState.returnToFunctionsFromStudio) {
-                viewModel.setTvLauncherMode(true)
+            // Distinct purpose-built Mobile Companion UI (Home + Settings only) vs TV-First RNA Studio
+            val isTvDevice = remember(context) {
+                val uiModeMgr = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+                uiModeMgr?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
             }
 
+            val smallestWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val useSidebar = maxWidth >= 600.dp
+                val isMobileCompanionLayout = !isTvDevice && smallestWidthDp < 600
 
-                Scaffold(
-                    modifier = Modifier.fillMaxSize(),
-                    topBar = {
-                        RnaTopBar(
-                            isDarkTheme = isDarkTheme,
-                            onToggleDark = { viewModel.toggleDarkTheme() },
-                            onEnterTvLauncher = { viewModel.setTvLauncherMode(true) }
-                        )
-                    },
-                    bottomBar = {
-                        if (!useSidebar) {
-                            RnaBottomNavigationBar(
-                                selectedTab = selectedTab,
-                                onTabSelect = { viewModel.selectTab(it) }
-                            )
-                        }
+                if (isMobileCompanionLayout) {
+                    MobileCompanionScreen(
+                        isDarkTheme = isDarkTheme,
+                        onToggleDarkTheme = { viewModel.toggleDarkTheme() },
+                        onOpenTvLauncherMode = { viewModel.setTvLauncherMode(true) }
+                    )
+                } else {
+                    BackHandler(enabled = selectedTab != 0) {
+                        viewModel.selectTab(0)
                     }
-                ) { innerPadding ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
-                        if (useSidebar) {
-                            RnaSidebarNavigationRail(
-                                selectedTab = selectedTab,
-                                onTabSelect = { viewModel.selectTab(it) },
-                                onEnterTvLauncher = { viewModel.setTvLauncherMode(true) }
-                            )
-                        }
+                    BackHandler(enabled = com.example.ui.tv.ControlPanelReturnState.returnToFunctionsFromStudio) {
+                        viewModel.setTvLauncherMode(true)
+                    }
 
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            AnimatedContent(
-                                targetState = selectedTab,
-                                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                                label = "TabContentTransition"
-                            ) { tab ->
-                                when (tab) {
-                                    0 -> HomeScreen(
-                                        installedApps = installedApps,
-                                        showRecentAppsRow = showRecentAppsRow,
-                                        recentAppTimestamps = recentAppTimestamps,
-                                        onRecordAppLaunched = { pkg, rnaId -> viewModel.recordAppLaunched(pkg, rnaId) },
-                                        onCreateClick = { viewModel.openCreationWizard() },
-                                        onImportRna = { uri -> viewModel.handleImportedRnaFile(uri) },
-                                        onLaunchApp = onLaunchApp,
-                                        onOpenTvLauncherMode = { viewModel.setTvLauncherMode(true) }
-                                    )
-                                    1 -> Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(16.dp),
-                                        contentAlignment = Alignment.TopCenter
-                                    ) {
-                                        AppCreationWizardContent(
-                                            isModal = false,
-                                            onSaveOnly = { app ->
-                                                viewModel.saveAppToManageOnly(app)
-                                            },
-                                            onAppConfigured = { app, _, _ ->
-                                                installerProgressState = "PROMPT"
-                                                viewModel.openInstallerWithApp(app)
-                                            },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                    2 -> ManageScreen(
-                                        installedApps = installedApps,
-                                        onInstallClick = { app ->
-                                            installerProgressState = "PROMPT"
-                                            viewModel.openInstallerWithApp(app)
-                                        },
-                                        onUpdateApp = { app, oldSlot, enableSlot ->
-                                            viewModel.updateApp(app, oldSlot, enableSlot)
-                                        },
-                                        onExportApp = { app -> viewModel.exportApp(app) },
-                                        onUninstallApp = { app -> viewModel.uninstallApp(app) }
-                                    )
-                                    3 -> MoreScreen(
-                                        installedApps = installedApps,
-                                        isDarkTheme = isDarkTheme,
-                                        onToggleDarkTheme = { viewModel.toggleDarkTheme() },
-                                        showRecentAppsRow = showRecentAppsRow,
-                                        onToggleRecentAppsRow = { enabled -> viewModel.setShowRecentAppsRow(enabled) },
-                                        onClearRecentApps = { viewModel.clearRecentApps() },
-                                        onInstallRnaUri = { uri -> viewModel.handleImportedRnaFile(uri) }
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    TvRnaStudioScreen(
+                        selectedTab = selectedTab,
+                        onSelectTab = { viewModel.selectTab(it) },
+                        installedApps = installedApps,
+                        isDarkTheme = isDarkTheme,
+                        onToggleDarkTheme = { viewModel.toggleDarkTheme() },
+                        showRecentAppsRow = showRecentAppsRow,
+                        onToggleRecentAppsRow = { enabled -> viewModel.setShowRecentAppsRow(enabled) },
+                        onClearRecentApps = { viewModel.clearRecentApps() },
+                        onCreateClick = { viewModel.openCreationWizard() },
+                        onImportRna = { uri -> viewModel.handleImportedRnaFile(uri) },
+                        onLaunchApp = onLaunchApp,
+                        onSaveOnlyApp = { app -> viewModel.saveAppToManageOnly(app) },
+                        onOpenInstaller = { app ->
+                            installerProgressState = "PROMPT"
+                            viewModel.openInstallerWithApp(app)
+                        },
+                        onUpdateApp = { app, oldSlot, enableSlot ->
+                            viewModel.updateApp(app, oldSlot, enableSlot)
+                        },
+                        onExportApp = { app -> viewModel.exportApp(app) },
+                        onUninstallApp = { app -> viewModel.uninstallApp(app) },
+                        onEnterTvLauncher = { viewModel.setTvLauncherMode(true) }
+                    )
                 }
             }
         }
@@ -558,15 +518,11 @@ fun MainAppScreen(
         }
 
         // Android Splash Screen API Overlay: Displays the Wallpaper of the Main Profile during initial app loading
-        AnimatedVisibility(
+        PerfAnimatedVisibility(
             visible = showInitialWallpaperSplash,
-            enter = fadeIn(animationSpec = tween(if (TvPerformanceMode.isEnabled) 0 else 150)),
-            exit = if (TvPerformanceMode.isEnabled) {
-                fadeOut(animationSpec = tween(0))
-            } else {
-                fadeOut(animationSpec = tween(480, easing = FastOutSlowInEasing)) +
-                    scaleOut(targetScale = 1.04f, animationSpec = tween(480, easing = FastOutSlowInEasing))
-            }
+            enter = fadeIn(animationSpec = tween(150)),
+            exit = fadeOut(animationSpec = tween(480, easing = FastOutSlowInEasing)) +
+                scaleOut(targetScale = 1.04f, animationSpec = tween(480, easing = FastOutSlowInEasing))
         ) {
             RnaMainProfileSplashScreen(
                 prefs = prefs
@@ -623,8 +579,8 @@ fun RnaMainProfileSplashScreen(
     LaunchedEffect(Unit) {
         zoomStarted = true
     }
-    val backdropScale by animateFloatAsState(
-        targetValue = if (zoomStarted && !TvPerformanceMode.isEnabled) 1.0f else 1.04f,
+    val backdropScale by animateFloatPerf(
+        targetValue = if (zoomStarted || TvPerformanceMode.animationsDisabled) 1.0f else 1.04f,
         animationSpec = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
         label = "SplashWallpaperZoom"
     )
@@ -712,13 +668,14 @@ fun RnaMainProfileSplashScreen(
                     letterSpacing = 0.6.sp
                 )
 
-                Spacer(modifier = Modifier.width(6.dp))
-
-                CircularProgressIndicator(
-                    color = CyanPrimary,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(20.dp)
-                )
+                if (!TvPerformanceMode.animationsDisabled) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    CircularProgressIndicator(
+                        color = CyanPrimary,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }

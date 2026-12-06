@@ -964,6 +964,7 @@ fun RnaTvKeyboardOverlay(
             page = TvKeyboardPage.ABC
             isShifted = false
             showClipboardDrawer = false
+            cursorOffsetFromEnd = 0
             clipboardItems = RnaClipboardHistoryStore.getItems(context)
             selectedRow = 1
             selectedCol = 0
@@ -985,7 +986,7 @@ fun RnaTvKeyboardOverlay(
 
     fun isSlotSelected(r: Int, c: Int): Boolean = (safeRow == r && safeCol == c)
 
-    AnimatedVisibility(
+    PerfAnimatedVisibility(
         visible = visible,
         enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
         exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
@@ -1006,39 +1007,11 @@ fun RnaTvKeyboardOverlay(
                     .widthIn(max = 560.dp)
                     .fillMaxWidth(0.95f)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF1B1C1F))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
+                    .background(Color(0xFF141720))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (showTextPreviewBar || currentText.isNotEmpty() || fieldHint.isNotEmpty()) {
-                    val previewWithCursor = if (currentText.isNotEmpty()) {
-                        currentText.substring(0, cursorIndex) + "|" + currentText.substring(cursorIndex)
-                    } else {
-                        fieldHint.ifEmpty { "Type with D-Pad..." }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF111318))
-                            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = previewWithCursor,
-                            color = if (currentText.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.45f),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
                 // Top Bar (Row 0): Clipboard on the left, Normal Voice + AI Voice + Hide on the right
                 val voiceStartIdx = if (hasCopyButton) 2 else 1
                 Row(
@@ -1152,7 +1125,7 @@ fun RnaTvKeyboardOverlay(
                 }
 
                 // Expandable Clipboard History Strip (Row 1 when open & non-empty)
-                AnimatedVisibility(visible = showClipboardDrawer) {
+                PerfAnimatedVisibility(visible = showClipboardDrawer) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -103,6 +103,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.RnaHomeInterceptorService
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1158,8 +1160,83 @@ object RnaFreeAiRouter {
     private val _lastUsedModelSummary = MutableStateFlow("Kilo Auto (kilo • 94% rel)")
     val lastUsedModelSummary: StateFlow<String> = _lastUsedModelSummary.asStateFlow()
 
+    private val _activeProviderAndModelBadge = MutableStateFlow("Kilo · Auto")
+    val activeProviderAndModelBadge: StateFlow<String> = _activeProviderAndModelBadge.asStateFlow()
+
     private val _configVersion = MutableStateFlow(0)
     val configVersion: StateFlow<Int> = _configVersion.asStateFlow()
+
+    /**
+     * Formats any provider + model name into a crisp, concise TV badge showing only the
+     * AI provider and the first name of the model (e.g., "Kilo · Auto", "OVHcloud · Llama",
+     * "Pollinations · OpenAI", "Google · Gemini").
+     */
+    fun formatCompactProviderAndModel(provider: String?, modelName: String?): String {
+        val rawProv = provider.orEmpty().trim()
+        val provLower = rawProv.lowercase(Locale.US)
+        val providerLabel = when {
+            provLower.contains("gemini") || provLower.contains("google") -> "Google"
+            provLower.contains("kilo") -> "Kilo"
+            provLower.contains("ovh") -> "OVHcloud"
+            provLower.contains("pollinations") -> "Pollinations"
+            provLower.contains("horde") -> "AI Horde"
+            provLower.contains("2 providers") -> "Multi"
+            rawProv.isNotBlank() -> rawProv.replaceFirstChar { it.uppercaseChar() }
+            else -> "Kilo"
+        }
+
+        val rawModel = modelName.orEmpty().trim()
+        val strippedSlug = if (rawModel.contains("/") && !rawModel.contains(" ")) {
+            rawModel.substringAfterLast("/")
+        } else {
+            rawModel
+        }
+        val withoutParens = strippedSlug.substringBefore("(").trim()
+        val prefixStripped = withoutParens
+            .replace(Regex("^(Pollinations|OVHcloud|OVH|Kilo|AI Horde|Horde|User|Google)\\s+", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val firstTokenRaw = prefixStripped
+            .split(Regex("[\\s/_:-]+"))
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+        val firstModelName = when (firstTokenRaw.lowercase(Locale.US)) {
+            "" -> "Auto"
+            "gemini" -> "Gemini"
+            "openai" -> "OpenAI"
+            "gpt" -> "GPT"
+            "deepseek" -> "DeepSeek"
+            "qwen" -> "Qwen"
+            "llama" -> "Llama"
+            "mistral" -> "Mistral"
+            "mixtral" -> "Mixtral"
+            "gemma" -> "Gemma"
+            "claude" -> "Claude"
+            "command" -> "Command"
+            "nemotron" -> "Nemotron"
+            "hermes" -> "Hermes"
+            "kimi" -> "Kimi"
+            "glm" -> "GLM"
+            "minimax" -> "MiniMax"
+            "step" -> "Step"
+            "trinity" -> "Trinity"
+            "phi" -> "Phi"
+            "auto" -> "Auto"
+            else -> firstTokenRaw.replaceFirstChar { it.uppercaseChar() }
+        }
+        return "$providerLabel · $firstModelName"
+    }
+
+    fun getActiveCompactModelBadge(context: Context): String {
+        if (isUsingUserGeminiKey(context)) {
+            return formatCompactProviderAndModel("gemini", getSelectedGeminiModel(context))
+        }
+        val topEnabled = getAllModelsWithRuntimeState(context).firstOrNull { it.enabled }
+        return if (topEnabled != null) {
+            formatCompactProviderAndModel(topEnabled.spec.provider, topEnabled.spec.displayName)
+        } else {
+            _activeProviderAndModelBadge.value
+        }
+    }
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
@@ -1272,6 +1349,7 @@ object RnaFreeAiRouter {
 
     fun setUsingUserGeminiKey(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_USE_USER_GEMINI_KEY, enabled).apply()
+        _activeProviderAndModelBadge.value = getActiveCompactModelBadge(context)
         notifyConfigChanged()
     }
 
@@ -1291,6 +1369,9 @@ object RnaFreeAiRouter {
         if (clean.isNotEmpty() && autoActivate) {
             val model = getSelectedGeminiModel(context)
             _lastUsedModelSummary.value = "User Gemini ($model)"
+            _activeProviderAndModelBadge.value = formatCompactProviderAndModel("gemini", model)
+        } else {
+            _activeProviderAndModelBadge.value = getActiveCompactModelBadge(context)
         }
         notifyConfigChanged()
     }
@@ -1307,6 +1388,7 @@ object RnaFreeAiRouter {
         prefs(context).edit().putString(KEY_SELECTED_GEMINI_MODEL, clean).apply()
         if (isUsingUserGeminiKey(context)) {
             _lastUsedModelSummary.value = "User Gemini ($clean)"
+            _activeProviderAndModelBadge.value = formatCompactProviderAndModel("gemini", clean)
         }
         notifyConfigChanged()
     }
@@ -1512,6 +1594,7 @@ object RnaFreeAiRouter {
             .putString(KEY_FALLBACK_ORDER_MODE, AiFallbackOrderMode.AUTO_RELIABILITY.id)
             .apply()
         _lastUsedModelSummary.value = "Kilo Auto (kilo • 94% rel)"
+        _activeProviderAndModelBadge.value = "Kilo · Auto"
         notifyConfigChanged()
     }
 
@@ -1675,7 +1758,7 @@ object RnaFreeAiRouter {
         val p = prompt.lowercase(Locale.US)
         return when {
             sys.contains("autonomous") || p.contains("autonomous") || sys.contains("screen agent") || p.contains("ui element") -> "Autonomous Screen Agent"
-            sys.contains("edvanced") || sys.contains("voice assistant") || p.contains("user request:") -> "EdVanced Voice Assistant"
+            sys.contains("voice assistant") || p.contains("user request:") -> "RNA Voice Assistant"
             sys.contains("search") || p.contains("search overview") -> "TV Search AI"
             sys.contains("keyboard") || sys.contains("dictation") || p.contains("punctuation") -> "RNA Keyboard Voice"
             else -> "RNA. AI Chat"
@@ -1894,6 +1977,7 @@ object RnaFreeAiRouter {
                     val totalUserAndCompTok = userOnlyPromptTokens + compTok
                     val tokPerSec = if (elapsed > 0) (compTok * 1000.0) / elapsed else 0.0
                     _lastUsedModelSummary.value = "${spec.displayName} (${spec.provider} • ${newRel}% rel)"
+                    _activeProviderAndModelBadge.value = formatCompactProviderAndModel(spec.provider, spec.displayName)
 
                     appendUsageLog(
                         context = context,
@@ -1993,6 +2077,7 @@ object RnaFreeAiRouter {
                     val totalUserAndCompTok = userOnlyPromptTokens + compTok
                     val tokPerSec = if (elapsed > 0) (compTok * 1000.0) / elapsed else 0.0
                     _lastUsedModelSummary.value = "${pollinationsBackupSpec.displayName} (pollinations • ${newRel}% rel)"
+                    _activeProviderAndModelBadge.value = formatCompactProviderAndModel("pollinations", pollinationsBackupSpec.displayName)
 
                     appendUsageLog(
                         context = context,
@@ -3241,7 +3326,10 @@ fun ControlPanelAiRouterSection(
     modifier: Modifier = Modifier
 ) {
     val configVersion by RnaFreeAiRouter.configVersion.collectAsState()
-    val lastUsedSummary by RnaFreeAiRouter.lastUsedModelSummary.collectAsState()
+    val compactModelBadge by RnaFreeAiRouter.activeProviderAndModelBadge.collectAsState()
+    val activeBadgeDisplay = remember(compactModelBadge, configVersion) {
+        compactModelBadge.ifBlank { RnaFreeAiRouter.getActiveCompactModelBadge(context) }
+    }
 
     var useUserGeminiKey by remember(configVersion) {
         mutableStateOf(RnaFreeAiRouter.isUsingUserGeminiKey(context))
@@ -3282,16 +3370,11 @@ fun ControlPanelAiRouterSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // ── 1. Expressive AI Engine & Reliability Fallback Card ──
+        // ── 1. Clean Obsidian AI Engine & Reliability Card ──
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = Color(0xFF1A1E2E),
-            border = BorderStroke(
-                1.5.dp,
-                Brush.horizontalGradient(
-                    listOf(Color(0xFF38BDF8), Color(0xFFA855F7), Color(0xFF34D399))
-                )
-            ),
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF121724),
+            border = BorderStroke(1.dp, Color(0x26FFFFFF)),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("ai_router_control_panel_card")
@@ -3335,7 +3418,7 @@ fun ControlPanelAiRouterSection(
                                 fontSize = 15.5.sp
                             )
                             Text(
-                                text = "Active: $lastUsedSummary",
+                                text = "Active: $activeBadgeDisplay",
                                 color = Color(0xFF34D399),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.5.sp,
@@ -3412,7 +3495,7 @@ fun ControlPanelAiRouterSection(
                 }
 
                 // Expandable User Google Gemini API Key & Model Picker
-                AnimatedVisibility(visible = showGeminiKeyEditor || useUserGeminiKey) {
+                PerfAnimatedVisibility(visible = showGeminiKeyEditor || useUserGeminiKey) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = Color(0xFF121521),
@@ -3729,15 +3812,10 @@ fun AiUsageInfoDialog(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(30.dp),
-                color = Color(0xFF0E1322),
-                border = BorderStroke(
-                    width = 1.8.dp,
-                    brush = Brush.linearGradient(
-                        listOf(Color(0xFF38BDF8), Color(0xFFA855F7), Color(0xFFF59E0B))
-                    )
-                ),
-                shadowElevation = 28.dp,
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF0D111C),
+                border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("ai_usage_info_dialog")
@@ -4009,7 +4087,7 @@ fun AiUsageInfoDialog(
                                             fontSize = 17.sp
                                         )
                                         Text(
-                                            text = "Ask a question in RNA. AI, EdVanced Voice Assistant, TV Search, or Autonomous Agent to see live model telemetry here.",
+                                            text = "Ask a question in RNA. AI, Voice Assistant, TV Search, or Autonomous Agent to see live model telemetry here.",
                                             color = Color(0xFF94A3B8),
                                             fontSize = 12.5.sp
                                         )
@@ -4279,10 +4357,10 @@ fun AiUsageInfoDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(28.dp),
-                            color = Color(0xFF101628),
-                            border = BorderStroke(2.dp, Color(0xFF38BDF8)),
-                            shadowElevation = 32.dp,
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color(0xFF0F1422),
+                            border = BorderStroke(1.dp, Color(0x2AFFFFFF)),
+                            shadowElevation = 0.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 640.dp)
@@ -4489,8 +4567,8 @@ private fun UsageSidebarTabButton(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.03f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "usage_sidebar_tab_scale"
     )
@@ -4866,10 +4944,10 @@ fun FreeAiFallbackManagerDialog(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = Color(0xFF0E111A),
-                border = BorderStroke(1.5.dp, Color(0xFF283149)),
-                shadowElevation = 28.dp,
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF0D111C),
+                border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("free_ai_fallback_manager_dialog")
@@ -5293,8 +5371,8 @@ private fun ExpressiveAiOptionChip(
     testTag: String? = null
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "ai_chip_scale"
     )

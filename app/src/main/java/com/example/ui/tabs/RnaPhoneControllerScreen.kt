@@ -7,9 +7,9 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import com.example.ui.tv.PerfAnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -101,9 +101,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -117,6 +119,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -125,9 +128,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.BodyFontFamily
 import com.example.ui.theme.CoralAccent
 import com.example.ui.theme.CyanPrimary
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.VioletSecondary
 import com.example.ui.tv.ExportedTvAppInfo
 import com.example.ui.tv.RnaControllerNetworkBridge
@@ -135,6 +141,9 @@ import com.example.ui.tv.XboxButtonBits
 import com.example.ui.wizard.decodeDataUriToImageBitmap
 import kotlinx.coroutines.delay
 import org.json.JSONArray
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private const val PREF_SAVED_REMOTE_SHORTCUT_PKGS = "rna_phone_remote_shortcut_pkgs"
@@ -156,11 +165,20 @@ fun RnaPhoneControllerModal(
     val tvVolumePercent by RnaControllerNetworkBridge.phoneTvVolumePercent.collectAsState()
     val availableTvApps by RnaControllerNetworkBridge.phoneAvailableTvApps.collectAsState()
 
-    // Mode: "REMOTE" (Portrait Material 3 Remote) vs "CONTROLLER" (Landscape Xbox / PPSSPP Controller)
+    // Mode: "REMOTE" (Portrait Material 3 Remote) vs "CONTROLLER" (Landscape Xbox / PSP Controller)
     var currentMode by remember { mutableStateOf("REMOTE") }
     var showModeDropdown by remember { mutableStateOf(false) }
     var isPpssppMode by remember {
         mutableStateOf(prefs.getBoolean(PREF_XBOX_PPSSPP_MODE, false))
+    }
+    var isPspLayoutActive by remember {
+        mutableStateOf(
+            prefs.getBoolean(PREF_XBOX_PPSSPP_MODE, false) &&
+                prefs.getBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false)
+        )
+    }
+    var joystickSensitivity by remember {
+        mutableFloatStateOf(RnaControllerNetworkBridge.getSavedJoystickSensitivity(prefs))
     }
 
     // Controller Name (set on phone and displayed on TV)
@@ -304,15 +322,29 @@ fun RnaPhoneControllerModal(
                     }
                 )
             } else if (currentMode == "CONTROLLER") {
-                // ── LANDSCAPE XBOX / PPSSPP CONTROLLER MODE (ZERO-LAG UDP + STICK BOXES) ──
+                // ── LANDSCAPE XBOX / PSP GO CONTROLLER MODE (SMOOTH MULTI-TOUCH + ORDERED UDP) ──
                 XboxLandscapeGamepadView(
                     controllerName = controllerName,
                     assignedSlot = assignedSlot,
                     currentMode = currentMode,
                     isPpssppMode = isPpssppMode,
+                    isPspLayoutActive = isPspLayoutActive,
+                    joystickSensitivity = joystickSensitivity,
                     onTogglePpssppMode = { enabled ->
                         isPpssppMode = enabled
                         prefs.edit().putBoolean(PREF_XBOX_PPSSPP_MODE, enabled).apply()
+                        if (!enabled) {
+                            isPspLayoutActive = false
+                            prefs.edit().putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false).apply()
+                        }
+                    },
+                    onSetPspLayoutActive = { active ->
+                        isPspLayoutActive = active
+                        if (active && !isPpssppMode) {
+                            isPpssppMode = true
+                            prefs.edit().putBoolean(PREF_XBOX_PPSSPP_MODE, true).apply()
+                        }
+                        prefs.edit().putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, active).apply()
                     },
                     showModeDropdown = showModeDropdown,
                     onToggleModeDropdown = { showModeDropdown = it },
@@ -1068,7 +1100,7 @@ private fun PhoneControllerPairingView(
                     modifier = Modifier.clickable { onToggleManualIpField() }
                 )
 
-                AnimatedVisibility(visible = showManualIpField) {
+                PerfAnimatedVisibility(visible = showManualIpField) {
                     OutlinedTextField(
                         value = manualTvIp,
                         onValueChange = onManualTvIpChange,
@@ -1989,11 +2021,16 @@ private fun DockedUtilitySegment(
 }
 
 /**
- * Landscape Xbox / PPSSPP Controller View:
+ * Landscape Xbox / PSP Go Controller View:
  * - Automatically locks screen to Landscape.
- * - Includes a very tiny `PPSSPP` toggle in the center column that remaps every button & Left Stick
- *   to PPSSPP's built-in default controls (×/○/□/△, L/R, SELECT/START, D-Pad, Analog I/J/K/L,
- *   MENU/ESC, FF/TAB, SAVE/F2, LOAD/F4) with true held key injection and zero Accessibility hijack.
+ * - Toggling PPSSPP ON prompts: "Do you want to switch to PSP layout?"
+ *   - Yes -> switches to a sleek, uncluttered PSP Go-inspired no-screen deck (metallic-ring D-Pad,
+ *     compact knurled Analog Nub, circular split SELECT/START pod, metallic-ring △ ○ × □, and L/R shoulders).
+ *   - No  -> keeps the full Xbox layout with PPSSPP keymap active and reveals a compact `PSP` switch
+ *     button right above the `RNA` button to switch into PSP mode anytime.
+ *   - In PSP layout, that button above `RNA` displays `XBOX` for instant switching back.
+ * - Uses true multi-touch pointer-ID tracking, circular vector clamping, customizable sensitivity,
+ *   and ordered UDP frames for silky-smooth joystick control.
  */
 @Composable
 private fun XboxLandscapeGamepadView(
@@ -2001,7 +2038,10 @@ private fun XboxLandscapeGamepadView(
     assignedSlot: Int,
     currentMode: String,
     isPpssppMode: Boolean,
+    isPspLayoutActive: Boolean,
+    joystickSensitivity: Float,
     onTogglePpssppMode: (Boolean) -> Unit,
+    onSetPspLayoutActive: (Boolean) -> Unit,
     showModeDropdown: Boolean,
     onToggleModeDropdown: (Boolean) -> Unit,
     onSelectMode: (String) -> Unit,
@@ -2020,6 +2060,7 @@ private fun XboxLandscapeGamepadView(
     var hatX by remember { mutableFloatStateOf(0f) }
     var hatY by remember { mutableFloatStateOf(0f) }
     var buttonsMask by remember { mutableIntStateOf(0) }
+    var showSwitchToPspLayoutDialog by remember { mutableStateOf(false) }
 
     val pspBlue = Color(0xFF5DA9FF)
     val pspPink = Color(0xFFF48FB1)
@@ -2032,6 +2073,19 @@ private fun XboxLandscapeGamepadView(
         onDispose {
             RnaControllerNetworkBridge.clearActivePhoneGamepadState(isPpssppMode = false)
         }
+    }
+
+    fun resetAllControls(ppssppFlag: Boolean) {
+        buttonsMask = 0
+        leftStickX = 0f
+        leftStickY = 0f
+        rightStickX = 0f
+        rightStickY = 0f
+        leftTrigger = 0f
+        rightTrigger = 0f
+        hatX = 0f
+        hatY = 0f
+        RnaControllerNetworkBridge.clearActivePhoneGamepadState(isPpssppMode = ppssppFlag)
     }
 
     fun pushGamepadFrame(ppssppOverride: Boolean = latestIsPpssppMode) {
@@ -2063,584 +2117,1520 @@ private fun XboxLandscapeGamepadView(
         pushGamepadFrame()
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF161C2E),
-                        Color(0xFF0B0E17)
-                    )
-                )
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (isPpssppMode && isPspLayoutActive) {
+            // ══════════════════════════════════════════════════════════════════════════
+            // DEDICATED PSP GO-INSPIRED NO-SCREEN HANDHELD CONTROLLER LAYOUT
+            // ══════════════════════════════════════════════════════════════════════════
+            PspGoNoScreenGamepadView(
+                assignedSlot = assignedSlot,
+                leftStickX = leftStickX,
+                leftStickY = leftStickY,
+                joystickSensitivity = joystickSensitivity,
+                showModeDropdown = showModeDropdown,
+                onToggleModeDropdown = onToggleModeDropdown,
+                onSelectMode = onSelectMode,
+                onSwitchToXboxLayout = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    resetAllControls(ppssppFlag = true)
+                    onSetPspLayoutActive(false)
+                },
+                onAnalogAxisChanged = { nx, ny ->
+                    leftStickX = nx
+                    leftStickY = ny
+                    pushGamepadFrame(ppssppOverride = true)
+                },
+                onDpadDirectionChanged = { up, down, left, right ->
+                    hatX = when {
+                        left -> -1f
+                        right -> 1f
+                        else -> 0f
+                    }
+                    hatY = when {
+                        up -> -1f
+                        down -> 1f
+                        else -> 0f
+                    }
+                    val upBit = 1 shl XboxButtonBits.BIT_DPAD_UP
+                    val downBit = 1 shl XboxButtonBits.BIT_DPAD_DOWN
+                    val leftBit = 1 shl XboxButtonBits.BIT_DPAD_LEFT
+                    val rightBit = 1 shl XboxButtonBits.BIT_DPAD_RIGHT
+                    var nextMask = buttonsMask and (upBit or downBit or leftBit or rightBit).inv()
+                    if (up) nextMask = nextMask or upBit
+                    if (down) nextMask = nextMask or downBit
+                    if (left) nextMask = nextMask or leftBit
+                    if (right) nextMask = nextMask or rightBit
+                    if (nextMask != buttonsMask) {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        buttonsMask = nextMask
+                    }
+                    pushGamepadFrame(ppssppOverride = true)
+                },
+                onButtonPress = { keyCode, maskBit, pressed ->
+                    handleButtonPress(keyCode, maskBit, pressed)
+                },
+                onDisconnect = onDisconnect,
+                onClose = onClose
             )
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .testTag("xbox_controller_landscape_root"),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // ── LEFT SIDE: [LEFT STICK SQUARE BOX + D-PAD] WITH SMALL SIDE BUTTONS [LT/MENU, LB/L, L3/SAVE] ──
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left Stick Square Box (Top) + D-Pad Cluster (Bottom)
-            Column(
-                modifier = Modifier.fillMaxHeight(),
-                verticalArrangement = Arrangement.SpaceEvenly,
-                horizontalAlignment = Alignment.CenterHorizontally
+        } else {
+            // ══════════════════════════════════════════════════════════════════════════
+            // DEFAULT XBOX WIRELESS / PPSSPP DUAL-STICK LANDSCAPE LAYOUT
+            // ══════════════════════════════════════════════════════════════════════════
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A0D16))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("xbox_controller_landscape_root"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                BlankSquareAnalogStickBox(
-                    stickLabel = if (isPpssppMode) "PSP STICK" else "L-STICK",
-                    accentColor = if (isPpssppMode) pspBlue else CyanPrimary,
-                    currentX = leftStickX,
-                    currentY = leftStickY,
-                    onAxisChanged = { nx, ny ->
-                        leftStickX = nx
-                        leftStickY = ny
-                        pushGamepadFrame()
-                    },
-                    modifier = Modifier
-                        .size(120.dp)
-                        .testTag("xbox_left_analog_square_box")
-                )
-
-                // Bottom Left: D-Pad (UNDER the Left Stick Box)
-                Box(
-                    modifier = Modifier
-                        .size(124.dp)
-                        .testTag("xbox_dpad_cluster")
-                ) {
-                    // D-Pad UP
-                    GamepadHoldButton(
-                        label = "▲",
-                        accentColor = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .size(width = 42.dp, height = 40.dp)
-                            .testTag("xbox_dpad_up"),
-                        onPressChange = { pressed ->
-                            hatY = if (pressed) -1f else 0f
-                            handleButtonPress(KeyEvent.KEYCODE_DPAD_UP, 1 shl XboxButtonBits.BIT_DPAD_UP, pressed)
-                        }
-                    )
-                    // D-Pad DOWN
-                    GamepadHoldButton(
-                        label = "▼",
-                        accentColor = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .size(width = 42.dp, height = 40.dp)
-                            .testTag("xbox_dpad_down"),
-                        onPressChange = { pressed ->
-                            hatY = if (pressed) 1f else 0f
-                            handleButtonPress(KeyEvent.KEYCODE_DPAD_DOWN, 1 shl XboxButtonBits.BIT_DPAD_DOWN, pressed)
-                        }
-                    )
-                    // D-Pad LEFT
-                    GamepadHoldButton(
-                        label = "◀",
-                        accentColor = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .size(width = 40.dp, height = 42.dp)
-                            .testTag("xbox_dpad_left"),
-                        onPressChange = { pressed ->
-                            hatX = if (pressed) -1f else 0f
-                            handleButtonPress(KeyEvent.KEYCODE_DPAD_LEFT, 1 shl XboxButtonBits.BIT_DPAD_LEFT, pressed)
-                        }
-                    )
-                    // D-Pad RIGHT
-                    GamepadHoldButton(
-                        label = "▶",
-                        accentColor = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .size(width = 40.dp, height = 42.dp)
-                            .testTag("xbox_dpad_right"),
-                        onPressChange = { pressed ->
-                            hatX = if (pressed) 1f else 0f
-                            handleButtonPress(KeyEvent.KEYCODE_DPAD_RIGHT, 1 shl XboxButtonBits.BIT_DPAD_RIGHT, pressed)
-                        }
-                    )
-                }
-            }
-
-            // Small Left Side Buttons (LT/MENU, LB/L, L3/SAVE)
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                GamepadHoldButton(
-                    label = if (isPpssppMode) "MENU" else "LT",
-                    subLabel = if (isPpssppMode) "ESC" else null,
-                    accentColor = AmberAccent,
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 38.dp)
-                        .testTag("xbox_btn_lt"),
-                    onPressChange = { pressed ->
-                        leftTrigger = if (pressed) 1f else 0f
-                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_L2, 1 shl XboxButtonBits.BIT_LT, pressed)
-                    }
-                )
-                GamepadHoldButton(
-                    label = if (isPpssppMode) "L" else "LB",
-                    accentColor = if (isPpssppMode) pspBlue else CyanPrimary,
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 38.dp)
-                        .testTag("xbox_btn_lb"),
-                    onPressChange = { pressed ->
-                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_L1, 1 shl XboxButtonBits.BIT_LB, pressed)
-                    }
-                )
-                GamepadHoldButton(
-                    label = if (isPpssppMode) "SAVE" else "L3",
-                    subLabel = if (isPpssppMode) "F2" else null,
-                    accentColor = if (isPpssppMode) EmeraldSuccess else CyanPrimary,
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 38.dp)
-                        .testTag("xbox_btn_l3"),
-                    onPressChange = { pressed ->
-                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_THUMBL, 1 shl XboxButtonBits.BIT_THUMBL, pressed)
-                    }
-                )
-            }
-        }
-
-        // ── CENTER COLUMN: TOP DROPDOWN + TINY PPSSPP TOGGLE + GUIDE / SELECT / START + BADGE ──
-        Column(
-            modifier = Modifier
-                .width(216.dp)
-                .fillMaxHeight()
-                .padding(horizontal = 6.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Top Mode Dropdown + Close button + Very Tiny PPSSPP Toggle
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+                // ── LEFT SIDE: SMOOTH ANALOG STICK + D-PAD + SIDE BUMPERS ──
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box {
+                    Column(
+                        modifier = Modifier.fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceEvenly,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        SmoothAnalogJoystick(
+                            stickLabel = if (isPpssppMode) "PSP STICK" else "L-STICK",
+                            accentColor = if (isPpssppMode) pspBlue else CyanPrimary,
+                            sensitivity = joystickSensitivity,
+                            currentX = leftStickX,
+                            currentY = leftStickY,
+                            onAxisChanged = { nx, ny ->
+                                leftStickX = nx
+                                leftStickY = ny
+                                pushGamepadFrame()
+                            },
+                            modifier = Modifier
+                                .size(124.dp)
+                                .testTag("xbox_left_analog_square_box")
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .size(124.dp)
+                                .testTag("xbox_dpad_cluster")
+                        ) {
+                            GamepadHoldButton(
+                                label = "▲",
+                                accentColor = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .size(width = 42.dp, height = 40.dp)
+                                    .testTag("xbox_dpad_up"),
+                                onPressChange = { pressed ->
+                                    hatY = if (pressed) -1f else 0f
+                                    handleButtonPress(KeyEvent.KEYCODE_DPAD_UP, 1 shl XboxButtonBits.BIT_DPAD_UP, pressed)
+                                }
+                            )
+                            GamepadHoldButton(
+                                label = "▼",
+                                accentColor = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .size(width = 42.dp, height = 40.dp)
+                                    .testTag("xbox_dpad_down"),
+                                onPressChange = { pressed ->
+                                    hatY = if (pressed) 1f else 0f
+                                    handleButtonPress(KeyEvent.KEYCODE_DPAD_DOWN, 1 shl XboxButtonBits.BIT_DPAD_DOWN, pressed)
+                                }
+                            )
+                            GamepadHoldButton(
+                                label = "◀",
+                                accentColor = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .size(width = 40.dp, height = 42.dp)
+                                    .testTag("xbox_dpad_left"),
+                                onPressChange = { pressed ->
+                                    hatX = if (pressed) -1f else 0f
+                                    handleButtonPress(KeyEvent.KEYCODE_DPAD_LEFT, 1 shl XboxButtonBits.BIT_DPAD_LEFT, pressed)
+                                }
+                            )
+                            GamepadHoldButton(
+                                label = "▶",
+                                accentColor = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .size(width = 40.dp, height = 42.dp)
+                                    .testTag("xbox_dpad_right"),
+                                onPressChange = { pressed ->
+                                    hatX = if (pressed) 1f else 0f
+                                    handleButtonPress(KeyEvent.KEYCODE_DPAD_RIGHT, 1 shl XboxButtonBits.BIT_DPAD_RIGHT, pressed)
+                                }
+                            )
+                        }
+                    }
+
+                    // Small Left Side Buttons (LT/MENU, LB/L, L3/SAVE)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        GamepadHoldButton(
+                            label = if (isPpssppMode) "MENU" else "LT",
+                            subLabel = if (isPpssppMode) "ESC" else null,
+                            accentColor = AmberAccent,
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 38.dp)
+                                .testTag("xbox_btn_lt"),
+                            onPressChange = { pressed ->
+                                leftTrigger = if (pressed) 1f else 0f
+                                handleButtonPress(KeyEvent.KEYCODE_BUTTON_L2, 1 shl XboxButtonBits.BIT_LT, pressed)
+                            }
+                        )
+                        GamepadHoldButton(
+                            label = if (isPpssppMode) "L" else "LB",
+                            accentColor = if (isPpssppMode) pspBlue else CyanPrimary,
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 38.dp)
+                                .testTag("xbox_btn_lb"),
+                            onPressChange = { pressed ->
+                                handleButtonPress(KeyEvent.KEYCODE_BUTTON_L1, 1 shl XboxButtonBits.BIT_LB, pressed)
+                            }
+                        )
+                        GamepadHoldButton(
+                            label = if (isPpssppMode) "SAVE" else "L3",
+                            subLabel = if (isPpssppMode) "F2" else null,
+                            accentColor = if (isPpssppMode) EmeraldSuccess else CyanPrimary,
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 38.dp)
+                                .testTag("xbox_btn_l3"),
+                            onPressChange = { pressed ->
+                                handleButtonPress(KeyEvent.KEYCODE_BUTTON_THUMBL, 1 shl XboxButtonBits.BIT_THUMBL, pressed)
+                            }
+                        )
+                    }
+                }
+
+                // ── CENTER COLUMN: TOP DROPDOWN + PPSSPP TOGGLE + SMALL `PSP` BUTTON ABOVE `RNA` + SELECT/START ──
+                Column(
+                    modifier = Modifier
+                        .width(216.dp)
+                        .fillMaxHeight()
+                        .padding(horizontal = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Top Mode Dropdown + Close button + PPSSPP Toggle
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = Color(0xFF151B2B),
+                                    border = BorderStroke(1.dp, if (isPpssppMode) pspBlue else EmeraldSuccess),
+                                    modifier = Modifier.clickable { onToggleModeDropdown(true) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Gamepad,
+                                            contentDescription = null,
+                                            tint = if (isPpssppMode) pspBlue else EmeraldSuccess,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = if (isPpssppMode) "PPSSPP #$assignedSlot" else "Controller #$assignedSlot",
+                                            color = Color.White,
+                                            fontFamily = BodyFontFamily,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = null,
+                                            tint = if (isPpssppMode) pspBlue else EmeraldSuccess,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = showModeDropdown,
+                                    onDismissRequest = { onToggleModeDropdown(false) },
+                                    modifier = Modifier.background(Color(0xFF141B2D))
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("TV Remote Mode (Portrait)", color = Color.White, fontFamily = BodyFontFamily, fontWeight = FontWeight.SemiBold) },
+                                        onClick = { onSelectMode("REMOTE") }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Xbox / PSP Mode (Landscape)", color = EmeraldSuccess, fontFamily = BodyFontFamily, fontWeight = FontWeight.Bold) },
+                                        onClick = { onSelectMode("CONTROLLER") }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Google AI API Key", color = AmberAccent, fontFamily = BodyFontFamily, fontWeight = FontWeight.SemiBold) },
+                                        onClick = { onSelectMode("API_KEY") }
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                IconButton(onClick = onDisconnect, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.LinkOff, contentDescription = "Unpair", tint = CoralAccent, modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        // Compact PPSSPP Remap Toggle Pill
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = Color(0xFF1F253B),
-                            border = BorderStroke(1.dp, if (isPpssppMode) pspBlue else EmeraldSuccess),
-                            modifier = Modifier.clickable { onToggleModeDropdown(true) }
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isPpssppMode) pspBlue.copy(alpha = 0.2f) else Color(0xFF131826),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isPpssppMode) pspBlue else Color(0x28FFFFFF)
+                            ),
+                            modifier = Modifier
+                                .clickable {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    val next = !isPpssppMode
+                                    resetAllControls(ppssppFlag = next)
+                                    onTogglePpssppMode(next)
+                                    if (next) {
+                                        showSwitchToPspLayoutDialog = true
+                                    }
+                                }
+                                .testTag("xbox_ppsspp_mode_toggle")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Gamepad,
-                                    contentDescription = null,
-                                    tint = if (isPpssppMode) pspBlue else EmeraldSuccess,
-                                    modifier = Modifier.size(15.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isPpssppMode) pspBlue else Color(0xFF5A6278))
                                 )
                                 Text(
-                                    text = if (isPpssppMode) "PPSSPP #$assignedSlot" else "Controller #$assignedSlot",
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    text = if (isPpssppMode) "PPSSPP ON" else "PPSSPP",
+                                    color = if (isPpssppMode) pspBlue else Color(0xFF8B93AA),
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
                                 )
-                                Icon(
-                                    imageVector = Icons.Default.ArrowDropDown,
-                                    contentDescription = null,
-                                    tint = if (isPpssppMode) pspBlue else EmeraldSuccess,
-                                    modifier = Modifier.size(16.dp)
+                            }
+                        }
+                    }
+
+                    // Center Cluster: Small `PSP` button right above `RNA` Guide Button + SELECT & START
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Small `PSP` quick-switch pill directly above the RNA button
+                        if (isPpssppMode) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFF182235),
+                                border = BorderStroke(1.dp, Color(0xFFC8D0DE).copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        resetAllControls(ppssppFlag = true)
+                                        onSetPspLayoutActive(true)
+                                    }
+                                    .testTag("xbox_switch_to_psp_btn")
+                            ) {
+                                Text(
+                                    text = "PSP",
+                                    color = Color(0xFFF1F5F9),
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 1.4.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
                                 )
                             }
                         }
 
-                        DropdownMenu(
-                            expanded = showModeDropdown,
-                            onDismissRequest = { onToggleModeDropdown(false) },
-                            modifier = Modifier.background(Color(0xFF1A2035))
+                        var guidePressed by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (guidePressed) CyanPrimary else Color(0xFF151C2E),
+                            border = BorderStroke(2.dp, if (guidePressed) Color.White else if (isPpssppMode) pspBlue else CyanPrimary),
+                            modifier = Modifier
+                                .size(62.dp)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        guidePressed = true
+                                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, true)
+                                        waitForUpOrCancellation()
+                                        guidePressed = false
+                                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, false)
+                                    }
+                                }
+                                .testTag("xbox_btn_rna_guide")
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("TV Remote Mode (Portrait)", color = Color.White, fontWeight = FontWeight.Bold) },
-                                onClick = { onSelectMode("REMOTE") }
+                            Box(contentAlignment = Alignment.Center) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
+                                    contentDescription = "RNA Guide Button",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GamepadHoldButton(
+                                label = if (isPpssppMode) "SELECT" else "BACK",
+                                subLabel = if (isPpssppMode) "V" else "Select",
+                                accentColor = Color(0xFFB5B8CE),
+                                modifier = Modifier
+                                    .width(76.dp)
+                                    .height(36.dp)
+                                    .testTag("xbox_btn_select"),
+                                onPressChange = { pressed ->
+                                    handleButtonPress(KeyEvent.KEYCODE_BUTTON_SELECT, 1 shl XboxButtonBits.BIT_SELECT, pressed)
+                                }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Xbox / PPSSPP Mode (Landscape)", color = EmeraldSuccess, fontWeight = FontWeight.Bold) },
-                                onClick = { onSelectMode("CONTROLLER") }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Google AI API Key", color = AmberAccent, fontWeight = FontWeight.Bold) },
-                                onClick = { onSelectMode("API_KEY") }
+
+                            GamepadHoldButton(
+                                label = "START",
+                                subLabel = if (isPpssppMode) "Space" else "Menu",
+                                accentColor = Color(0xFFB5B8CE),
+                                modifier = Modifier
+                                    .width(76.dp)
+                                    .height(36.dp)
+                                    .testTag("xbox_btn_start"),
+                                onPressChange = { pressed ->
+                                    handleButtonPress(KeyEvent.KEYCODE_BUTTON_START, 1 shl XboxButtonBits.BIT_START, pressed)
+                                }
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = onDisconnect, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.LinkOff, contentDescription = "Unpair", tint = CoralAccent, modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                    // Bottom Player Slot & Sensitivity Badge
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF131826),
+                        border = BorderStroke(1.dp, if (isPpssppMode) pspBlue.copy(alpha = 0.35f) else Color(0x26FFFFFF)),
+                        modifier = Modifier.clickable { onOpenEditName() }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "$controllerName · P$assignedSlot",
+                                color = if (isPpssppMode) pspBlue else CyanPrimary,
+                                fontFamily = BodyFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = String.format(
+                                    java.util.Locale.US,
+                                    "%s · %.1fx stick",
+                                    if (isPpssppMode) "PPSSPP Keymap" else "Xbox Wireless",
+                                    joystickSensitivity
+                                ),
+                                color = Color(0xFF8B98B1),
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp
+                            )
                         }
                     }
                 }
 
-                // Very Tiny PPSSPP Remap Toggle Pill
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isPpssppMode) pspBlue.copy(alpha = 0.22f) else Color(0xFF151929),
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (isPpssppMode) pspBlue else Color(0x28FFFFFF)
-                    ),
+                // ── RIGHT SIDE: SIDE BUMPERS + FACE BUTTONS + SMOOTH RIGHT ANALOG STICK ──
+                Row(
                     modifier = Modifier
-                        .clickable {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            val next = !isPpssppMode
-                            buttonsMask = 0
-                            leftStickX = 0f
-                            leftStickY = 0f
-                            rightStickX = 0f
-                            rightStickY = 0f
-                            leftTrigger = 0f
-                            rightTrigger = 0f
-                            hatX = 0f
-                            hatY = 0f
-                            onTogglePpssppMode(next)
-                            RnaControllerNetworkBridge.clearActivePhoneGamepadState(isPpssppMode = next)
-                        }
-                        .testTag("xbox_ppsspp_mode_toggle")
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        GamepadHoldButton(
+                            label = if (isPpssppMode) "FF" else "RT",
+                            subLabel = if (isPpssppMode) "TAB" else null,
+                            accentColor = AmberAccent,
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 38.dp)
+                                .testTag("xbox_btn_rt"),
+                            onPressChange = { pressed ->
+                                rightTrigger = if (pressed) 1f else 0f
+                                handleButtonPress(KeyEvent.KEYCODE_BUTTON_R2, 1 shl XboxButtonBits.BIT_RT, pressed)
+                            }
+                        )
+                        GamepadHoldButton(
+                            label = if (isPpssppMode) "R" else "RB",
+                            accentColor = if (isPpssppMode) pspBlue else CyanPrimary,
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 38.dp)
+                                .testTag("xbox_btn_rb"),
+                            onPressChange = { pressed ->
+                                handleButtonPress(KeyEvent.KEYCODE_BUTTON_R1, 1 shl XboxButtonBits.BIT_RB, pressed)
+                            }
+                        )
+                        GamepadHoldButton(
+                            label = if (isPpssppMode) "LOAD" else "R3",
+                            subLabel = if (isPpssppMode) "F4" else null,
+                            accentColor = VioletSecondary,
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 38.dp)
+                                .testTag("xbox_btn_r3"),
+                            onPressChange = { pressed ->
+                                handleButtonPress(KeyEvent.KEYCODE_BUTTON_THUMBR, 1 shl XboxButtonBits.BIT_THUMBR, pressed)
+                            }
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceEvenly,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (isPpssppMode) pspBlue else Color(0xFF5A6278))
-                        )
-                        Text(
-                            text = if (isPpssppMode) "PPSSPP ON" else "PPSSPP",
-                            color = if (isPpssppMode) pspBlue else Color(0xFF8B93AA),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.7.sp
-                        )
-                    }
-                }
-            }
-
-            // Center Cluster: RNA Guide Button + SELECT & START
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                var guidePressed by remember { mutableStateOf(false) }
-                Surface(
-                    shape = CircleShape,
-                    color = if (guidePressed) CyanPrimary else Color(0xFF1A2136),
-                    border = BorderStroke(2.5.dp, if (guidePressed) Color.White else if (isPpssppMode) pspBlue else CyanPrimary),
-                    shadowElevation = 16.dp,
-                    modifier = Modifier
-                        .size(66.dp)
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false)
-                                guidePressed = true
-                                handleButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, true)
-                                waitForUpOrCancellation()
-                                guidePressed = false
-                                handleButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, false)
-                            }
+                                .size(130.dp)
+                                .testTag("xbox_xyab_cluster")
+                        ) {
+                            XboxFaceButton(
+                                letter = if (isPpssppMode) "△" else "Y",
+                                accentColor = if (isPpssppMode) pspGreen else AmberAccent,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .testTag("xbox_btn_y"),
+                                onPressChange = { pressed ->
+                                    handleButtonPress(KeyEvent.KEYCODE_BUTTON_Y, 1 shl XboxButtonBits.BIT_Y, pressed)
+                                }
+                            )
+                            XboxFaceButton(
+                                letter = if (isPpssppMode) "×" else "A",
+                                accentColor = if (isPpssppMode) pspBlue else EmeraldSuccess,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .testTag("xbox_btn_a"),
+                                onPressChange = { pressed ->
+                                    handleButtonPress(KeyEvent.KEYCODE_BUTTON_A, 1 shl XboxButtonBits.BIT_A, pressed)
+                                }
+                            )
+                            XboxFaceButton(
+                                letter = if (isPpssppMode) "□" else "X",
+                                accentColor = if (isPpssppMode) pspPink else CyanPrimary,
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .testTag("xbox_btn_x"),
+                                onPressChange = { pressed ->
+                                    handleButtonPress(KeyEvent.KEYCODE_BUTTON_X, 1 shl XboxButtonBits.BIT_X, pressed)
+                                }
+                            )
+                            XboxFaceButton(
+                                letter = if (isPpssppMode) "○" else "B",
+                                accentColor = if (isPpssppMode) pspRed else CoralAccent,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .testTag("xbox_btn_b"),
+                                onPressChange = { pressed ->
+                                    handleButtonPress(KeyEvent.KEYCODE_BUTTON_B, 1 shl XboxButtonBits.BIT_B, pressed)
+                                }
+                            )
                         }
-                        .testTag("xbox_btn_rna_guide")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
-                            contentDescription = "RNA Guide Button",
-                            contentScale = ContentScale.Crop,
+
+                        SmoothAnalogJoystick(
+                            stickLabel = if (isPpssppMode) "CAM" else "R-STICK",
+                            accentColor = VioletSecondary,
+                            sensitivity = joystickSensitivity,
+                            currentX = rightStickX,
+                            currentY = rightStickY,
+                            onAxisChanged = { nx, ny ->
+                                rightStickX = nx
+                                rightStickY = ny
+                                pushGamepadFrame()
+                            },
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
+                                .size(124.dp)
+                                .testTag("xbox_right_analog_square_box")
                         )
                     }
-                }
-
-                // Back (Select) & Start Row
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    GamepadHoldButton(
-                        label = if (isPpssppMode) "SELECT" else "BACK",
-                        subLabel = if (isPpssppMode) "V" else "Select",
-                        accentColor = Color(0xFFB5B8CE),
-                        modifier = Modifier
-                            .width(78.dp)
-                            .height(38.dp)
-                            .testTag("xbox_btn_select"),
-                        onPressChange = { pressed ->
-                            handleButtonPress(KeyEvent.KEYCODE_BUTTON_SELECT, 1 shl XboxButtonBits.BIT_SELECT, pressed)
-                        }
-                    )
-
-                    GamepadHoldButton(
-                        label = "START",
-                        subLabel = if (isPpssppMode) "Space" else "Menu",
-                        accentColor = Color(0xFFB5B8CE),
-                        modifier = Modifier
-                            .width(78.dp)
-                            .height(38.dp)
-                            .testTag("xbox_btn_start"),
-                        onPressChange = { pressed ->
-                            handleButtonPress(KeyEvent.KEYCODE_BUTTON_START, 1 shl XboxButtonBits.BIT_START, pressed)
-                        }
-                    )
-                }
-            }
-
-            // Bottom Player Slot & Controller Name Badge
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xFF151929),
-                border = BorderStroke(1.dp, if (isPpssppMode) pspBlue.copy(alpha = 0.35f) else Color(0x2EFFFFFF)),
-                modifier = Modifier.clickable { onOpenEditName() }
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "$controllerName • Player $assignedSlot",
-                        color = if (isPpssppMode) pspBlue else CyanPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = if (isPpssppMode) "PPSSPP Native Keymap Active" else "Xbox Wireless Controller Spoof Active",
-                        color = Color(0xFF8F92A6),
-                        fontSize = 9.sp
-                    )
                 }
             }
         }
 
-        // ── RIGHT SIDE: SMALL SIDE BUTTONS [RT/FF, RB/R, R3/LOAD] + [△/○/×/□ OR Y/B/A/X + RIGHT STICK] ──
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Small Right Side Buttons (RT/FF, RB/R, R3/LOAD)
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                GamepadHoldButton(
-                    label = if (isPpssppMode) "FF" else "RT",
-                    subLabel = if (isPpssppMode) "TAB" else null,
-                    accentColor = AmberAccent,
+        // ── PPSSPP ENABLED POPUP: "Do you want to switch to PSP layout?" ──
+        if (showSwitchToPspLayoutDialog) {
+            Dialog(onDismissRequest = { showSwitchToPspLayoutDialog = false }) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color(0xFF0E1320),
+                    border = BorderStroke(1.dp, Color(0x2AFFFFFF)),
                     modifier = Modifier
-                        .size(width = 48.dp, height = 38.dp)
-                        .testTag("xbox_btn_rt"),
-                    onPressChange = { pressed ->
-                        rightTrigger = if (pressed) 1f else 0f
-                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_R2, 1 shl XboxButtonBits.BIT_RT, pressed)
-                    }
-                )
-                GamepadHoldButton(
-                    label = if (isPpssppMode) "R" else "RB",
-                    accentColor = if (isPpssppMode) pspBlue else CyanPrimary,
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 38.dp)
-                        .testTag("xbox_btn_rb"),
-                    onPressChange = { pressed ->
-                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_R1, 1 shl XboxButtonBits.BIT_RB, pressed)
-                    }
-                )
-                GamepadHoldButton(
-                    label = if (isPpssppMode) "LOAD" else "R3",
-                    subLabel = if (isPpssppMode) "F4" else null,
-                    accentColor = VioletSecondary,
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 38.dp)
-                        .testTag("xbox_btn_r3"),
-                    onPressChange = { pressed ->
-                        handleButtonPress(KeyEvent.KEYCODE_BUTTON_THUMBR, 1 shl XboxButtonBits.BIT_THUMBR, pressed)
-                    }
-                )
-            }
-
-            // Face Buttons Diamond Cluster (Top) + Right Stick Square Box (Bottom)
-            Column(
-                modifier = Modifier.fillMaxHeight(),
-                verticalArrangement = Arrangement.SpaceEvenly,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(130.dp)
-                        .testTag("xbox_xyab_cluster")
+                        .widthIn(max = 380.dp)
+                        .testTag("psp_layout_prompt_dialog")
                 ) {
-                    // Top: △ (Triangle) or Y
-                    XboxFaceButton(
-                        letter = if (isPpssppMode) "△" else "Y",
-                        accentColor = if (isPpssppMode) pspGreen else AmberAccent,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .testTag("xbox_btn_y"),
-                        onPressChange = { pressed ->
-                            handleButtonPress(KeyEvent.KEYCODE_BUTTON_Y, 1 shl XboxButtonBits.BIT_Y, pressed)
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "PPSSPP MODE",
+                                color = pspBlue,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.2.sp
+                            )
+                            Text(
+                                text = "Switch to PSP layout?",
+                                color = Color(0xFFF8FAFC),
+                                fontFamily = DisplayFontFamily,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Use the clean handheld PSP deck (D-Pad, Analog Nub, SELECT/START, L/R, and △ ○ × □). You can switch back to Xbox anytime.",
+                                color = Color(0xFF94A3B8),
+                                fontFamily = BodyFontFamily,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp
+                            )
                         }
-                    )
-                    // Bottom: × (Cross) or A
-                    XboxFaceButton(
-                        letter = if (isPpssppMode) "×" else "A",
-                        accentColor = if (isPpssppMode) pspBlue else EmeraldSuccess,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .testTag("xbox_btn_a"),
-                        onPressChange = { pressed ->
-                            handleButtonPress(KeyEvent.KEYCODE_BUTTON_A, 1 shl XboxButtonBits.BIT_A, pressed)
-                        }
-                    )
-                    // Left: □ (Square) or X
-                    XboxFaceButton(
-                        letter = if (isPpssppMode) "□" else "X",
-                        accentColor = if (isPpssppMode) pspPink else CyanPrimary,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .testTag("xbox_btn_x"),
-                        onPressChange = { pressed ->
-                            handleButtonPress(KeyEvent.KEYCODE_BUTTON_X, 1 shl XboxButtonBits.BIT_X, pressed)
-                        }
-                    )
-                    // Right: ○ (Circle) or B
-                    XboxFaceButton(
-                        letter = if (isPpssppMode) "○" else "B",
-                        accentColor = if (isPpssppMode) pspRed else CoralAccent,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .testTag("xbox_btn_b"),
-                        onPressChange = { pressed ->
-                            handleButtonPress(KeyEvent.KEYCODE_BUTTON_B, 1 shl XboxButtonBits.BIT_B, pressed)
-                        }
-                    )
-                }
 
-                // Bottom Right: Blank Square Box for Right Analog Stick
-                BlankSquareAnalogStickBox(
-                    stickLabel = if (isPpssppMode) "CAM" else "R-STICK",
-                    accentColor = VioletSecondary,
-                    currentX = rightStickX,
-                    currentY = rightStickY,
-                    onAxisChanged = { nx, ny ->
-                        rightStickX = nx
-                        rightStickY = ny
-                        pushGamepadFrame()
-                    },
-                    modifier = Modifier
-                        .size(120.dp)
-                        .testTag("xbox_right_analog_square_box")
-                )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    showSwitchToPspLayoutDialog = false
+                                    onSetPspLayoutActive(false)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("psp_prompt_keep_xbox_btn")
+                            ) {
+                                Text(
+                                    text = "No, Keep Xbox",
+                                    color = Color(0xFFCBD5E1),
+                                    fontFamily = BodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    showSwitchToPspLayoutDialog = false
+                                    resetAllControls(ppssppFlag = true)
+                                    onSetPspLayoutActive(true)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = pspBlue,
+                                    contentColor = Color(0xFF070A12)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("psp_prompt_switch_psp_btn")
+                            ) {
+                                Text(
+                                    text = "Switch to PSP",
+                                    fontFamily = DisplayFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 /**
- * Blank Square Touch Box for Left & Right Analog Sticks:
- * - Dragging anywhere inside the square immediately streams normalized (-1.0..+1.0) X/Y axis values
- *   with zero lag and automatically springs back to (0, 0) when released.
+ * PSP Go-Inspired No-Screen Handheld Controller Deck:
+ * Clean matte-charcoal chassis with metallic brushed-silver circular wells:
+ * - Top shoulders: L (top-left) and R (top-right)
+ * - Top-center: compact controller dropdown + `XBOX` switch pill directly above the `RNA` Guide button
+ * - Left metallic ring well: 4-way slideable PSP D-Pad
+ * - Lower-center recessed wells: knurled PSP Analog Nub (left) + split SELECT/START circular pod (right)
+ * - Right metallic ring well: △ ○ × □ PlayStation face buttons
  */
 @Composable
-private fun BlankSquareAnalogStickBox(
+private fun PspGoNoScreenGamepadView(
+    assignedSlot: Int,
+    leftStickX: Float,
+    leftStickY: Float,
+    joystickSensitivity: Float,
+    showModeDropdown: Boolean,
+    onToggleModeDropdown: (Boolean) -> Unit,
+    onSelectMode: (String) -> Unit,
+    onSwitchToXboxLayout: () -> Unit,
+    onAnalogAxisChanged: (Float, Float) -> Unit,
+    onDpadDirectionChanged: (up: Boolean, down: Boolean, left: Boolean, right: Boolean) -> Unit,
+    onButtonPress: (keyCode: Int, maskBit: Int, pressed: Boolean) -> Unit,
+    onDisconnect: () -> Unit,
+    onClose: () -> Unit
+) {
+    val view = LocalView.current
+    val silverRingBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xFFE2E8F0),
+                Color(0xFF7A8394),
+                Color(0xFFF1F5F9),
+                Color(0xFF646D7E)
+            )
+        )
+    }
+    val deckBodyColor = Color(0xFF161922)
+    val recessedWellColor = Color(0xFF0E1017)
+    val pspBlue = Color(0xFF60A5FA)
+    val pspGreen = Color(0xFF4ADE80)
+    val pspRed = Color(0xFFF87171)
+    val pspPink = Color(0xFFF472B6)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0B0D13))
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .testTag("psp_go_controller_landscape_root"),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        // ── TOP SHOULDER ROW: [L Bumper] — [Compact Mode Pill + Close] — [R Bumper] ──
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PspShoulderBumper(
+                label = "L",
+                isLeft = true,
+                modifier = Modifier
+                    .width(138.dp)
+                    .height(42.dp)
+                    .testTag("psp_btn_l"),
+                onPressChange = { pressed ->
+                    onButtonPress(KeyEvent.KEYCODE_BUTTON_L1, 1 shl XboxButtonBits.BIT_LB, pressed)
+                }
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = deckBodyColor,
+                        border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                        modifier = Modifier.clickable { onToggleModeDropdown(true) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(pspBlue)
+                            )
+                            Text(
+                                text = "PSP #$assignedSlot",
+                                color = Color(0xFFE2E8F0),
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = null,
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showModeDropdown,
+                        onDismissRequest = { onToggleModeDropdown(false) },
+                        modifier = Modifier.background(Color(0xFF141B2D))
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("TV Remote Mode (Portrait)", color = Color.White, fontFamily = BodyFontFamily, fontWeight = FontWeight.SemiBold) },
+                            onClick = { onSelectMode("REMOTE") }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Switch to Xbox Layout", color = EmeraldSuccess, fontFamily = BodyFontFamily, fontWeight = FontWeight.Bold) },
+                            onClick = {
+                                onToggleModeDropdown(false)
+                                onSwitchToXboxLayout()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Google AI API Key", color = AmberAccent, fontFamily = BodyFontFamily, fontWeight = FontWeight.SemiBold) },
+                            onClick = { onSelectMode("API_KEY") }
+                        )
+                    }
+                }
+
+                // Subtle Menu/ESC trigger for PPSSPP pause menu
+                GamepadHoldButton(
+                    label = "MENU",
+                    accentColor = Color(0xFF94A3B8),
+                    modifier = Modifier
+                        .width(54.dp)
+                        .height(30.dp)
+                        .testTag("psp_btn_menu"),
+                    onPressChange = { pressed ->
+                        onButtonPress(KeyEvent.KEYCODE_BUTTON_L2, 1 shl XboxButtonBits.BIT_LT, pressed)
+                    }
+                )
+
+                IconButton(onClick = onDisconnect, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.LinkOff, contentDescription = "Unpair", tint = CoralAccent, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color(0xFFE2E8F0), modifier = Modifier.size(18.dp))
+                }
+            }
+
+            PspShoulderBumper(
+                label = "R",
+                isLeft = false,
+                modifier = Modifier
+                    .width(138.dp)
+                    .height(42.dp)
+                    .testTag("psp_btn_r"),
+                onPressChange = { pressed ->
+                    onButtonPress(KeyEvent.KEYCODE_BUTTON_R1, 1 shl XboxButtonBits.BIT_RB, pressed)
+                }
+            )
+        }
+
+        // ── MAIN PSP GO HARDWARE CONTROL DECK (NO SCREEN) ──
+        Surface(
+            shape = RoundedCornerShape(38.dp),
+            color = deckBodyColor,
+            border = BorderStroke(1.5.dp, Color(0x28E2E8F0)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(top = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // ── LEFT METALLIC RING WELL: PSP 4-WAY D-PAD ──
+                Box(
+                    modifier = Modifier
+                        .size(172.dp)
+                        .clip(CircleShape)
+                        .background(recessedWellColor)
+                        .border(width = 4.dp, brush = silverRingBrush, shape = CircleShape)
+                        .padding(12.dp)
+                        .testTag("psp_dpad_ring_well"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PspSlideableDpad(
+                        onDirectionChanged = onDpadDirectionChanged,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // ── CENTER DECK: [XBOX BUTTON ABOVE RNA BUTTON] + [ANALOG NUB & SELECT/START WELLS] ──
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 10.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Upper Center: Compact `XBOX` quick-switch button directly above `RNA` button
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF1F273B),
+                            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.75f)),
+                            modifier = Modifier
+                                .clickable { onSwitchToXboxLayout() }
+                                .testTag("psp_switch_to_xbox_btn")
+                        ) {
+                            Text(
+                                text = "XBOX",
+                                color = EmeraldSuccess,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.4.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                            )
+                        }
+
+                        var rnaGuidePressed by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (rnaGuidePressed) pspBlue else Color(0xFF10141F),
+                            border = BorderStroke(1.5.dp, if (rnaGuidePressed) Color.White else Color(0x55E2E8F0)),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        rnaGuidePressed = true
+                                        onButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, true)
+                                        waitForUpOrCancellation()
+                                        rnaGuidePressed = false
+                                        onButtonPress(KeyEvent.KEYCODE_BUTTON_MODE, 1 shl XboxButtonBits.BIT_MODE, false)
+                                    }
+                                }
+                                .testTag("psp_btn_rna_guide")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
+                                    contentDescription = "RNA Guide Button",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
+                        }
+                    }
+
+                    // Lower Center: Signature PSP Go side-by-side recessed circular wells
+                    // [Knurled Analog Nub]  +  [Split SELECT / START Pod]
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PspGoKnurledAnalogNub(
+                            currentX = leftStickX,
+                            currentY = leftStickY,
+                            sensitivity = joystickSensitivity,
+                            onAxisChanged = onAnalogAxisChanged,
+                            modifier = Modifier
+                                .size(104.dp)
+                                .testTag("psp_analog_nub")
+                        )
+
+                        PspGoSelectStartPod(
+                            onSelectPressChange = { pressed ->
+                                onButtonPress(KeyEvent.KEYCODE_BUTTON_SELECT, 1 shl XboxButtonBits.BIT_SELECT, pressed)
+                            },
+                            onStartPressChange = { pressed ->
+                                onButtonPress(KeyEvent.KEYCODE_BUTTON_START, 1 shl XboxButtonBits.BIT_START, pressed)
+                            },
+                            modifier = Modifier
+                                .size(104.dp)
+                                .testTag("psp_select_start_pod")
+                        )
+                    }
+                }
+
+                // ── RIGHT METALLIC RING WELL: PLAYSTATION △ ○ × □ FACE BUTTONS ──
+                Box(
+                    modifier = Modifier
+                        .size(172.dp)
+                        .clip(CircleShape)
+                        .background(recessedWellColor)
+                        .border(width = 4.dp, brush = silverRingBrush, shape = CircleShape)
+                        .padding(14.dp)
+                        .testTag("psp_face_ring_well")
+                ) {
+                    PspRingFaceButton(
+                        symbol = "△",
+                        accentColor = pspGreen,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .testTag("psp_btn_triangle"),
+                        onPressChange = { pressed ->
+                            onButtonPress(KeyEvent.KEYCODE_BUTTON_Y, 1 shl XboxButtonBits.BIT_Y, pressed)
+                        }
+                    )
+                    PspRingFaceButton(
+                        symbol = "×",
+                        accentColor = pspBlue,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .testTag("psp_btn_cross"),
+                        onPressChange = { pressed ->
+                            onButtonPress(KeyEvent.KEYCODE_BUTTON_A, 1 shl XboxButtonBits.BIT_A, pressed)
+                        }
+                    )
+                    PspRingFaceButton(
+                        symbol = "□",
+                        accentColor = pspPink,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .testTag("psp_btn_square"),
+                        onPressChange = { pressed ->
+                            onButtonPress(KeyEvent.KEYCODE_BUTTON_X, 1 shl XboxButtonBits.BIT_X, pressed)
+                        }
+                    )
+                    PspRingFaceButton(
+                        symbol = "○",
+                        accentColor = pspRed,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .testTag("psp_btn_circle"),
+                        onPressChange = { pressed ->
+                            onButtonPress(KeyEvent.KEYCODE_BUTTON_B, 1 shl XboxButtonBits.BIT_B, pressed)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PspShoulderBumper(
+    label: String,
+    isLeft: Boolean,
+    modifier: Modifier = Modifier,
+    onPressChange: (Boolean) -> Unit
+) {
+    var isPressed by remember { mutableStateOf(false) }
+    val currentOnPressChange by rememberUpdatedState(onPressChange)
+    val shape = if (isLeft) {
+        RoundedCornerShape(topStart = 24.dp, topEnd = 12.dp, bottomStart = 10.dp, bottomEnd = 14.dp)
+    } else {
+        RoundedCornerShape(topStart = 12.dp, topEnd = 24.dp, bottomStart = 14.dp, bottomEnd = 10.dp)
+    }
+    Surface(
+        shape = shape,
+        color = if (isPressed) Color(0xFFCBD5E1) else Color(0xFF1A1E2A),
+        border = BorderStroke(1.2.dp, if (isPressed) Color.White else Color(0x45E2E8F0)),
+        modifier = modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                isPressed = true
+                currentOnPressChange(true)
+                waitForUpOrCancellation()
+                isPressed = false
+                currentOnPressChange(false)
+            }
+        }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                color = if (isPressed) Color(0xFF0A0D14) else Color(0xFFE2E8F0),
+                fontFamily = DisplayFontFamily,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun PspSlideableDpad(
+    onDirectionChanged: (up: Boolean, down: Boolean, left: Boolean, right: Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var upHeld by remember { mutableStateOf(false) }
+    var downHeld by remember { mutableStateOf(false) }
+    var leftHeld by remember { mutableStateOf(false) }
+    var rightHeld by remember { mutableStateOf(false) }
+    var padSize by remember { mutableStateOf(IntSize.Zero) }
+    val currentOnDirectionChanged by rememberUpdatedState(onDirectionChanged)
+
+    fun updateFromPoint(pos: Offset) {
+        val cx = padSize.width / 2f
+        val cy = padSize.height / 2f
+        val r = (minOf(padSize.width, padSize.height) / 2f).coerceAtLeast(1f)
+        val dx = (pos.x - cx) / r
+        val dy = (pos.y - cy) / r
+        val dist = hypot(dx, dy)
+        if (dist < 0.18f) {
+            if (upHeld || downHeld || leftHeld || rightHeld) {
+                upHeld = false; downHeld = false; leftHeld = false; rightHeld = false
+                currentOnDirectionChanged(false, false, false, false)
+            }
+            return
+        }
+        val nUp = dy < -0.26f
+        val nDown = dy > 0.26f
+        val nLeft = dx < -0.26f
+        val nRight = dx > 0.26f
+        if (nUp != upHeld || nDown != downHeld || nLeft != leftHeld || nRight != rightHeld) {
+            upHeld = nUp; downHeld = nDown; leftHeld = nLeft; rightHeld = nRight
+            currentOnDirectionChanged(nUp, nDown, nLeft, nRight)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .onSizeChanged { padSize = it }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    updateFromPoint(down.position)
+                    do {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change != null && change.pressed) {
+                            updateFromPoint(change.position)
+                            change.consume()
+                        }
+                    } while (event.changes.any { it.id == pointerId && it.pressed })
+                    upHeld = false; downHeld = false; leftHeld = false; rightHeld = false
+                    currentOnDirectionChanged(false, false, false, false)
+                }
+            }
+    ) {
+        PspDpadKeyCap("▲", upHeld, Modifier.align(Alignment.TopCenter).size(width = 44.dp, height = 48.dp))
+        PspDpadKeyCap("▼", downHeld, Modifier.align(Alignment.BottomCenter).size(width = 44.dp, height = 48.dp))
+        PspDpadKeyCap("◀", leftHeld, Modifier.align(Alignment.CenterStart).size(width = 48.dp, height = 44.dp))
+        PspDpadKeyCap("▶", rightHeld, Modifier.align(Alignment.CenterEnd).size(width = 48.dp, height = 44.dp))
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF151822))
+        )
+    }
+}
+
+@Composable
+private fun PspDpadKeyCap(
+    glyph: String,
+    pressed: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (pressed) Color(0xFFCBD5E1) else Color(0xFF202430),
+        border = BorderStroke(1.dp, if (pressed) Color.White else Color(0x28FFFFFF)),
+        modifier = modifier
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = glyph,
+                color = if (pressed) Color(0xFF0A0D14) else Color(0xFF94A3B8),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun PspRingFaceButton(
+    symbol: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    onPressChange: (Boolean) -> Unit
+) {
+    var isPressed by remember { mutableStateOf(false) }
+    val currentOnPressChange by rememberUpdatedState(onPressChange)
+    Surface(
+        shape = CircleShape,
+        color = if (isPressed) accentColor else Color(0xFF1E222E),
+        border = BorderStroke(1.5.dp, if (isPressed) Color.White else Color(0x32FFFFFF)),
+        modifier = modifier
+            .size(46.dp)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    isPressed = true
+                    currentOnPressChange(true)
+                    waitForUpOrCancellation()
+                    isPressed = false
+                    currentOnPressChange(false)
+                }
+            }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = symbol,
+                color = if (isPressed) Color(0xFF0A0D14) else accentColor,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Black
+            )
+        }
+    }
+}
+
+@Composable
+private fun PspGoSelectStartPod(
+    onSelectPressChange: (Boolean) -> Unit,
+    onStartPressChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectPressed by remember { mutableStateOf(false) }
+    var startPressed by remember { mutableStateOf(false) }
+    val currentOnSelect by rememberUpdatedState(onSelectPressChange)
+    val currentOnStart by rememberUpdatedState(onStartPressChange)
+
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color(0xFF0D0F16))
+            .border(1.5.dp, Color(0x2EFFFFFF), CircleShape)
+            .padding(10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 8.dp, bottomEnd = 8.dp),
+                color = if (selectPressed) Color(0xFFCBD5E1) else Color(0xFF202533),
+                border = BorderStroke(1.dp, if (selectPressed) Color.White else Color(0x28FFFFFF)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            selectPressed = true
+                            currentOnSelect(true)
+                            waitForUpOrCancellation()
+                            selectPressed = false
+                            currentOnSelect(false)
+                        }
+                    }
+                    .testTag("psp_btn_select")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "SELECT",
+                        color = if (selectPressed) Color(0xFF0A0D14) else Color(0xFFCBD5E1),
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 28.dp, bottomEnd = 28.dp),
+                color = if (startPressed) Color(0xFFCBD5E1) else Color(0xFF202533),
+                border = BorderStroke(1.dp, if (startPressed) Color.White else Color(0x28FFFFFF)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            startPressed = true
+                            currentOnStart(true)
+                            waitForUpOrCancellation()
+                            startPressed = false
+                            currentOnStart(false)
+                        }
+                    }
+                    .testTag("psp_btn_start")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "START",
+                        color = if (startPressed) Color(0xFF0A0D14) else Color(0xFFCBD5E1),
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Shared silky-smooth analog stick math:
+ * - Circular vector normalization (diagonals match cardinal magnitude cleanly)
+ * - Micro-deadzone (0.06f) remapped linearly to 0..1
+ * - Subtle response curve (mag^1.18) scaled by customizable user sensitivity (0.4x..2.0x)
+ * - Exponential smoothing (EMA) to eliminate touch-digitizer stair-stepping jitter
+ */
+private fun computeSmoothStickAxes(
+    dx: Float,
+    dy: Float,
+    maxRadiusPx: Float,
+    sensitivity: Float,
+    prevX: Float,
+    prevY: Float
+): Pair<Float, Float> {
+    val rawDist = hypot(dx, dy)
+    if (rawDist <= 0.001f || maxRadiusPx <= 1f) return 0f to 0f
+
+    val normalizedMag = (rawDist / maxRadiusPx).coerceIn(0f, 1f)
+    val deadzone = 0.06f
+    if (normalizedMag <= deadzone) return 0f to 0f
+
+    val remapped = ((normalizedMag - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
+    val curved = remapped.pow(1.18f)
+    val scaledMag = (curved * sensitivity).coerceIn(0f, 1f)
+
+    val dirX = dx / rawDist
+    val dirY = dy / rawDist
+    val targetX = (dirX * scaledMag).coerceIn(-1f, 1f)
+    val targetY = (dirY * scaledMag).coerceIn(-1f, 1f)
+
+    // Gentle EMA filter keeps responsiveness instant while removing micro-jitter
+    val smoothing = 0.55f
+    val outX = prevX + (targetX - prevX) * smoothing
+    val outY = prevY + (targetY - prevY) * smoothing
+    return outX.coerceIn(-1f, 1f) to outY.coerceIn(-1f, 1f)
+}
+
+/**
+ * Compact textured PSP Go Analog Nub with smooth multi-touch pointer-ID tracking and sensitivity scaling.
+ */
+@Composable
+private fun PspGoKnurledAnalogNub(
+    currentX: Float,
+    currentY: Float,
+    sensitivity: Float,
+    onAxisChanged: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var isEngaged by remember { mutableStateOf(false) }
+    val currentOnAxisChanged by rememberUpdatedState(onAxisChanged)
+    val currentSensitivity by rememberUpdatedState(sensitivity)
+
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color(0xFF0D0F16))
+            .border(
+                width = 1.5.dp,
+                color = if (isEngaged) Color(0xFF60A5FA) else Color(0x2EFFFFFF),
+                shape = CircleShape
+            )
+            .onSizeChanged { boxSize = it }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    isEngaged = true
+                    var smoothX = 0f
+                    var smoothY = 0f
+                    val centerX = boxSize.width / 2f
+                    val centerY = boxSize.height / 2f
+                    val maxRadius = (minOf(boxSize.width, boxSize.height) * 0.36f).coerceAtLeast(1f)
+
+                    fun emitFrom(pos: Offset) {
+                        val (nx, ny) = computeSmoothStickAxes(
+                            dx = pos.x - centerX,
+                            dy = pos.y - centerY,
+                            maxRadiusPx = maxRadius,
+                            sensitivity = currentSensitivity,
+                            prevX = smoothX,
+                            prevY = smoothY
+                        )
+                        smoothX = nx
+                        smoothY = ny
+                        currentOnAxisChanged(nx, ny)
+                    }
+
+                    emitFrom(down.position)
+                    do {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change != null && change.pressed) {
+                            emitFrom(change.position)
+                            change.consume()
+                        }
+                    } while (event.changes.any { it.id == pointerId && it.pressed })
+
+                    isEngaged = false
+                    currentOnAxisChanged(0f, 0f)
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val travelPx = (minOf(boxSize.width, boxSize.height) * 0.24f).coerceAtLeast(1f)
+        // Knurled concave PSP nub cap
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        x = (currentX * travelPx).roundToInt(),
+                        y = (currentY * travelPx).roundToInt()
+                    )
+                }
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(if (isEngaged) Color(0xFF2F374B) else Color(0xFF232836))
+                .border(1.5.dp, if (isEngaged) Color(0xFF93C5FD) else Color(0x40FFFFFF), CircleShape)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val step = size.width / 6f
+                val dotColor = Color.White.copy(alpha = if (isEngaged) 0.28f else 0.16f)
+                for (gx in 1..5) {
+                    for (gy in 1..5) {
+                        val px = gx * step
+                        val py = gy * step
+                        if (hypot(px - size.width / 2f, py - size.height / 2f) < size.width * 0.36f) {
+                            drawCircle(color = dotColor, radius = 1.6f, center = Offset(px, py))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Silky-Smooth Multi-Touch Circular Analog Joystick for Xbox Mode:
+ * - Isolates its own finger via `down.id` so face buttons / triggers never interrupt stick movement
+ * - Circular vector normalization, micro-deadzone, sensitivity curve, and EMA jitter smoothing
+ */
+@Composable
+private fun SmoothAnalogJoystick(
     stickLabel: String,
     accentColor: Color,
+    sensitivity: Float,
     currentX: Float,
     currentY: Float,
     onAxisChanged: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var isEngaged by remember { mutableStateOf(false) }
     val currentOnAxisChanged by rememberUpdatedState(onAxisChanged)
+    val currentSensitivity by rememberUpdatedState(sensitivity)
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF121624))
+            .clip(CircleShape)
+            .background(Color(0xFF111624))
             .border(
-                width = 2.dp,
-                color = if (currentX != 0f || currentY != 0f) accentColor else accentColor.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(18.dp)
+                width = 1.8.dp,
+                color = if (isEngaged) accentColor else accentColor.copy(alpha = 0.4f),
+                shape = CircleShape
             )
             .onSizeChanged { boxSize = it }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    fun updateFromOffset(pos: Offset) {
-                        val w = boxSize.width.coerceAtLeast(1).toFloat()
-                        val h = boxSize.height.coerceAtLeast(1).toFloat()
-                        val nx = (((pos.x / w) * 2f) - 1f).coerceIn(-1f, 1f)
-                        val ny = (((pos.y / h) * 2f) - 1f).coerceIn(-1f, 1f)
+                    val pointerId = down.id
+                    isEngaged = true
+                    var smoothX = 0f
+                    var smoothY = 0f
+                    val centerX = boxSize.width / 2f
+                    val centerY = boxSize.height / 2f
+                    val maxRadius = (minOf(boxSize.width, boxSize.height) * 0.40f).coerceAtLeast(1f)
+
+                    fun emitFrom(pos: Offset) {
+                        val (nx, ny) = computeSmoothStickAxes(
+                            dx = pos.x - centerX,
+                            dy = pos.y - centerY,
+                            maxRadiusPx = maxRadius,
+                            sensitivity = currentSensitivity,
+                            prevX = smoothX,
+                            prevY = smoothY
+                        )
+                        smoothX = nx
+                        smoothY = ny
                         currentOnAxisChanged(nx, ny)
                     }
-                    updateFromOffset(down.position)
+
+                    emitFrom(down.position)
                     do {
                         val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull()
+                        val change = event.changes.firstOrNull { it.id == pointerId }
                         if (change != null && change.pressed) {
-                            updateFromOffset(change.position)
+                            emitFrom(change.position)
                             change.consume()
                         }
-                    } while (event.changes.any { it.pressed })
+                    } while (event.changes.any { it.id == pointerId && it.pressed })
+
+                    isEngaged = false
                     currentOnAxisChanged(0f, 0f)
                 }
-            }
+            },
+        contentAlignment = Alignment.Center
     ) {
-        // Subtle corner label so the square box stays clean & blank while indicating L/R stick
-        Text(
-            text = stickLabel,
-            color = accentColor.copy(alpha = 0.35f),
-            fontSize = 9.sp,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(6.dp)
-        )
+        // Subtle radial guide ring
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.07f),
+                radius = size.minDimension * 0.33f,
+                style = Stroke(width = 1.dp.toPx())
+            )
+        }
 
-        // Live thumb nub indicator inside the square box
-        val maxOffsetPx = (boxSize.width * 0.34f).coerceAtLeast(1f)
+        // Thumb cap glides smoothly along clamped circular trajectory
+        val maxOffsetPx = (minOf(boxSize.width, boxSize.height) * 0.28f).coerceAtLeast(1f)
         Box(
             modifier = Modifier
-                .align(Alignment.Center)
                 .offset {
                     IntOffset(
                         x = (currentX * maxOffsetPx).roundToInt(),
                         y = (currentY * maxOffsetPx).roundToInt()
                     )
                 }
-                .size(28.dp)
+                .size(44.dp)
                 .clip(CircleShape)
-                .background(
-                    if (currentX != 0f || currentY != 0f) accentColor else accentColor.copy(alpha = 0.35f)
-                )
-                .border(1.5.dp, Color.White.copy(alpha = 0.7f), CircleShape)
-        )
+                .background(if (isEngaged) accentColor else Color(0xFF1F273B))
+                .border(1.5.dp, if (isEngaged) Color.White else accentColor.copy(alpha = 0.65f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stickLabel.take(3),
+                color = if (isEngaged) Color(0xFF070A12) else Color(0xFF94A3B8),
+                fontFamily = MonoFontFamily,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
 }
 
@@ -2655,9 +3645,8 @@ private fun XboxFaceButton(
     val currentOnPressChange by rememberUpdatedState(onPressChange)
     Surface(
         shape = CircleShape,
-        color = if (isPressed) accentColor else Color(0xFF1B2034),
-        border = BorderStroke(2.dp, if (isPressed) Color.White else accentColor),
-        shadowElevation = if (isPressed) 4.dp else 10.dp,
+        color = if (isPressed) accentColor else Color(0xFF161C2C),
+        border = BorderStroke(1.8.dp, if (isPressed) Color.White else accentColor),
         modifier = modifier
             .size(44.dp)
             .pointerInput(Unit) {
@@ -2675,6 +3664,7 @@ private fun XboxFaceButton(
             Text(
                 text = letter,
                 color = if (isPressed) Color(0xFF0B0E18) else accentColor,
+                fontFamily = DisplayFontFamily,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Black
             )

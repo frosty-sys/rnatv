@@ -755,7 +755,7 @@ fun TvProfileSwitcherDialog(
                 )
                 .testTag("tv_profile_switcher_dialog")
         ) {
-            AnimatedContent(
+            PerfAnimatedContent(
                 targetState = flowMode,
                 transitionSpec = {
                     fadeIn(tween(220)) togetherWith fadeOut(tween(160))
@@ -793,13 +793,13 @@ fun TvProfileSwitcherDialog(
                                     var cardFocused by remember { mutableStateOf(false) }
                                     var penFocused by remember { mutableStateOf(false) }
 
-                                    val cardScale by animateFloatAsState(
-                                        targetValue = if (cardFocused) 1.12f else 1f,
+                                    val cardScale by animateFloatPerf(
+                                        targetValue = if (cardFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1f,
                                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                         label = "WhoWatchingCardScale"
                                     )
-                                    val penScale by animateFloatAsState(
-                                        targetValue = if (penFocused) 1.16f else 1f,
+                                    val penScale by animateFloatPerf(
+                                        targetValue = if (penFocused && !TvPerformanceMode.animationsDisabled) 1.16f else 1f,
                                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                         label = "WhoWatchingPenScale"
                                     )
@@ -912,8 +912,8 @@ fun TvProfileSwitcherDialog(
                                 if (profiles.size < 8) {
                                     item {
                                         var addFocused by remember { mutableStateOf(false) }
-                                        val addScale by animateFloatAsState(
-                                            targetValue = if (addFocused) 1.12f else 1f,
+                                        val addScale by animateFloatPerf(
+                                            targetValue = if (addFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1f,
                                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                             label = "AddProfileScale"
                                         )
@@ -1024,7 +1024,7 @@ fun TvProfileSwitcherDialog(
                                 }
 
                                 // Step Body Content
-                                AnimatedContent(
+                                PerfAnimatedContent(
                                     targetState = createStep,
                                     transitionSpec = {
                                         fadeIn(tween(200)) togetherWith fadeOut(tween(150))
@@ -1298,8 +1298,8 @@ fun TvProfileSwitcherDialog(
                                             )
 
                                             var cancelFocused by remember { mutableStateOf(false) }
-                                            val cancelScale by animateFloatAsState(
-                                                targetValue = if (cancelFocused) 1.08f else 1f,
+                                            val cancelScale by animateFloatPerf(
+                                                targetValue = if (cancelFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
                                                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                                 label = "ProfileEditCancelXScale"
                                             )
@@ -1341,7 +1341,7 @@ fun TvProfileSwitcherDialog(
                                         .fillMaxHeight()
                                         .padding(28.dp)
                                 ) {
-                                    AnimatedContent(
+                                    PerfAnimatedContent(
                                         targetState = editSidebarTab,
                                         transitionSpec = {
                                             fadeIn(tween(200)) togetherWith fadeOut(tween(150))
@@ -1625,8 +1625,8 @@ fun TvProfileSwitcherDialog(
                                     itemsIndexed(PRESET_PROFILE_AVATARS, key = { _, p -> p.id }) { _, preset ->
                                         val selected = resolveOfflinePresetAvatar(draftAvatarUri)?.id == preset.id
                                         var avatarFocused by remember { mutableStateOf(false) }
-                                        val avatarScale by animateFloatAsState(
-                                            targetValue = if (avatarFocused) 1.15f else 1f,
+                                        val avatarScale by animateFloatPerf(
+                                            targetValue = if (avatarFocused && !TvPerformanceMode.animationsDisabled) 1.15f else 1f,
                                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                             label = "EmojiAvatarFocusScale"
                                         )
@@ -1722,8 +1722,8 @@ fun TvProfileSwitcherDialog(
                                     itemsIndexed(PRESET_WALLPAPER_ASSET_URIS) { idx, wallpaperUri ->
                                         val selected = draftAvatarUri == wallpaperUri
                                         var itemFocused by remember { mutableStateOf(false) }
-                                        val itemScale by animateFloatAsState(
-                                            targetValue = if (itemFocused) 1.14f else 1f,
+                                        val itemScale by animateFloatPerf(
+                                            targetValue = if (itemFocused && !TvPerformanceMode.animationsDisabled) 1.14f else 1f,
                                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                             label = "CircularWallpaperAvatarScale"
                                         )
@@ -1838,8 +1838,8 @@ private fun ProfilePhotoOptionCard(
     testTag: String
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.06f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.06f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "ProfilePhotoOptionScale"
     )
@@ -1897,8 +1897,8 @@ private fun SidebarTabButton(
     testTag: String
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "SidebarTabBtnScale"
     )
@@ -1961,8 +1961,8 @@ private fun SeparateBrowserDataToggleCard(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.03f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "SeparateBrowserDataScale"
     )
@@ -2025,8 +2025,8 @@ private fun TvDpadDialogButton(
     testTag: String? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.06f else 1f,
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.06f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "TvDpadBtnScale"
     )
