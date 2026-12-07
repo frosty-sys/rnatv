@@ -19,6 +19,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -34,6 +35,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -45,27 +47,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SmartToy
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -82,6 +87,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
@@ -92,11 +98,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -104,6 +117,8 @@ import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.VioletSecondary
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -295,6 +310,9 @@ fun TvVoiceAssistantOverlay(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val overlayPrefs = remember(context) {
+        context.getSharedPreferences(com.example.RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     var isListening by remember { mutableStateOf(false) }
     var isThinking by remember { mutableStateOf(false) }
@@ -302,20 +320,25 @@ fun TvVoiceAssistantOverlay(
     var isTypingMode by remember { mutableStateOf(false) }
     var typedInput by remember { mutableStateOf("") }
     var liveTranscript by remember { mutableStateOf("") }
+    var completedQuery by remember { mutableStateOf("") }
+    var liveSessionId by remember { mutableStateOf("live_${System.currentTimeMillis()}") }
     val routerConfigVer by RnaFreeAiRouter.configVersion.collectAsState()
     val liveModelBadge by RnaFreeAiRouter.activeProviderAndModelBadge.collectAsState()
     val activeModelBadge = remember(routerConfigVer, liveModelBadge) {
         liveModelBadge.ifBlank { RnaFreeAiRouter.getActiveCompactModelBadge(context) }
     }
-    var assistantReply by remember {
-        mutableStateOf("Ask RNA AI")
+    var savedAiReplyText by remember {
+        mutableStateOf(loadLastSavedLiveAiExchange(overlayPrefs).second)
     }
+    var hasLiveAiResponse by remember { mutableStateOf(false) }
+    var assistantStatusText by remember { mutableStateOf("Ask RNA AI") }
 
     val micButtonFocus = remember { FocusRequester() }
     val typeButtonFocus = remember { FocusRequester() }
     val listenButtonFocus = remember { FocusRequester() }
     val agentButtonFocus = remember { FocusRequester() }
     val textFieldFocus = remember { FocusRequester() }
+    val replyScrollState = rememberScrollState()
 
     // Pre-warm singleton TTS engine & provider catalogs immediately for zero first-speech lag
     LaunchedEffect(Unit) {
@@ -333,6 +356,12 @@ fun TvVoiceAssistantOverlay(
             }
         } else {
             thinkingSeconds = 0
+        }
+    }
+
+    LaunchedEffect(savedAiReplyText) {
+        if (savedAiReplyText.isNotBlank()) {
+            runCatching { replyScrollState.scrollTo(0) }
         }
     }
 
@@ -419,8 +448,9 @@ fun TvVoiceAssistantOverlay(
         isListening = false
         stopActiveRecognizerSafely()
         liveTranscript = cleanedQuery
+        completedQuery = cleanedQuery
         isThinking = true
-        assistantReply = "Thinking…"
+        assistantStatusText = "Thinking…"
 
         scope.launch {
             try {
@@ -432,13 +462,35 @@ fun TvVoiceAssistantOverlay(
                     )
                 }
                 isThinking = false
-                assistantReply = result.spokenDisplayReply
-                speakTextIfEnabled(result.spokenDisplayReply)
+                val replyText = result.spokenDisplayReply.trim()
+                savedAiReplyText = replyText
+                hasLiveAiResponse = replyText.isNotBlank()
+                assistantStatusText = replyText.ifBlank { "Done" }
+
+                val actionSummary = result.commands.firstOrNull()?.let { cmd ->
+                    when (cmd) {
+                        is ParsedAssistantCommand.StartApp -> "Opened ${cmd.targetPackageOrName}"
+                        is ParsedAssistantCommand.StartBrowser -> "Opened in Browser"
+                    }
+                }
+                val resolvedModelBadge = RnaFreeAiRouter.activeProviderAndModelBadge.value
+                    .ifBlank { activeModelBadge }
+
+                // Persist BOTH the AI reply text and the full live conversation in RNA AI chat history
+                appendLiveVoiceExchangeToHistory(
+                    prefs = overlayPrefs,
+                    sessionId = liveSessionId,
+                    userQuery = cleanedQuery,
+                    aiReply = replyText,
+                    actionSummary = actionSummary,
+                    modelBadge = resolvedModelBadge
+                )
+
+                speakTextIfEnabled(replyText)
 
                 // Execute any $start [app] app; or $start [url] browser; commands
                 if (result.commands.isNotEmpty()) {
-                    val prefs = context.getSharedPreferences(com.example.RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
-                    val ytBehavior = loadRnaAiSettings(prefs).youtubeLinkBehavior
+                    val ytBehavior = loadRnaAiSettings(overlayPrefs).youtubeLinkBehavior
                     delay(360L)
                     result.commands.forEach { cmd ->
                         when (cmd) {
@@ -461,14 +513,14 @@ fun TvVoiceAssistantOverlay(
                 }
             } catch (e: TimeoutCancellationException) {
                 isThinking = false
-                assistantReply = "Timed out. Try again."
-                speakTextIfEnabled(assistantReply)
+                assistantStatusText = "Timed out. Try again."
+                speakTextIfEnabled(assistantStatusText)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "RNA Voice AI query failed", e)
                 isThinking = false
-                assistantReply = e.localizedMessage ?: "AI provider unreachable."
+                assistantStatusText = e.localizedMessage ?: "AI provider unreachable."
             }
         }
     }
@@ -486,7 +538,7 @@ fun TvVoiceAssistantOverlay(
         if (!chosen.isNullOrBlank()) {
             submitQueryToEdVanced(chosen)
         } else if (liveTranscript.isBlank()) {
-            assistantReply = "Ask RNA AI"
+            assistantStatusText = "Ask RNA AI"
         }
     }
 
@@ -524,7 +576,7 @@ fun TvVoiceAssistantOverlay(
                     // Strictly wait for Google STT onReadyForSpeech before showing Mic as actively listening
                     isPreparingVoiceMic = true
                     isListening = false
-                    assistantReply = "Starting microphone…"
+                    assistantStatusText = "Starting microphone…"
 
                     recognizer.setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
@@ -532,7 +584,7 @@ fun TvVoiceAssistantOverlay(
                             voiceReadyTimeoutJob?.cancel()
                             isPreparingVoiceMic = false
                             isListening = true
-                            assistantReply = "Listening…"
+                            assistantStatusText = "Listening…"
                             WakeWordAudioSilencer.playMicReadyChime(context)
                         }
 
@@ -584,7 +636,7 @@ fun TvVoiceAssistantOverlay(
                             isPreparingVoiceMic = false
                             isListening = false
                             if (liveTranscript.isBlank()) {
-                                assistantReply = "Ask RNA AI"
+                                assistantStatusText = "Ask RNA AI"
                             }
                             if (isRecoverableStartError || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                                 ensurePreWarmedVoiceRecognizer(forceRecreate = true)
@@ -633,7 +685,7 @@ fun TvVoiceAssistantOverlay(
                                 isRecognizerSessionActive = false
                                 ensurePreWarmedVoiceRecognizer(forceRecreate = true)
                                 if (liveTranscript.isBlank()) {
-                                    assistantReply = "Ask RNA AI"
+                                    assistantStatusText = "Ask RNA AI"
                                 }
                             }
                         }
@@ -661,7 +713,7 @@ fun TvVoiceAssistantOverlay(
             isPreparingVoiceMic = false
             isListening = false
             isTypingMode = true
-            assistantReply = "Type your question"
+            assistantStatusText = "Type your question"
         }
     }
 
@@ -673,7 +725,7 @@ fun TvVoiceAssistantOverlay(
         } else {
             isListening = false
             isTypingMode = true
-            assistantReply = "Microphone permission declined"
+            assistantStatusText = "Microphone permission declined"
         }
     }
 
@@ -689,14 +741,18 @@ fun TvVoiceAssistantOverlay(
         }
     }
 
-    // Automatically start listening immediately when the overlay opens
+    // Automatically start listening immediately when the overlay opens, with a fresh History session
     LaunchedEffect(visible, initialWakeQuery) {
         if (visible) {
-            val prefs = context.getSharedPreferences(com.example.RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
-            KeyRemapperBridge.ensureOverlayPermissionOnFirstLiveUse(context, prefs)
+            KeyRemapperBridge.ensureOverlayPermissionOnFirstLiveUse(context, overlayPrefs)
+            liveSessionId = "live_${System.currentTimeMillis()}"
             isTypingMode = false
             typedInput = ""
             liveTranscript = ""
+            completedQuery = ""
+            hasLiveAiResponse = false
+            val (_, lastSavedReply) = loadLastSavedLiveAiExchange(overlayPrefs)
+            savedAiReplyText = lastSavedReply
             micButtonFocus.safeRequestFocus()
             if (!initialWakeQuery.isNullOrBlank()) {
                 submitQueryToEdVanced(initialWakeQuery)
@@ -727,162 +783,332 @@ fun TvVoiceAssistantOverlay(
         }
     }
 
+    // Back button closes the overlay cleanly (no X button needed)
     BackHandler(enabled = visible) {
         onDismiss()
     }
 
-    val glowPhase: Float
-    val micPulseScale: Float
+    val prismPhase: Float
+    val wavePhase: Float
     if (TvPerformanceMode.animationsDisabled) {
-        glowPhase = 0f
-        micPulseScale = 1.0f
+        prismPhase = 0f
+        wavePhase = 0f
     } else {
-        val glowTransition = rememberInfiniteTransition(label = "AssistantAmbientGlow")
-        val animatedPhase by glowTransition.animateFloat(
+        val ambientTransition = rememberInfiniteTransition(label = "ObsidianPrismAmbient")
+        val animatedPrism by ambientTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 3600, easing = LinearEasing),
+                animation = tween(durationMillis = 5200, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "GlowPhase"
+            label = "PrismSweepPhase"
         )
-        val animatedPulse by glowTransition.animateFloat(
-            initialValue = 1.0f,
-            targetValue = 1.12f,
+        val animatedWave by ambientTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
+                animation = tween(durationMillis = 1100, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
             ),
-            label = "MicPulseScale"
+            label = "AcousticWavePhase"
         )
-        glowPhase = animatedPhase
-        micPulseScale = animatedPulse
+        prismPhase = animatedPrism
+        wavePhase = animatedWave
     }
 
     PerfAnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 2 }, animationSpec = tween(220)),
-        exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(180))
+        enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 3 }, animationSpec = tween(240, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(180))
     ) {
+        val typography = MaterialTheme.typography
+        val showEditorialStage = hasLiveAiResponse && savedAiReplyText.isNotBlank()
+        val glowIntensity = when {
+            isListening -> 1.0f
+            isThinking -> 0.88f
+            showEditorialStage -> 0.72f
+            else -> 0.56f
+        }
+        val dockCorner = 28.dp
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.68f to Color(0x28040710),
-                        1.0f to Color(0xB8040710)
+                        0.66f to Color(0x1603060E),
+                        0.86f to Color(0x6B03060E),
+                        1.0f to Color(0xBA03060E)
                     )
                 )
                 .clickable { onDismiss() }
                 .testTag("tv_voice_assistant_overlay")
         ) {
-            val glowActiveBoost = when {
-                isListening -> 1.0f
-                isThinking -> 0.9f
-                else -> 0.65f
-            }
-            val barCornerRadius = 26.dp
-
-            // Compact, sleek floating Obsidian TV AI Bar wrapped in signature cool ambient glow
+            // Obsidian Prism Floating TV AI Dock
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 28.dp, vertical = 22.dp)
-                    .widthIn(min = 460.dp, max = 780.dp)
-                    .fillMaxWidth(0.76f)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 32.dp, vertical = 24.dp)
+                    .widthIn(min = 520.dp, max = 880.dp)
+                    .fillMaxWidth(0.82f)
                     .drawBehind {
-                        val cr = barCornerRadius.toPx()
+                        val cr = dockCorner.toPx()
                         val w = size.width
                         val h = size.height
-                        val shiftX = w * glowPhase
-                        val glowBrush = Brush.linearGradient(
+                        val driftX = w * prismPhase
+                        val prismBrush = Brush.linearGradient(
                             colors = listOf(
-                                Color(0xFF00E5FF),
                                 Color(0xFF38BDF8),
-                                Color(0xFF4F46E5),
-                                Color(0xFFA855F7),
-                                Color(0xFF00E5FF)
+                                Color(0xFF818CF8),
+                                Color(0xFF22D3EE),
+                                Color(0xFF3B82F6),
+                                Color(0xFF38BDF8)
                             ),
-                            start = Offset(shiftX - w, 0f),
-                            end = Offset(shiftX + w, h)
+                            start = Offset(driftX - w, 0f),
+                            end = Offset(driftX + w, h)
                         )
 
                         if (!TvPerformanceMode.animationsDisabled) {
-                            // Layered soft outer ambient glow halo around the AI bar
-                            val haloLayers = listOf(
-                                18.dp.toPx() to (0.09f * glowActiveBoost),
-                                11.dp.toPx() to (0.16f * glowActiveBoost),
-                                5.dp.toPx() to (0.28f * glowActiveBoost)
+                            // Atmospheric radial floor spill beneath the dock
+                            drawRoundRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0xFF38BDF8).copy(alpha = 0.24f * glowIntensity),
+                                        Color(0xFF6366F1).copy(alpha = 0.12f * glowIntensity),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(w * 0.5f, h * 0.65f),
+                                    radius = (w * 0.62f).coerceAtLeast(120f)
+                                ),
+                                topLeft = Offset(-28.dp.toPx(), -20.dp.toPx()),
+                                size = Size(w + 56.dp.toPx(), h + 46.dp.toPx()),
+                                cornerRadius = CornerRadius(cr + 24.dp.toPx(), cr + 24.dp.toPx())
                             )
-                            haloLayers.forEach { (spread, layerAlpha) ->
-                                drawRoundRect(
-                                    brush = glowBrush,
-                                    topLeft = Offset(-spread, -spread),
-                                    size = Size(w + spread * 2f, h + spread * 2f),
-                                    cornerRadius = CornerRadius(cr + spread, cr + spread),
-                                    alpha = layerAlpha
-                                )
-                            }
+
+                            // Soft feathered prism contour halo
+                            val spreadOuter = 12.dp.toPx()
+                            drawRoundRect(
+                                brush = prismBrush,
+                                topLeft = Offset(-spreadOuter, -spreadOuter),
+                                size = Size(w + spreadOuter * 2f, h + spreadOuter * 2f),
+                                cornerRadius = CornerRadius(cr + spreadOuter, cr + spreadOuter),
+                                alpha = 0.09f * glowIntensity
+                            )
+                            val spreadInner = 4.5.dp.toPx()
+                            drawRoundRect(
+                                brush = prismBrush,
+                                topLeft = Offset(-spreadInner, -spreadInner),
+                                size = Size(w + spreadInner * 2f, h + spreadInner * 2f),
+                                cornerRadius = CornerRadius(cr + spreadInner, cr + spreadInner),
+                                alpha = 0.20f * glowIntensity
+                            )
                         }
-                        // Crisp luminous edge border
+
+                        // Precision hairline specular prism border
                         drawRoundRect(
-                            brush = glowBrush,
-                            topLeft = Offset(-1.dp.toPx(), -1.dp.toPx()),
-                            size = Size(w + 2.dp.toPx(), h + 2.dp.toPx()),
-                            cornerRadius = CornerRadius(cr + 1.dp.toPx(), cr + 1.dp.toPx()),
-                            style = Stroke(width = 2.dp.toPx()),
-                            alpha = 0.85f * glowActiveBoost
+                            brush = prismBrush,
+                            topLeft = Offset(-0.75.dp.toPx(), -0.75.dp.toPx()),
+                            size = Size(w + 1.5.dp.toPx(), h + 1.5.dp.toPx()),
+                            cornerRadius = CornerRadius(cr + 0.75.dp.toPx(), cr + 0.75.dp.toPx()),
+                            style = Stroke(width = 1.35.dp.toPx()),
+                            alpha = 0.82f * glowIntensity
                         )
                     }
                     .clickable(enabled = false) {}
                     .testTag("tv_voice_assistant_sheet")
             ) {
-                Surface(
-                    shape = RoundedCornerShape(barCornerRadius),
-                    color = Color(0xF60B101D),
-                    shadowElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(dockCorner))
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0xF70E1525),
+                                0.5f to Color(0xFA0A0F1B),
+                                1.0f to Color(0xFC060911)
+                            )
+                        )
+                        .drawBehind {
+                            // Subtle top machined-glass specular highlight
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.25f to Color(0x28FFFFFF),
+                                    0.5f to Color(0x36FFFFFF),
+                                    0.75f to Color(0x28FFFFFF),
+                                    1.0f to Color.Transparent
+                                ),
+                                start = Offset(dockCorner.toPx(), 1f),
+                                end = Offset(size.width - dockCorner.toPx(), 1f),
+                                strokeWidth = 1.2f
+                            )
+                        }
+                        .then(
+                            if (TvPerformanceMode.animationsDisabled) Modifier
+                            else Modifier.animateContentSize(
+                                animationSpec = spring(
+                                    dampingRatio = 0.86f,
+                                    stiffness = 380f
+                                )
+                            )
+                        )
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        // Single sleek horizontal dock row: Mic Orb + Transcript/Reply + Compact Action Controls
+                        // ZONE A: Full-Width Editorial AI Response Stage (uses full freed width!)
+                        if (showEditorialStage) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                // Quiet Editorial Header: User Prompt + Whisper-Subtle Model Attribution
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = Color(0xFF38BDF8),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        if (completedQuery.isNotBlank()) {
+                                            Text(
+                                                text = completedQuery,
+                                                style = typography.labelLarge.copy(
+                                                    fontSize = 13.5.sp,
+                                                    lineHeight = 18.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    letterSpacing = 0.05.sp
+                                                ),
+                                                color = Color(0xFF7DD3FC),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(12.dp))
+
+                                    Text(
+                                        text = activeModelBadge,
+                                        style = typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            letterSpacing = 0.35.sp
+                                        ),
+                                        color = Color(0xFF64748B),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                // Full-Width Editorial AI Reply Body (clean Markdown bolding, never truncated)
+                                val formattedReply = remember(savedAiReplyText) {
+                                    formatVoiceAiRichText(savedAiReplyText)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 196.dp)
+                                        .verticalScroll(replyScrollState)
+                                ) {
+                                    Text(
+                                        text = formattedReply,
+                                        style = typography.bodyLarge.copy(
+                                            fontSize = 18.sp,
+                                            lineHeight = 27.sp,
+                                            fontWeight = FontWeight.Normal,
+                                            letterSpacing = (-0.15).sp
+                                        ),
+                                        color = Color(0xFFF1F5F9),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            // Razor-thin luminous hairline divider
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.8.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0.0f to Color.Transparent,
+                                            0.12f to Color(0x1EFFFFFF),
+                                            0.5f to Color(0x2BFFFFFF),
+                                            0.88f to Color(0x1EFFFFFF),
+                                            1.0f to Color.Transparent
+                                        )
+                                    )
+                            )
+                        }
+
+                        // ZONE B: Sculpted Control Rail — Luminous Voice Orb + Live Status + Minimal Icon-Only Actions
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            // Glowing Mic Orb
+                            // 1. Luminous Voice Orb (Live Acoustic Wave / Thinking Ring / Crisp Mic)
                             var micFocused by remember { mutableStateOf(false) }
                             val micScale by animateFloatPerf(
                                 targetValue = when {
                                     TvPerformanceMode.animationsDisabled -> 1f
-                                    isListening -> micPulseScale
-                                    micFocused -> 1.08f
+                                    micFocused -> 1.07f
                                     else -> 1f
                                 },
                                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                label = "MicBtnScale"
+                                label = "VoiceOrbScale"
                             )
-                            Surface(
-                                shape = CircleShape,
-                                color = when {
-                                    isListening -> CyanPrimary
-                                    micFocused -> Color.White
-                                    else -> Color(0xFF172238)
-                                },
-                                border = BorderStroke(
-                                    width = if (isListening || micFocused) 2.dp else 1.5.dp,
-                                    color = if (isListening || micFocused) Color.White else CyanPrimary.copy(alpha = 0.78f)
-                                ),
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(50.dp)
                                     .scale(micScale)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            micFocused -> Brush.radialGradient(
+                                                listOf(Color(0xFFFFFFFF), Color(0xFFE2E8F0))
+                                            )
+                                            isListening -> Brush.radialGradient(
+                                                listOf(Color(0xFF38BDF8), Color(0xFF2563EB))
+                                            )
+                                            isThinking -> Brush.radialGradient(
+                                                listOf(Color(0xFF1E293B), Color(0xFF0F172A))
+                                            )
+                                            else -> Brush.radialGradient(
+                                                listOf(Color(0xFF18243A), Color(0xFF0F1728))
+                                            )
+                                        }
+                                    )
+                                    .drawBehind {
+                                        val ringColor = when {
+                                            micFocused -> Color.White
+                                            isListening -> Color(0xFF7DD3FC)
+                                            else -> Color(0x5538BDF8)
+                                        }
+                                        drawCircle(
+                                            color = ringColor,
+                                            radius = (size.minDimension / 2f) - 1.dp.toPx(),
+                                            style = Stroke(width = if (micFocused || isListening) 1.75.dp.toPx() else 1.dp.toPx())
+                                        )
+                                    }
                                     .focusRequester(micButtonFocus)
                                     .onFocusChanged { micFocused = it.isFocused }
                                     .clickable {
@@ -891,7 +1117,7 @@ fun TvVoiceAssistantOverlay(
                                             isPreparingVoiceMic = false
                                             isListening = false
                                             stopActiveRecognizerSafely(alsoCancel = true)
-                                            if (liveTranscript.isBlank()) assistantReply = "Ask RNA AI"
+                                            if (liveTranscript.isBlank()) assistantStatusText = "Ask RNA AI"
                                         } else {
                                             triggerVoiceRecognitionOrPermission(
                                                 onTrigger = { triggerVoiceCapture() }
@@ -901,121 +1127,133 @@ fun TvVoiceAssistantOverlay(
                                     .focusable()
                                     .testTag("tv_ai_mic_button")
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (isPreparingVoiceMic && !isListening && !TvPerformanceMode.animationsDisabled) {
-                                        CircularProgressIndicator(
-                                            color = if (micFocused) Color(0xFF0A0F1A) else CyanPrimary,
-                                            strokeWidth = 2.2.dp,
-                                            modifier = Modifier.size(20.dp)
+                                when {
+                                    isListening -> {
+                                        // Live 4-bar acoustic voice equalizer
+                                        VoiceAcousticWaveIndicator(
+                                            phase = wavePhase,
+                                            barColor = if (micFocused) Color(0xFF090E1A) else Color.White,
+                                            animate = !TvPerformanceMode.animationsDisabled
                                         )
-                                    } else {
+                                    }
+                                    (isPreparingVoiceMic || isThinking) && !TvPerformanceMode.animationsDisabled -> {
+                                        CircularProgressIndicator(
+                                            color = if (micFocused) Color(0xFF090E1A) else Color(0xFF38BDF8),
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
+                                    else -> {
                                         Icon(
-                                            imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicOff,
-                                            contentDescription = if (isListening) "Listening" else "Speak",
-                                            tint = if (isListening || micFocused) Color(0xFF0A0F1A) else CyanPrimary,
+                                            imageVector = Icons.Default.Mic,
+                                            contentDescription = "Speak",
+                                            tint = if (micFocused) Color(0xFF090E1A) else Color(0xFF7DD3FC),
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
                             }
 
-                            // Center Live Transcript + Concise Reply + Minimal Model Tag
+                            // 2. Center Live Voice Status / Transcript Stage (expands generously without clutter)
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = CyanPrimary,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = activeModelBadge,
-                                        color = Color(0xFF94A3B8),
-                                        fontFamily = com.example.ui.theme.MonoFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 10.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (isListening) {
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = EmeraldSuccess.copy(alpha = 0.22f)
-                                        ) {
-                                            Text(
-                                                text = "LIVE",
-                                                color = EmeraldSuccess,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 9.sp,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (liveTranscript.isNotBlank()) {
-                                    Text(
-                                        text = "\"$liveTranscript\"",
-                                        color = CyanPrimary,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (isThinking) {
-                                        CircularProgressIndicator(
-                                            color = CyanPrimary,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(14.dp)
+                                if (!showEditorialStage) {
+                                    if (liveTranscript.isNotBlank() && (isListening || isThinking)) {
+                                        Text(
+                                            text = liveTranscript,
+                                            style = typography.bodyLarge.copy(
+                                                fontSize = 18.sp,
+                                                lineHeight = 25.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = (-0.15).sp
+                                            ),
+                                            color = Color(0xFFF8FAFC),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else {
+                                        val thinkingLabel = if (thinkingSeconds == 1) "1s" else "${thinkingSeconds}s"
+                                        Text(
+                                            text = if (isThinking) "Thinking · $thinkingLabel" else assistantStatusText,
+                                            style = typography.titleMedium.copy(
+                                                fontSize = 17.5.sp,
+                                                lineHeight = 24.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = (-0.1).sp
+                                            ),
+                                            color = when {
+                                                isListening -> Color(0xFFF8FAFC)
+                                                isThinking -> Color(0xFFBAE6FD)
+                                                else -> Color(0xFFE2E8F0)
+                                            },
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    val thinkingLabel = if (thinkingSeconds == 1) "1s" else "${thinkingSeconds}s"
-                                    Text(
-                                        text = if (isThinking) "Thinking ($thinkingLabel)…" else assistantReply,
-                                        color = Color.White,
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+
+                                    // Quiet single-line model attribution below when idle/thinking (never bulky pills)
+                                    if (!isListening && !isPreparingVoiceMic) {
+                                        Text(
+                                            text = activeModelBadge,
+                                            style = typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = 0.35.sp
+                                            ),
+                                            color = Color(0xFF64748B),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                } else {
+                                    // Editorial stage above holds the full AI reply; bottom center shows live follow-up state only
+                                    val followUpStatus = when {
+                                        isThinking -> {
+                                            val s = if (thinkingSeconds == 1) "1s" else "${thinkingSeconds}s"
+                                            "Thinking · $s"
+                                        }
+                                        isListening && liveTranscript.isNotBlank() -> liveTranscript
+                                        isListening -> "Listening…"
+                                        isPreparingVoiceMic -> "Starting microphone…"
+                                        else -> ""
+                                    }
+                                    if (followUpStatus.isNotBlank()) {
+                                        Text(
+                                            text = followUpStatus,
+                                            style = typography.bodyMedium.copy(
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = if (isListening) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
 
-                            // Compact Action Pills (48dp accessible targets, clean D-Pad focus rings)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            // 3. Minimal Ghost Action Tray (Icon-Only: Type, Replay, TTS, Agent Logo — NO Agent text, NO X button!)
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0x0DFFFFFF),
+                                border = BorderStroke(0.75.dp, Color(0x16FFFFFF))
                             ) {
-                                // Type Icon Pill
-                                var typeFocused by remember { mutableStateOf(false) }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = when {
-                                        typeFocused -> Color.White
-                                        isTypingMode -> VioletSecondary
-                                        else -> Color(0xFF182236)
-                                    },
-                                    border = BorderStroke(
-                                        width = if (typeFocused) 2.dp else 1.dp,
-                                        color = if (typeFocused) CyanPrimary else Color(0x30FFFFFF)
-                                    ),
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .focusRequester(typeButtonFocus)
-                                        .onFocusChanged { typeFocused = it.isFocused }
-                                        .clickable {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    // Type Icon Button
+                                    ObsidianDockIconAction(
+                                        icon = Icons.Default.Keyboard,
+                                        contentDescription = "Type",
+                                        active = isTypingMode,
+                                        accentColor = VioletSecondary,
+                                        focusRequester = typeButtonFocus,
+                                        testTag = "tv_ai_type_button",
+                                        onClick = {
                                             isTypingMode = !isTypingMode
                                             if (isTypingMode) {
                                                 cancelVoiceJobs()
@@ -1028,90 +1266,55 @@ fun TvVoiceAssistantOverlay(
                                                 }
                                             }
                                         }
-                                        .focusable()
-                                        .testTag("tv_ai_type_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Keyboard,
-                                            contentDescription = "Type",
-                                            tint = if (typeFocused || isTypingMode) Color(0xFF0A0F1A) else Color(0xFFE2E8F0),
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
+                                    )
 
-                                // Replay Audio Pill
-                                var listenFocused by remember { mutableStateOf(false) }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (listenFocused) Color.White else Color(0xFF182236),
-                                    border = BorderStroke(
-                                        width = if (listenFocused) 2.dp else 1.dp,
-                                        color = if (listenFocused) CyanPrimary else Color(0x30FFFFFF)
-                                    ),
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .focusRequester(listenButtonFocus)
-                                        .onFocusChanged { listenFocused = it.isFocused }
-                                        .clickable { speakTextForce(assistantReply) }
-                                        .focusable()
-                                        .testTag("tv_ai_listen_again_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Replay,
-                                            contentDescription = "Replay Audio",
-                                            tint = if (listenFocused) Color(0xFF0A0F1A) else EmeraldSuccess,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
+                                    // Replay Audio Icon Button
+                                    ObsidianDockIconAction(
+                                        icon = Icons.Default.Replay,
+                                        contentDescription = "Replay Audio",
+                                        active = false,
+                                        idleTint = if (savedAiReplyText.isNotBlank()) Color(0xFFCBD5E1) else Color(0xFF475569),
+                                        accentColor = EmeraldSuccess,
+                                        focusRequester = listenButtonFocus,
+                                        testTag = "tv_ai_listen_again_button",
+                                        onClick = {
+                                            val textToReplay = savedAiReplyText.ifBlank { assistantStatusText }
+                                            if (textToReplay.isNotBlank() &&
+                                                textToReplay != "Ask RNA AI" &&
+                                                textToReplay != "Listening…" &&
+                                                textToReplay != "Starting microphone…"
+                                            ) {
+                                                speakTextForce(textToReplay)
+                                            }
+                                        }
+                                    )
 
-                                // TTS Mute/Unmute Toggle Pill
-                                var ttsChipFocused by remember { mutableStateOf(false) }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (ttsChipFocused) Color.White else Color(0xFF182236),
-                                    border = BorderStroke(
-                                        width = if (ttsChipFocused) 2.dp else 1.dp,
-                                        color = if (ttsChipFocused) CyanPrimary else if (ttsEnabled) CyanPrimary.copy(alpha = 0.55f) else Color(0x30FFFFFF)
-                                    ),
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .onFocusChanged { ttsChipFocused = it.isFocused }
-                                        .clickable {
+                                    // TTS Voice Output Toggle Icon Button
+                                    ObsidianDockIconAction(
+                                        icon = if (ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                        contentDescription = if (ttsEnabled) "Mute Voice" else "Enable Voice",
+                                        active = false,
+                                        idleTint = if (ttsEnabled) Color(0xFF7DD3FC) else Color(0xFF64748B),
+                                        accentColor = CyanPrimary,
+                                        testTag = "tv_assistant_tts_toggle_chip",
+                                        onClick = {
                                             val next = !ttsEnabled
                                             if (!next) RnaTtsController.stop()
                                             onToggleTts(next)
                                         }
-                                        .focusable()
-                                        .testTag("tv_assistant_tts_toggle_chip")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = if (ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                                            contentDescription = if (ttsEnabled) "Mute Voice" else "Enable Voice",
-                                            tint = if (ttsChipFocused) Color(0xFF0A0F1A) else if (ttsEnabled) CyanPrimary else Color(0xFF64748B),
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
+                                    )
 
-                                // Autonomous Agent Pill
-                                var agentBtnFocused by remember { mutableStateOf(false) }
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (agentBtnFocused) Color.White else Color(0xFF122647),
-                                    border = BorderStroke(
-                                        width = if (agentBtnFocused) 2.dp else 1.dp,
-                                        color = if (agentBtnFocused) CyanPrimary else Color(0xFF38BDF8).copy(alpha = 0.65f)
-                                    ),
-                                    modifier = Modifier
-                                        .height(44.dp)
-                                        .focusRequester(agentButtonFocus)
-                                        .onFocusChanged { agentBtnFocused = it.isFocused }
-                                        .clickable {
+                                    // Autonomous Agent Logo-Only Icon Button (Zero Text!)
+                                    ObsidianDockIconAction(
+                                        icon = Icons.Default.SmartToy,
+                                        contentDescription = "Autonomous Agent",
+                                        active = true,
+                                        activeContainerColor = Color(0x2638BDF8),
+                                        idleTint = Color(0xFF38BDF8),
+                                        accentColor = Color(0xFF38BDF8),
+                                        focusRequester = agentButtonFocus,
+                                        testTag = "tv_ai_agent_mode_button",
+                                        onClick = {
                                             cancelVoiceJobs()
                                             isPreparingVoiceMic = false
                                             isListening = false
@@ -1125,61 +1328,17 @@ fun TvVoiceAssistantOverlay(
                                                 onDismiss()
                                             }
                                         }
-                                        .focusable()
-                                        .testTag("tv_ai_agent_mode_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 13.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.SmartToy,
-                                            contentDescription = "Agent",
-                                            tint = if (agentBtnFocused) Color(0xFF0A0F1A) else Color(0xFF38BDF8),
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        Text(
-                                            text = "Agent",
-                                            color = if (agentBtnFocused) Color(0xFF0A0F1A) else Color(0xFFBAE6FD),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                }
-
-                                // Close Pill
-                                var closeFocused by remember { mutableStateOf(false) }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (closeFocused) Color.White else Color(0xFF182236),
-                                    border = BorderStroke(
-                                        width = if (closeFocused) 2.dp else 1.dp,
-                                        color = if (closeFocused) CyanPrimary else Color(0x28FFFFFF)
-                                    ),
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .onFocusChanged { closeFocused = it.isFocused }
-                                        .clickable { onDismiss() }
-                                        .focusable()
-                                        .testTag("tv_assistant_close_btn")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Close",
-                                            tint = if (closeFocused) Color(0xFF0A0F1A) else Color(0xFFCBD5E1),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                    )
                                 }
                             }
                         }
 
-                        // Compact Expandable Keyboard Input Row
+                        // ZONE C: Seamless Inline Keyboard Input Row when Type is active
                         PerfAnimatedVisibility(visible = isTypingMode) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -1188,20 +1347,35 @@ fun TvVoiceAssistantOverlay(
                                     onValueChange = { typedInput = it },
                                     placeholder = {
                                         Text(
-                                            "Ask RNA AI…",
-                                            color = Color(0xFF64748B),
-                                            fontSize = 13.sp
+                                            text = "Ask RNA AI…",
+                                            style = typography.bodyMedium.copy(fontSize = 14.5.sp),
+                                            color = Color(0xFF64748B)
                                         )
                                     },
+                                    textStyle = typography.bodyLarge.copy(
+                                        fontSize = 15.5.sp,
+                                        color = Color(0xFFF8FAFC)
+                                    ),
                                     singleLine = true,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(22.dp),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(
+                                        onSend = {
+                                            if (typedInput.isNotBlank()) {
+                                                val q = typedInput
+                                                typedInput = ""
+                                                submitQueryToEdVanced(q)
+                                            }
+                                        }
+                                    ),
                                     colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = CyanPrimary,
-                                        unfocusedBorderColor = Color(0x33FFFFFF),
-                                        focusedTextColor = Color.White,
-                                        unfocusedTextColor = Color.White,
-                                        focusedContainerColor = Color(0xFF111829),
-                                        unfocusedContainerColor = Color(0xFF111829)
+                                        focusedBorderColor = Color(0xFF38BDF8),
+                                        unfocusedBorderColor = Color(0x24FFFFFF),
+                                        focusedTextColor = Color(0xFFF8FAFC),
+                                        unfocusedTextColor = Color(0xFFF8FAFC),
+                                        focusedContainerColor = Color(0xCC0D1424),
+                                        unfocusedContainerColor = Color(0x990D1424),
+                                        cursorColor = Color(0xFF38BDF8)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
@@ -1209,30 +1383,36 @@ fun TvVoiceAssistantOverlay(
                                         .testTag("tv_ai_type_input_field")
                                 )
 
-                                Button(
-                                    onClick = {
-                                        if (typedInput.isNotBlank()) {
-                                            val q = typedInput
-                                            typedInput = ""
-                                            submitQueryToEdVanced(q)
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = CyanPrimary,
-                                        contentColor = Color(0xFF0A0F1A)
-                                    ),
-                                    shape = RoundedCornerShape(16.dp),
+                                var sendFocused by remember { mutableStateOf(false) }
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .height(52.dp)
+                                        .size(50.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                sendFocused -> Color.White
+                                                typedInput.isNotBlank() -> Color(0xFF38BDF8)
+                                                else -> Color(0xFF182338)
+                                            }
+                                        )
+                                        .onFocusChanged { sendFocused = it.isFocused }
+                                        .clickable {
+                                            if (typedInput.isNotBlank()) {
+                                                val q = typedInput
+                                                typedInput = ""
+                                                submitQueryToEdVanced(q)
+                                            }
+                                        }
+                                        .focusable()
                                         .testTag("tv_ai_send_typed_btn")
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,
                                         contentDescription = "Send",
-                                        modifier = Modifier.size(17.dp)
+                                        tint = if (sendFocused || typedInput.isNotBlank()) Color(0xFF070B14) else Color(0xFF64748B),
+                                        modifier = Modifier.size(20.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Ask", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1245,6 +1425,122 @@ fun TvVoiceAssistantOverlay(
                 context = context,
                 modifier = Modifier.align(Alignment.TopEnd)
             )
+        }
+    }
+}
+
+@Composable
+private fun ObsidianDockIconAction(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    accentColor: Color,
+    idleTint: Color = Color(0xFFCBD5E1),
+    activeContainerColor: Color = accentColor.copy(alpha = 0.24f),
+    focusRequester: FocusRequester? = null,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatPerf(
+        targetValue = if (isFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "DockIconScale_$testTag"
+    )
+
+    val containerColor = when {
+        isFocused -> Color.White
+        active -> activeContainerColor
+        else -> Color.Transparent
+    }
+    val iconTint = when {
+        isFocused -> Color(0xFF070B14)
+        active -> accentColor
+        else -> idleTint
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(48.dp)
+            .scale(scale)
+            .clip(CircleShape)
+            .background(containerColor)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .focusable()
+            .testTag(testTag)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun VoiceAcousticWaveIndicator(
+    phase: Float,
+    barColor: Color,
+    animate: Boolean
+) {
+    Canvas(modifier = Modifier.size(24.dp)) {
+        val barCount = 4
+        val barWidth = 2.8.dp.toPx()
+        val gap = 3.dp.toPx()
+        val totalWidth = barCount * barWidth + (barCount - 1) * gap
+        val startX = (size.width - totalWidth) / 2f
+        val centerY = size.height / 2f
+        val maxHalfHeight = size.height * 0.42f
+        val minHalfHeight = size.height * 0.14f
+
+        for (i in 0 until barCount) {
+            val weight = if (animate) {
+                val wave = sin(phase + i * 1.15f)
+                ((wave + 1f) * 0.5f).coerceIn(0f, 1f)
+            } else {
+                when (i) {
+                    1, 2 -> 0.85f
+                    else -> 0.42f
+                }
+            }
+            val halfH = minHalfHeight + (maxHalfHeight - minHalfHeight) * weight
+            val x = startX + i * (barWidth + gap) + barWidth / 2f
+            drawLine(
+                color = barColor,
+                start = Offset(x, centerY - halfH),
+                end = Offset(x, centerY + halfH),
+                strokeWidth = barWidth,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+private fun formatVoiceAiRichText(raw: String): AnnotatedString {
+    return buildAnnotatedString {
+        var idx = 0
+        while (idx < raw.length) {
+            val boldStart = raw.indexOf("**", idx)
+            if (boldStart < 0) {
+                append(raw.substring(idx))
+                break
+            }
+            if (boldStart > idx) {
+                append(raw.substring(idx, boldStart))
+            }
+            val boldEnd = raw.indexOf("**", boldStart + 2)
+            if (boldEnd < 0) {
+                append(raw.substring(boldStart + 2))
+                break
+            }
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Color.White)) {
+                append(raw.substring(boldStart + 2, boldEnd))
+            }
+            idx = boldEnd + 2
         }
     }
 }

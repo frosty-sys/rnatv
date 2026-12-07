@@ -121,6 +121,7 @@ import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -358,6 +359,108 @@ fun saveRnaAiChatSessions(prefs: SharedPreferences, sessions: List<RnaAiChatSess
     prefs.edit().putString(PREF_KEY_RNAAI_SESSIONS, arr.toString()).apply()
 }
 
+private const val PREF_KEY_LAST_LIVE_AI_REPLY = "rna_ai_last_live_reply_v1"
+private const val PREF_KEY_LAST_LIVE_AI_QUERY = "rna_ai_last_live_query_v1"
+
+object RnaAiHistorySync {
+    val version = MutableStateFlow(0L)
+
+    fun notifyUpdated() {
+        version.value = System.currentTimeMillis()
+    }
+}
+
+/**
+ * Persists a live Voice/Overlay AI exchange directly into the RNA AI app's chat history
+ * (and stores the latest AI reply text), keeping multi-turn overlay conversations grouped
+ * under [sessionId] and notifying any open RNA AI screen immediately.
+ */
+fun appendLiveVoiceExchangeToHistory(
+    prefs: SharedPreferences,
+    sessionId: String,
+    userQuery: String,
+    aiReply: String,
+    actionSummary: String? = null,
+    modelBadge: String? = null
+) {
+    val cleanedQuery = userQuery.trim()
+    val cleanedReply = aiReply.trim()
+    if (cleanedQuery.isEmpty() && cleanedReply.isEmpty()) return
+
+    val now = System.currentTimeMillis()
+    val newMessages = buildList {
+        if (cleanedQuery.isNotEmpty()) {
+            add(
+                RnaAiChatMessage(
+                    id = "live_u_$now",
+                    role = "user",
+                    text = cleanedQuery,
+                    timestamp = now
+                )
+            )
+        }
+        if (cleanedReply.isNotEmpty()) {
+            add(
+                RnaAiChatMessage(
+                    id = "live_a_${now + 1}",
+                    role = "ai",
+                    text = cleanedReply,
+                    actionSummary = actionSummary?.takeIf { it.isNotBlank() },
+                    modelUsedBadge = modelBadge?.takeIf { it.isNotBlank() },
+                    timestamp = now + 1
+                )
+            )
+        }
+    }
+
+    val existing = loadRnaAiChatSessions(prefs)
+    val idx = existing.indexOfFirst { it.id == sessionId }
+    val updated = if (idx >= 0) {
+        val current = existing[idx]
+        val resolvedTitle = if (current.title.isBlank() || current.title == "Live Voice") {
+            cleanedQuery.take(38).ifBlank { "Live Voice" }
+        } else {
+            current.title
+        }
+        existing.toMutableList().apply {
+            removeAt(idx)
+            add(
+                0,
+                current.copy(
+                    title = resolvedTitle,
+                    updatedAt = now,
+                    messages = current.messages + newMessages,
+                    lastModelUsed = modelBadge?.takeIf { it.isNotBlank() } ?: current.lastModelUsed
+                )
+            )
+        }
+    } else {
+        val title = cleanedQuery.take(38).ifBlank { "Live Voice" }
+        listOf(
+            RnaAiChatSession(
+                id = sessionId,
+                title = title,
+                updatedAt = now,
+                messages = newMessages,
+                lastModelUsed = modelBadge?.takeIf { it.isNotBlank() }
+            )
+        ) + existing
+    }
+
+    saveRnaAiChatSessions(prefs, updated)
+    prefs.edit()
+        .putString(PREF_KEY_LAST_LIVE_AI_QUERY, cleanedQuery)
+        .putString(PREF_KEY_LAST_LIVE_AI_REPLY, cleanedReply)
+        .apply()
+    RnaAiHistorySync.notifyUpdated()
+}
+
+fun loadLastSavedLiveAiExchange(prefs: SharedPreferences): Pair<String, String> {
+    val q = prefs.getString(PREF_KEY_LAST_LIVE_AI_QUERY, "").orEmpty()
+    val r = prefs.getString(PREF_KEY_LAST_LIVE_AI_REPLY, "").orEmpty()
+    return q to r
+}
+
 internal data class ExplorePromptItem(
     val category: String,
     val title: String,
@@ -446,6 +549,12 @@ fun RnaAiTvAppScreen(
     }
 
     var savedSessions by remember { mutableStateOf(loadRnaAiChatSessions(prefs)) }
+    val historySyncVersion by RnaAiHistorySync.version.collectAsState()
+    LaunchedEffect(historySyncVersion) {
+        if (historySyncVersion > 0L) {
+            savedSessions = loadRnaAiChatSessions(prefs)
+        }
+    }
     var activeSessionId by remember {
         mutableStateOf(savedSessions.firstOrNull()?.id ?: "chat_${System.currentTimeMillis()}")
     }

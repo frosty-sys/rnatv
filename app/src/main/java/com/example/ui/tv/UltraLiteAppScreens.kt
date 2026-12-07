@@ -496,6 +496,12 @@ internal fun UltraLiteRnaAiScreen(
 
     var customSettings by remember { mutableStateOf(loadRnaAiSettings(prefs)) }
     var savedSessions by remember { mutableStateOf(loadRnaAiChatSessions(prefs)) }
+    val historySyncVersion by RnaAiHistorySync.version.collectAsState()
+    LaunchedEffect(historySyncVersion) {
+        if (historySyncVersion > 0L) {
+            savedSessions = loadRnaAiChatSessions(prefs)
+        }
+    }
     var activeSessionId by remember {
         mutableStateOf(savedSessions.firstOrNull()?.id ?: "chat_${System.currentTimeMillis()}")
     }
