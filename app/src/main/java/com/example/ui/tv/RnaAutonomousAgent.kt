@@ -401,7 +401,6 @@ object RnaAutonomousAgentController {
                             val secs = ((System.currentTimeMillis() - thinkStartedAtMs) / 1000L).toInt()
                             val secLabel = if (secs == 1) "1 sec" else "$secs secs"
                             _statusText.value = "Thinking($secLabel)... (Step $stepCount)"
-                            notifySystemOverlay()
                             delay(500L)
                         }
                     }

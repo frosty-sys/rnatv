@@ -14,8 +14,8 @@ android {
     applicationId = "com.frostysys.rnatv"
     minSdk = 24
     targetSdk = 36
-    versionCode = 380
-    versionName = "3.8"
+    versionCode = 382
+    versionName = "3.8.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

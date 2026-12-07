@@ -118,7 +118,8 @@ data class XboxGamepadFrame(
     val axisRTrigger: Float = 0f,
     val axisHatX: Float = 0f,
     val axisHatY: Float = 0f,
-    val isPpssppMode: Boolean = false
+    val isPpssppMode: Boolean = false,
+    val proportionalAnalog: Boolean = false
 ) {
     fun isButtonDown(bitIndex: Int): Boolean = (buttonBitmask and (1 shl bitIndex)) != 0
 }
@@ -594,6 +595,7 @@ object RnaControllerNetworkBridge {
                     val hatX = parts[10].toFloatOrNull() ?: 0f
                     val hatY = parts[11].toFloatOrNull() ?: 0f
                     val isPpssppMode = parts.getOrNull(12) == "1"
+                    val proportionalAnalog = parts.getOrNull(13) == "1"
 
                     val frame = XboxGamepadFrame(
                         slot = slot,
@@ -606,7 +608,8 @@ object RnaControllerNetworkBridge {
                         axisRTrigger = rt.coerceIn(0f, 1f),
                         axisHatX = hatX.coerceIn(-1f, 1f),
                         axisHatY = hatY.coerceIn(-1f, 1f),
-                        isPpssppMode = isPpssppMode
+                        isPpssppMode = isPpssppMode,
+                        proportionalAnalog = proportionalAnalog
                     )
                     touchControllerActivity(
                         deviceId,
@@ -1076,15 +1079,36 @@ object RnaControllerNetworkBridge {
             return
         }
 
-        // External app is in the foreground:
-        // 1. Try RNA Keyboard IME hardware KeyEvent injection (works in PPSSPP, RetroArch, TV Quick Actions Pro)
-        com.example.RnaTvInputMethodService.instance?.injectHardwareKeyEvent(keyCode, isGamepad = false)
-        // 2. Try InputManager reflection + non-blocking shell `input keyevent`
-        injectInputEventViaInputManager(down)
-        injectInputEventViaInputManager(up)
-        dispatchShellInputKeyEventAsync(keyCode)
+        // External app (YouTube, Netflix, Settings, games, etc.) is in the foreground:
+        // For BACK, AccessibilityService GLOBAL_ACTION_BACK injects the native system Back event
+        // cleanly without double-firing.
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            val backHandledByService = RnaHomeInterceptorService.instance
+                ?.dispatchPhysicalKeyOrGamepadActionOverExternalApp(KeyEvent.KEYCODE_BACK) == true
+            if (backHandledByService) return
+            com.example.RnaTvInputMethodService.instance?.injectTvRemoteKeyTap(KeyEvent.KEYCODE_BACK)
+            injectInputEventViaInputManager(down)
+            injectInputEventViaInputManager(up)
+            dispatchShellInputKeyEventAsync(KeyEvent.KEYCODE_BACK)
+            return
+        }
 
-        // 3. Execute system-wide Accessibility hardware action / focus / click / back over the external app
+        // 1. Emit genuine VIRTUAL_KEYBOARD + SOURCE_DPAD/KEYBOARD real button signals via RNA IME
+        //    (works immediately in YouTube, Cobalt, WebViews, games & all apps without needing any toggle!)
+        val ime = com.example.RnaTvInputMethodService.instance
+        val imeHandled = ime?.injectTvRemoteKeyTap(keyCode) == true
+
+        // 2. Also attempt privileged InputManager hardware injection
+        val imDown = injectInputEventViaInputManager(down)
+        val imUp = injectInputEventViaInputManager(up)
+        val deliveredRealHardwareSignal = imeHandled || (imDown && imUp)
+
+        if (deliveredRealHardwareSignal) {
+            return
+        }
+
+        // 3. Fallback when RNA Keyboard IME is not active: shell keyevent + Accessibility focus/click
+        dispatchShellInputKeyEventAsync(keyCode)
         val handledByService = RnaHomeInterceptorService.instance
             ?.dispatchPhysicalKeyOrGamepadActionOverExternalApp(keyCode) == true
         if (!handledByService) {
@@ -1326,8 +1350,9 @@ object RnaControllerNetworkBridge {
                 emptyMap()
             }
 
-            // If user just toggled PPSSPP mode OFF, cleanly release any held PPSSPP analog or button keys
+            // If user just toggled PPSSPP mode OFF, cleanly stop proportional pulse and release held keys
             if (prevFrame.isPpssppMode && !newFrame.isPpssppMode) {
+                stopPpssppProportionalPulse(slot)
                 val oldAnalogMask = previousPpssppAnalogMask.remove(slot) ?: 0
                 for (dirIdx in XboxButtonBits.ppssppAnalogDirKeyCodes.indices) {
                     if ((oldAnalogMask and (1 shl dirIdx)) != 0) {
@@ -1402,36 +1427,23 @@ object RnaControllerNetworkBridge {
                 }
 
                 // 2. Map Left Analog Stick / PSP Nub smoothly to PPSSPP's Analog Stick KBD keys (I=Up, K=Down, J=Left, L=Right)
-                //    with responsive deadzone hysteresis (engage >= 0.26f, release < 0.17f) supporting 8-way diagonals & continuous hold.
-                val prevAnalogMask = previousPpssppAnalogMask[slot] ?: 0
-                val upActive = if ((prevAnalogMask and 1) != 0) newFrame.axisY < -0.17f else newFrame.axisY <= -0.26f
-                val downActive = if ((prevAnalogMask and 2) != 0) newFrame.axisY > 0.17f else newFrame.axisY >= 0.26f
-                val leftActive = if ((prevAnalogMask and 4) != 0) newFrame.axisX < -0.17f else newFrame.axisX <= -0.26f
-                val rightActive = if ((prevAnalogMask and 8) != 0) newFrame.axisX > 0.17f else newFrame.axisX >= 0.26f
+                if (newFrame.proportionalAnalog) {
+                    updatePpssppProportionalAnalogState(slot, newFrame.axisX, newFrame.axisY)
+                } else {
+                    stopPpssppProportionalPulse(slot)
+                    val prevAnalogMask = previousPpssppAnalogMask[slot] ?: 0
+                    val upActive = if ((prevAnalogMask and 1) != 0) newFrame.axisY < -0.17f else newFrame.axisY <= -0.26f
+                    val downActive = if ((prevAnalogMask and 2) != 0) newFrame.axisY > 0.17f else newFrame.axisY >= 0.26f
+                    val leftActive = if ((prevAnalogMask and 4) != 0) newFrame.axisX < -0.17f else newFrame.axisX <= -0.26f
+                    val rightActive = if ((prevAnalogMask and 8) != 0) newFrame.axisX > 0.17f else newFrame.axisX >= 0.26f
 
-                val nextAnalogMask =
-                    (if (upActive) 1 else 0) or
-                    (if (downActive) 2 else 0) or
-                    (if (leftActive) 4 else 0) or
-                    (if (rightActive) 8 else 0)
+                    val nextAnalogMask =
+                        (if (upActive) 1 else 0) or
+                        (if (downActive) 2 else 0) or
+                        (if (leftActive) 4 else 0) or
+                        (if (rightActive) 8 else 0)
 
-                if (nextAnalogMask != prevAnalogMask) {
-                    previousPpssppAnalogMask[slot] = nextAnalogMask
-                    for (dirIdx in XboxButtonBits.ppssppAnalogDirKeyCodes.indices) {
-                        val bit = 1 shl dirIdx
-                        val wasDirDown = (prevAnalogMask and bit) != 0
-                        val isDirDown = (nextAnalogMask and bit) != 0
-                        if (wasDirDown != isDirDown) {
-                            dispatchPpssppKeyActionOnTv(
-                                keyCode = XboxButtonBits.ppssppAnalogDirKeyCodes[dirIdx],
-                                isDown = isDirDown,
-                                now = now,
-                                ctx = ctx,
-                                fgAct = fgAct,
-                                ime = ime
-                            )
-                        }
-                    }
+                    applyPpssppAnalogMaskDiff(slot, nextAnalogMask, now, ctx, fgAct, ime)
                 }
 
                 // 3. Map Right Analog Stick (CAM in Xbox layout) to clean remappable KBD Numpad keys (8/2/4/6)
@@ -1824,6 +1836,140 @@ object RnaControllerNetworkBridge {
     const val PREF_JOYSTICK_SENSITIVITY = "rna_joystick_sensitivity_v1"
     const val PREF_PSP_LAYOUT_ACTIVE = "rna_psp_layout_active_v1"
     const val PREF_PSP_SIMPLE_UI_DEFAULT_ON_PPSSPP = "rna_psp_simple_ui_default_v1"
+    const val PREF_PSP_PROPORTIONAL_ANALOG = "rna_psp_proportional_analog_v1"
+
+    private val ppssppPulseJobs = ConcurrentHashMap<Int, kotlinx.coroutines.Job>()
+    private val ppssppPulseAxisX = ConcurrentHashMap<Int, Float>()
+    private val ppssppPulseAxisY = ConcurrentHashMap<Int, Float>()
+
+    private fun applyPpssppAnalogMaskDiff(
+        slot: Int,
+        nextAnalogMask: Int,
+        now: Long,
+        ctx: Context?,
+        fgAct: Activity?,
+        ime: com.example.RnaTvInputMethodService?
+    ) {
+        val prevAnalogMask = previousPpssppAnalogMask[slot] ?: 0
+        if (nextAnalogMask == prevAnalogMask) return
+        previousPpssppAnalogMask[slot] = nextAnalogMask
+        for (dirIdx in XboxButtonBits.ppssppAnalogDirKeyCodes.indices) {
+            val bit = 1 shl dirIdx
+            val wasDirDown = (prevAnalogMask and bit) != 0
+            val isDirDown = (nextAnalogMask and bit) != 0
+            if (wasDirDown != isDirDown) {
+                dispatchPpssppKeyActionOnTv(
+                    keyCode = XboxButtonBits.ppssppAnalogDirKeyCodes[dirIdx],
+                    isDown = isDirDown,
+                    now = now,
+                    ctx = ctx,
+                    fgAct = fgAct,
+                    ime = ime
+                )
+            }
+        }
+    }
+
+    private fun stopPpssppProportionalPulse(slot: Int) {
+        ppssppPulseJobs.remove(slot)?.cancel()
+        ppssppPulseAxisX.remove(slot)
+        ppssppPulseAxisY.remove(slot)
+    }
+
+    /**
+     * Optional Proportional Analog Pulsing for PPSSPP/PSP mode:
+     * Because PPSSPP reads Android IME analog stick bindings (I/K/J/L) as digital keys,
+     * leaning diagonally between two axes holds the dominant direction solid while
+     * deterministically pulsing (Bresenham sigma-delta PWM) the secondary axis in exact
+     * proportion to its lean ratio (sec / dom). Pure cardinals & near-45° diagonals stay
+     * 100% solid with zero chatter.
+     */
+    private fun updatePpssppProportionalAnalogState(slot: Int, axisX: Float, axisY: Float) {
+        ppssppPulseAxisX[slot] = axisX
+        ppssppPulseAxisY[slot] = axisY
+
+        val ax = abs(axisX)
+        val ay = abs(axisY)
+        if (ax < 0.14f && ay < 0.14f) {
+            stopPpssppProportionalPulse(slot)
+            val ctx = appContextRef?.get()
+            val fgAct = activeForegroundActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+            val ime = com.example.RnaTvInputMethodService.instance
+            applyPpssppAnalogMaskDiff(slot, 0, SystemClock.uptimeMillis(), ctx, fgAct, ime)
+            return
+        }
+
+        if (ppssppPulseJobs[slot]?.isActive == true) return
+
+        ppssppPulseJobs[slot] = scope.launch {
+            var accumulator = 0f
+            while (true) {
+                val curX = ppssppPulseAxisX[slot] ?: 0f
+                val curY = ppssppPulseAxisY[slot] ?: 0f
+                val absX = abs(curX)
+                val absY = abs(curY)
+
+                if (absX < 0.14f && absY < 0.14f) {
+                    mainHandler.post {
+                        val ctx = appContextRef?.get()
+                        val fgAct = activeForegroundActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                        val ime = com.example.RnaTvInputMethodService.instance
+                        applyPpssppAnalogMaskDiff(slot, 0, SystemClock.uptimeMillis(), ctx, fgAct, ime)
+                    }
+                    break
+                }
+
+                val vertBit = when {
+                    curY <= -0.16f -> 1 // Up (I)
+                    curY >= 0.16f -> 2  // Down (K)
+                    else -> 0
+                }
+                val horizBit = when {
+                    curX <= -0.16f -> 4 // Left (J)
+                    curX >= 0.16f -> 8  // Right (L)
+                    else -> 0
+                }
+
+                val desiredMask = when {
+                    vertBit != 0 && horizBit == 0 -> {
+                        accumulator = 0f
+                        vertBit
+                    }
+                    horizBit != 0 && vertBit == 0 -> {
+                        accumulator = 0f
+                        horizBit
+                    }
+                    vertBit != 0 && horizBit != 0 -> {
+                        val dom = maxOf(absX, absY).coerceAtLeast(0.01f)
+                        val sec = minOf(absX, absY)
+                        val ratio = (sec / dom).coerceIn(0f, 1f)
+                        val domBit = if (absY >= absX) vertBit else horizBit
+                        val secBit = if (absY >= absX) horizBit else vertBit
+                        if (ratio >= 0.86f) {
+                            accumulator = 0f
+                            domBit or secBit
+                        } else {
+                            accumulator += ratio
+                            val pulseSec = accumulator >= 1f
+                            if (pulseSec) accumulator -= 1f
+                            if (pulseSec) (domBit or secBit) else domBit
+                        }
+                    }
+                    else -> 0
+                }
+
+                mainHandler.post {
+                    val ctx = appContextRef?.get()
+                    val fgAct = activeForegroundActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                    val ime = com.example.RnaTvInputMethodService.instance
+                    applyPpssppAnalogMaskDiff(slot, desiredMask, SystemClock.uptimeMillis(), ctx, fgAct, ime)
+                }
+
+                kotlinx.coroutines.delay(18L)
+            }
+            ppssppPulseJobs.remove(slot)
+        }
+    }
 
     fun getSavedJoystickSensitivity(prefs: SharedPreferences): Float {
         return prefs.getFloat(PREF_JOYSTICK_SENSITIVITY, 1.0f).coerceIn(0.4f, 2.0f)
@@ -2333,7 +2479,8 @@ object RnaControllerNetworkBridge {
                     append(String.format(java.util.Locale.US, "%.3f", frame.axisRTrigger)).append("|")
                     append(String.format(java.util.Locale.US, "%.3f", frame.axisHatX)).append("|")
                     append(String.format(java.util.Locale.US, "%.3f", frame.axisHatY)).append("|")
-                    append(if (frame.isPpssppMode) "1" else "0")
+                    append(if (frame.isPpssppMode) "1" else "0").append("|")
+                    append(if (frame.proportionalAnalog) "1" else "0")
                 }
                 val bytes = msg.toByteArray(Charsets.UTF_8)
                 val pkt = DatagramPacket(bytes, bytes.size, targetAddr, UDP_PORT)
@@ -2570,7 +2717,8 @@ object RnaControllerNetworkBridge {
             hatX = 0f,
             hatY = 0f,
             buttonsMask = 0,
-            isPpssppMode = isPpssppMode
+            isPpssppMode = isPpssppMode,
+            proportionalAnalog = false
         )
     }
 
@@ -2584,7 +2732,8 @@ object RnaControllerNetworkBridge {
         hatX: Float,
         hatY: Float,
         buttonsMask: Int,
-        isPpssppMode: Boolean = false
+        isPpssppMode: Boolean = false,
+        proportionalAnalog: Boolean = false
     ) {
         val tvIp = activePhoneTvIp.ifBlank { "127.0.0.1" }
         val devId = activePhoneDeviceId.ifBlank { "rna_phone_local" }
@@ -2604,7 +2753,8 @@ object RnaControllerNetworkBridge {
                 axisRTrigger = rt,
                 axisHatX = hatX,
                 axisHatY = hatY,
-                isPpssppMode = isPpssppMode
+                isPpssppMode = isPpssppMode,
+                proportionalAnalog = proportionalAnalog
             )
         )
     }

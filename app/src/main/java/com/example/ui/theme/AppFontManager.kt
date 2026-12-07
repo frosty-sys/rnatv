@@ -1,6 +1,9 @@
 package com.example.ui.theme
 
+import android.app.UiModeManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import androidx.annotation.FontRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,16 +21,20 @@ data class AppFontOption(
 )
 
 /**
- * Persistent global typography manager supporting RNA Default + 50 bundled aesthetic Google Fonts.
+ * Persistent global typography manager supporting System Default, RNA Default, + 50 bundled aesthetic Google Fonts.
+ * Defaults to System Default on Android TV devices and RNA Default on phones/tablets.
  * Switching fonts updates Compose state live across both Android TV and Mobile screens.
  */
 object AppFontManager {
     private const val PREFS_NAME = "rna_app_font_prefs"
     private const val KEY_SELECTED_FONT_ID = "selected_font_id"
-    const val DEFAULT_FONT_ID = "default"
+    const val SYSTEM_DEFAULT_FONT_ID = "system_default"
+    const val RNA_DEFAULT_FONT_ID = "default"
+    const val DEFAULT_FONT_ID = RNA_DEFAULT_FONT_ID
 
     val allFonts: List<AppFontOption> = listOf(
-        AppFontOption(DEFAULT_FONT_ID, "Default", null),
+        AppFontOption(SYSTEM_DEFAULT_FONT_ID, "System Default", null),
+        AppFontOption(RNA_DEFAULT_FONT_ID, "RNA Default", null),
 
         // Modern Geometric & Clean Sans (16)
         AppFontOption("inter", "Inter", R.font.inter),
@@ -96,22 +103,36 @@ object AppFontManager {
     @Volatile
     private var initialized = false
 
-    var selectedFontId: String by mutableStateOf(DEFAULT_FONT_ID)
+    var selectedFontId: String by mutableStateOf(RNA_DEFAULT_FONT_ID)
         private set
+
+    private fun isAndroidTvDevice(context: Context): Boolean {
+        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+        val pm = context.packageManager
+        val hasLeanback = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        val hasTouch = pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+        return hasLeanback && !hasTouch
+    }
+
+    fun defaultFontIdForDevice(context: Context): String {
+        return if (isAndroidTvDevice(context)) SYSTEM_DEFAULT_FONT_ID else RNA_DEFAULT_FONT_ID
+    }
 
     fun init(context: Context) {
         if (initialized) return
+        val deviceDefault = defaultFontIdForDevice(context)
         val saved = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_SELECTED_FONT_ID, DEFAULT_FONT_ID)
+            .getString(KEY_SELECTED_FONT_ID, null)
             ?.takeIf { fontsById.containsKey(it) }
-            ?: DEFAULT_FONT_ID
+            ?: deviceDefault
         selectedFontId = saved
         initialized = true
     }
 
     fun selectFont(context: Context, fontId: String) {
-        val validId = if (fontsById.containsKey(fontId)) fontId else DEFAULT_FONT_ID
+        val validId = if (fontsById.containsKey(fontId)) fontId else defaultFontIdForDevice(context)
         selectedFontId = validId
         initialized = true
         context.applicationContext
@@ -125,6 +146,7 @@ object AppFontManager {
         get() = fontsById[selectedFontId] ?: allFonts.first()
 
     fun getPreviewFontFamily(option: AppFontOption): FontFamily {
+        if (option.id == SYSTEM_DEFAULT_FONT_ID) return FontFamily.Default
         val resId = option.fontResId ?: return DefaultDisplayFontFamily
         return familyCache.getOrPut(option.id) {
             buildFullWeightFontFamily(resId)
@@ -134,6 +156,7 @@ object AppFontManager {
     val activeDisplayFontFamily: FontFamily
         get() {
             val opt = selectedOption
+            if (opt.id == SYSTEM_DEFAULT_FONT_ID) return FontFamily.Default
             val resId = opt.fontResId ?: return DefaultDisplayFontFamily
             return familyCache.getOrPut(opt.id) { buildFullWeightFontFamily(resId) }
         }
@@ -141,6 +164,7 @@ object AppFontManager {
     val activeBodyFontFamily: FontFamily
         get() {
             val opt = selectedOption
+            if (opt.id == SYSTEM_DEFAULT_FONT_ID) return FontFamily.Default
             val resId = opt.fontResId ?: return DefaultBodyFontFamily
             return familyCache.getOrPut(opt.id) { buildFullWeightFontFamily(resId) }
         }
@@ -148,6 +172,7 @@ object AppFontManager {
     val activeMonoFontFamily: FontFamily
         get() {
             val opt = selectedOption
+            if (opt.id == SYSTEM_DEFAULT_FONT_ID) return FontFamily.Monospace
             val resId = opt.fontResId ?: return DefaultMonoFontFamily
             return familyCache.getOrPut(opt.id) { buildFullWeightFontFamily(resId) }
         }

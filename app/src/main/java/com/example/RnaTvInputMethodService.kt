@@ -651,6 +651,61 @@ class RnaTvInputMethodService : InputMethodService() {
         }
     }
 
+    /**
+     * Dispatches a genuine real-button tap (ACTION_DOWN + ACTION_UP) using
+     * KeyCharacterMap.VIRTUAL_KEYBOARD and SOURCE_DPAD/SOURCE_KEYBOARD directly via
+     * the active InputConnection so the normal TV Remote and Autonomous Agent work
+     * reliably inside YouTube, Netflix, and all external Android TV apps.
+     */
+    fun injectTvRemoteKeyTap(keyCode: Int): Boolean {
+        val ic = currentInputConnection ?: return false
+        return try {
+            val now = SystemClock.uptimeMillis()
+            val isNavKey = keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                keyCode == KeyEvent.KEYCODE_ENTER ||
+                keyCode == KeyEvent.KEYCODE_BACK
+            val source = if (isNavKey) {
+                InputDevice.SOURCE_DPAD or InputDevice.SOURCE_KEYBOARD
+            } else {
+                InputDevice.SOURCE_KEYBOARD
+            }
+            val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+            val down = KeyEvent(
+                now,
+                now,
+                KeyEvent.ACTION_DOWN,
+                keyCode,
+                0,
+                0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0,
+                flags,
+                source
+            )
+            val up = KeyEvent(
+                now,
+                now + 16L,
+                KeyEvent.ACTION_UP,
+                keyCode,
+                0,
+                0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0,
+                flags,
+                source
+            )
+            val sentDown = ic.sendKeyEvent(down)
+            val sentUp = ic.sendKeyEvent(up)
+            sentDown || sentUp
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun commitRemoteText(text: String): Boolean {
         return commitChunkFromActivity(text)
     }

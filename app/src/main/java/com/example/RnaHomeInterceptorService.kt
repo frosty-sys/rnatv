@@ -21,6 +21,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.example.ui.theme.MyApplicationTheme
@@ -324,6 +325,7 @@ class RnaHomeInterceptorService : AccessibilityService() {
             WindowManager.LayoutParams.MATCH_PARENT,
             preferredWindowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
@@ -359,10 +361,14 @@ class RnaHomeInterceptorService : AccessibilityService() {
         val wm = windowManager ?: return
         try {
             if (expanded) {
-                params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                params.flags = params.flags and
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() and
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
                 params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
             } else {
-                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                params.flags = params.flags or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
             }
             wm.updateViewLayout(view, params)
@@ -415,6 +421,25 @@ class RnaHomeInterceptorService : AccessibilityService() {
             "button_select", "select" -> KeyEvent.KEYCODE_BUTTON_SELECT
             else -> return false
         }
+
+        // First try real virtual-keyboard KeyEvent injection via RNA IME for D-Pad / OK / media keys
+        // so YouTube TV, WebViews, Compose TV apps, and games respond reliably without gesture misses.
+        val canUseRealKeyTap = !isHold && !isDouble && when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> true
+            else -> false
+        }
+        if (canUseRealKeyTap) {
+            if (RnaTvInputMethodService.instance?.injectTvRemoteKeyTap(keyCode) == true) {
+                return true
+            }
+        }
+
         return dispatchPhysicalKeyOrGamepadActionOverExternalApp(
             keyCode = keyCode,
             isHold = isHold,
@@ -867,6 +892,11 @@ class RnaHomeInterceptorService : AccessibilityService() {
     private var lastExternalKeyboardLaunchMs: Long = 0L
 
     private fun performAgentTypeOverAnyApp(text: String): Boolean {
+        val imeIc = RnaTvInputMethodService.instance?.currentInputConnection
+        if (imeIc != null) {
+            val committed = runCatching { imeIc.commitText(text, 1) }.getOrDefault(false)
+            if (committed) return true
+        }
         return injectTextIntoExternalApp(text, submitAfter = false)
     }
 
@@ -1005,15 +1035,54 @@ class RnaHomeInterceptorService : AccessibilityService() {
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
-            val pkgName = (event.packageName ?: event.source?.packageName ?: rootInActiveWindow?.packageName)?.toString().orEmpty()
+            val rawEventPkg = (event.packageName ?: event.source?.packageName)?.toString().orEmpty()
             val className = event.className?.toString().orEmpty()
+
+            // Never let our own Autonomous Agent overlay (ComposeView/FrameLayout) or non-Activity
+            // TYPE_WINDOWS_CHANGED events overwrite currentForegroundPackage, which previously caused
+            // the overlay to flash/remove/re-add in an infinite loop over external apps.
+            val isSelfOverlayNoise = rawEventPkg == packageName && (
+                eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                    !className.contains("Activity", ignoreCase = true)
+                )
+
+            val resolvedAppWindowPkg: String = if (isSelfOverlayNoise || rawEventPkg.isBlank() ||
+                rawEventPkg == "android" || rawEventPkg == "com.android.systemui"
+            ) {
+                runCatching {
+                    windows
+                        ?.firstOrNull { win ->
+                            win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                                win.isActive &&
+                                win.root?.packageName?.toString()?.let { p ->
+                                    p.isNotBlank() && p != "android" && p != "com.android.systemui"
+                                } == true
+                        }
+                        ?.root?.packageName?.toString()
+                        .orEmpty()
+                }.getOrDefault("")
+            } else {
+                rawEventPkg
+            }
+
+            val pkgName = resolvedAppWindowPkg.ifBlank {
+                if (isSelfOverlayNoise) "" else rootInActiveWindow?.packageName?.toString().orEmpty()
+            }
+
             if (pkgName.isNotBlank() && pkgName != "android" && pkgName != "com.android.systemui") {
                 val previousPkg = currentForegroundPackage
-                currentForegroundPackage = pkgName
-                if (isEligiblePreviousAppPackage(this, pkgName)) {
-                    lastNonLauncherForegroundPackage = pkgName
+                if (pkgName != previousPkg) {
+                    currentForegroundPackage = pkgName
+                    if (isEligiblePreviousAppPackage(this, pkgName)) {
+                        lastNonLauncherForegroundPackage = pkgName
+                    }
+                    syncSystemAgentOverlayWindow()
+                } else if (RnaAutonomousAgentController.isAgentModeActive.value &&
+                    pkgName != packageName &&
+                    agentOverlayComposeView == null
+                ) {
+                    syncSystemAgentOverlayWindow()
                 }
-                syncSystemAgentOverlayWindow()
 
                 // Fire custom App-Open Triggers whenever a new foreground app opens
                 if (pkgName != previousPkg && pkgName != packageName) {

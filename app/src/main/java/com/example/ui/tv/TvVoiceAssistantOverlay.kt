@@ -20,6 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -47,6 +48,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -58,12 +60,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -80,12 +82,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -301,7 +308,7 @@ fun TvVoiceAssistantOverlay(
         liveModelBadge.ifBlank { RnaFreeAiRouter.getActiveCompactModelBadge(context) }
     }
     var assistantReply by remember {
-        mutableStateOf("Listening… Speak now or press Type to ask RNA AI.")
+        mutableStateOf("Ask RNA AI")
     }
 
     val micButtonFocus = remember { FocusRequester() }
@@ -309,14 +316,6 @@ fun TvVoiceAssistantOverlay(
     val listenButtonFocus = remember { FocusRequester() }
     val agentButtonFocus = remember { FocusRequester() }
     val textFieldFocus = remember { FocusRequester() }
-
-    val suggestedQuestions = remember {
-        listOf(
-            "Open YouTube",
-            "Find newest movies in Google",
-            "Search 4K nature videos in YouTube"
-        )
-    }
 
     // Pre-warm singleton TTS engine & provider catalogs immediately for zero first-speech lag
     LaunchedEffect(Unit) {
@@ -349,6 +348,7 @@ fun TvVoiceAssistantOverlay(
     }
 
     var speechRecognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var isRecognizerSessionActive by remember { mutableStateOf(false) }
     var isPreparingVoiceMic by remember { mutableStateOf(false) }
     var voiceSessionSeq by remember { mutableStateOf(0) }
     var hasSubmittedVoiceSession by remember { mutableStateOf(false) }
@@ -372,10 +372,11 @@ fun TvVoiceAssistantOverlay(
         if (!SpeechRecognizer.isRecognitionAvailable(context)) return null
         if (forceRecreate) {
             runCatching {
-                speechRecognizerRef?.cancel()
+                if (isRecognizerSessionActive) speechRecognizerRef?.cancel()
                 speechRecognizerRef?.destroy()
             }
             speechRecognizerRef = null
+            isRecognizerSessionActive = false
         }
         val existing = speechRecognizerRef
         if (existing != null) return existing
@@ -399,6 +400,16 @@ fun TvVoiceAssistantOverlay(
         voiceReadyTimeoutJob = null
     }
 
+    fun stopActiveRecognizerSafely(alsoCancel: Boolean = false) {
+        if (isRecognizerSessionActive) {
+            runCatching {
+                speechRecognizerRef?.stopListening()
+                if (alsoCancel) speechRecognizerRef?.cancel()
+            }
+        }
+        isRecognizerSessionActive = false
+    }
+
     fun submitQueryToEdVanced(queryText: String) {
         val cleanedQuery = queryText.trim()
         if (cleanedQuery.isEmpty() || isThinking) return
@@ -406,10 +417,10 @@ fun TvVoiceAssistantOverlay(
         cancelVoiceJobs()
         isPreparingVoiceMic = false
         isListening = false
-        runCatching { speechRecognizerRef?.stopListening() }
+        stopActiveRecognizerSafely()
         liveTranscript = cleanedQuery
         isThinking = true
-        assistantReply = "Thinking..."
+        assistantReply = "Thinking…"
 
         scope.launch {
             try {
@@ -450,14 +461,14 @@ fun TvVoiceAssistantOverlay(
                 }
             } catch (e: TimeoutCancellationException) {
                 isThinking = false
-                assistantReply = "Request timed out. Please try again."
+                assistantReply = "Timed out. Try again."
                 speakTextIfEnabled(assistantReply)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "RNA Voice AI query failed", e)
                 isThinking = false
-                assistantReply = e.localizedMessage ?: "Could not reach the active AI provider."
+                assistantReply = e.localizedMessage ?: "AI provider unreachable."
             }
         }
     }
@@ -471,14 +482,11 @@ fun TvVoiceAssistantOverlay(
         isPreparingVoiceMic = false
         isListening = false
         latestVoicePartial = ""
-        runCatching {
-            speechRecognizerRef?.stopListening()
-            speechRecognizerRef?.cancel()
-        }
+        stopActiveRecognizerSafely(alsoCancel = true)
         if (!chosen.isNullOrBlank()) {
             submitQueryToEdVanced(chosen)
         } else if (liveTranscript.isBlank()) {
-            assistantReply = "Tap Microphone to speak or press Type to enter your request."
+            assistantReply = "Ask RNA AI"
         }
     }
 
@@ -495,7 +503,7 @@ fun TvVoiceAssistantOverlay(
         }
     }
 
-    fun startVoiceRecognitionInternal() {
+    fun startVoiceRecognitionInternal(retryAttempt: Int = 0) {
         RnaTtsController.stop()
         cancelVoiceJobs()
         val activeSession = voiceSessionSeq + 1
@@ -505,14 +513,18 @@ fun TvVoiceAssistantOverlay(
 
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
             try {
-                val recognizer = ensurePreWarmedVoiceRecognizer()
+                // Only recreate when retrying after a busy/stalled session; never call cancel() on a fresh idle recognizer
+                val recognizer = ensurePreWarmedVoiceRecognizer(forceRecreate = retryAttempt > 0)
                 if (recognizer != null) {
-                    runCatching { recognizer.cancel() }
+                    if (isRecognizerSessionActive) {
+                        runCatching { recognizer.cancel() }
+                        isRecognizerSessionActive = false
+                    }
 
                     // Strictly wait for Google STT onReadyForSpeech before showing Mic as actively listening
                     isPreparingVoiceMic = true
                     isListening = false
-                    assistantReply = "Starting microphone..."
+                    assistantReply = "Starting microphone…"
 
                     recognizer.setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
@@ -520,7 +532,8 @@ fun TvVoiceAssistantOverlay(
                             voiceReadyTimeoutJob?.cancel()
                             isPreparingVoiceMic = false
                             isListening = true
-                            assistantReply = "Listening... Speak now"
+                            assistantReply = "Listening…"
+                            WakeWordAudioSilencer.playMicReadyChime(context)
                         }
 
                         override fun onBeginningOfSpeech() {
@@ -547,26 +560,40 @@ fun TvVoiceAssistantOverlay(
 
                         override fun onError(error: Int) {
                             if (activeSession != voiceSessionSeq) return
-                            val needsWarmReset = error == SpeechRecognizer.ERROR_CLIENT ||
+                            isRecognizerSessionActive = false
+                            val isRecoverableStartError = error == SpeechRecognizer.ERROR_CLIENT ||
                                 error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                                error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                                error == SpeechRecognizer.ERROR_AUDIO
                             if (!hasSubmittedVoiceSession && latestVoicePartial.isNotBlank()) {
                                 finalizeVoiceSession(activeSession, latestVoicePartial)
-                            } else {
-                                cancelVoiceJobs()
-                                isPreparingVoiceMic = false
-                                isListening = false
-                                if (liveTranscript.isBlank()) {
-                                    assistantReply = "Tap Microphone to speak or press Type to enter your request."
-                                }
+                                return
                             }
-                            if (needsWarmReset) {
+                            if (isRecoverableStartError && retryAttempt == 0 && !hasSubmittedVoiceSession) {
+                                cancelVoiceJobs()
+                                isPreparingVoiceMic = true
+                                isListening = false
+                                voiceReadyTimeoutJob = scope.launch {
+                                    delay(140L)
+                                    if (activeSession == voiceSessionSeq && !hasSubmittedVoiceSession) {
+                                        startVoiceRecognitionInternal(retryAttempt = 1)
+                                    }
+                                }
+                                return
+                            }
+                            cancelVoiceJobs()
+                            isPreparingVoiceMic = false
+                            isListening = false
+                            if (liveTranscript.isBlank()) {
+                                assistantReply = "Ask RNA AI"
+                            }
+                            if (isRecoverableStartError || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                                 ensurePreWarmedVoiceRecognizer(forceRecreate = true)
                             }
                         }
 
                         override fun onResults(results: Bundle?) {
                             if (activeSession != voiceSessionSeq) return
+                            isRecognizerSessionActive = false
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val topMatch = matches?.firstOrNull()?.trim()
                             finalizeVoiceSession(activeSession, topMatch)
@@ -596,21 +623,29 @@ fun TvVoiceAssistantOverlay(
                     })
 
                     voiceReadyTimeoutJob = scope.launch {
-                        delay(4500L)
+                        val waitMs = if (retryAttempt == 0) 1400L else 3200L
+                        delay(waitMs)
                         if (activeSession == voiceSessionSeq && isPreparingVoiceMic && !isListening) {
-                            isPreparingVoiceMic = false
-                            ensurePreWarmedVoiceRecognizer(forceRecreate = true)
-                            if (liveTranscript.isBlank()) {
-                                assistantReply = "Tap Microphone to speak or press Type to enter your request."
+                            if (retryAttempt == 0) {
+                                startVoiceRecognitionInternal(retryAttempt = 1)
+                            } else {
+                                isPreparingVoiceMic = false
+                                isRecognizerSessionActive = false
+                                ensurePreWarmedVoiceRecognizer(forceRecreate = true)
+                                if (liveTranscript.isBlank()) {
+                                    assistantReply = "Ask RNA AI"
+                                }
                             }
                         }
                     }
+                    isRecognizerSessionActive = true
                     recognizer.startListening(preparedVoiceIntent)
                     return
                 }
             } catch (_: Exception) {
                 isPreparingVoiceMic = false
                 isListening = false
+                isRecognizerSessionActive = false
                 ensurePreWarmedVoiceRecognizer(forceRecreate = true)
             }
         }
@@ -626,7 +661,7 @@ fun TvVoiceAssistantOverlay(
             isPreparingVoiceMic = false
             isListening = false
             isTypingMode = true
-            assistantReply = "Voice hardware unavailable on this device. Type your question below:"
+            assistantReply = "Type your question"
         }
     }
 
@@ -638,7 +673,7 @@ fun TvVoiceAssistantOverlay(
         } else {
             isListening = false
             isTypingMode = true
-            assistantReply = "Microphone permission declined. You can type your request below:"
+            assistantReply = "Microphone permission declined"
         }
     }
 
@@ -654,16 +689,14 @@ fun TvVoiceAssistantOverlay(
         }
     }
 
-    // Automatically start listening when the overlay opens, playing the mic start chime right as the AI bar pops up!
+    // Automatically start listening immediately when the overlay opens
     LaunchedEffect(visible, initialWakeQuery) {
         if (visible) {
             val prefs = context.getSharedPreferences(com.example.RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
             KeyRemapperBridge.ensureOverlayPermissionOnFirstLiveUse(context, prefs)
-            WakeWordAudioSilencer.playMicReadyChime(context)
             isTypingMode = false
             typedInput = ""
             liveTranscript = ""
-            delay(80L)
             micButtonFocus.safeRequestFocus()
             if (!initialWakeQuery.isNullOrBlank()) {
                 submitQueryToEdVanced(initialWakeQuery)
@@ -674,7 +707,7 @@ fun TvVoiceAssistantOverlay(
             cancelVoiceJobs()
             isPreparingVoiceMic = false
             isListening = false
-            runCatching { speechRecognizerRef?.stopListening() }
+            stopActiveRecognizerSafely()
             RnaTtsController.stop()
         }
     }
@@ -684,10 +717,13 @@ fun TvVoiceAssistantOverlay(
             cancelVoiceJobs()
             RnaTtsController.stop()
             runCatching {
-                speechRecognizerRef?.stopListening()
-                speechRecognizerRef?.cancel()
+                if (isRecognizerSessionActive) {
+                    speechRecognizerRef?.stopListening()
+                    speechRecognizerRef?.cancel()
+                }
                 speechRecognizerRef?.destroy()
             }
+            isRecognizerSessionActive = false
         }
     }
 
@@ -695,532 +731,509 @@ fun TvVoiceAssistantOverlay(
         onDismiss()
     }
 
-    val micPulseScale = if (TvPerformanceMode.animationsDisabled) {
-        1.0f
+    val glowPhase: Float
+    val micPulseScale: Float
+    if (TvPerformanceMode.animationsDisabled) {
+        glowPhase = 0f
+        micPulseScale = 1.0f
     } else {
-        val pulseTransition = rememberInfiniteTransition(label = "AssistantMicPulse")
-        val animated by pulseTransition.animateFloat(
-            initialValue = 1.0f,
-            targetValue = 1.16f,
+        val glowTransition = rememberInfiniteTransition(label = "AssistantAmbientGlow")
+        val animatedPhase by glowTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = 3600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "GlowPhase"
+        )
+        val animatedPulse by glowTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.12f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "MicPulseScale"
         )
-        animated
+        glowPhase = animatedPhase
+        micPulseScale = animatedPulse
     }
 
     PerfAnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(200)) + slideInVertically(initialOffsetY = { it / 2 }, animationSpec = tween(260)),
-        exit = fadeOut(tween(180)) + slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(220))
+        enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 2 }, animationSpec = tween(220)),
+        exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(180))
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color(0x5506080E),
-                        0.55f to Color(0xAA080B14),
-                        1.0f to Color(0xF50B0E1A)
+                        0.0f to Color.Transparent,
+                        0.68f to Color(0x28040710),
+                        1.0f to Color(0xB8040710)
                     )
                 )
                 .clickable { onDismiss() }
                 .testTag("tv_voice_assistant_overlay")
         ) {
-            // Clean Obsidian Bottom Dock Sheet on TV Screen
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = Color(0xFA0E1320),
-                border = BorderStroke(1.dp, Color(0x28FFFFFF)),
-                shadowElevation = 0.dp,
+            val glowActiveBoost = when {
+                isListening -> 1.0f
+                isThinking -> 0.9f
+                else -> 0.65f
+            }
+            val barCornerRadius = 26.dp
+
+            // Compact, sleek floating Obsidian TV AI Bar wrapped in signature cool ambient glow
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth(0.88f)
-                    .padding(bottom = 26.dp)
+                    .padding(horizontal = 28.dp, vertical = 22.dp)
+                    .widthIn(min = 460.dp, max = 780.dp)
+                    .fillMaxWidth(0.76f)
+                    .drawBehind {
+                        val cr = barCornerRadius.toPx()
+                        val w = size.width
+                        val h = size.height
+                        val shiftX = w * glowPhase
+                        val glowBrush = Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF00E5FF),
+                                Color(0xFF38BDF8),
+                                Color(0xFF4F46E5),
+                                Color(0xFFA855F7),
+                                Color(0xFF00E5FF)
+                            ),
+                            start = Offset(shiftX - w, 0f),
+                            end = Offset(shiftX + w, h)
+                        )
+
+                        if (!TvPerformanceMode.animationsDisabled) {
+                            // Layered soft outer ambient glow halo around the AI bar
+                            val haloLayers = listOf(
+                                18.dp.toPx() to (0.09f * glowActiveBoost),
+                                11.dp.toPx() to (0.16f * glowActiveBoost),
+                                5.dp.toPx() to (0.28f * glowActiveBoost)
+                            )
+                            haloLayers.forEach { (spread, layerAlpha) ->
+                                drawRoundRect(
+                                    brush = glowBrush,
+                                    topLeft = Offset(-spread, -spread),
+                                    size = Size(w + spread * 2f, h + spread * 2f),
+                                    cornerRadius = CornerRadius(cr + spread, cr + spread),
+                                    alpha = layerAlpha
+                                )
+                            }
+                        }
+                        // Crisp luminous edge border
+                        drawRoundRect(
+                            brush = glowBrush,
+                            topLeft = Offset(-1.dp.toPx(), -1.dp.toPx()),
+                            size = Size(w + 2.dp.toPx(), h + 2.dp.toPx()),
+                            cornerRadius = CornerRadius(cr + 1.dp.toPx(), cr + 1.dp.toPx()),
+                            style = Stroke(width = 2.dp.toPx()),
+                            alpha = 0.85f * glowActiveBoost
+                        )
+                    }
                     .clickable(enabled = false) {}
                     .testTag("tv_voice_assistant_sheet")
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                Surface(
+                    shape = RoundedCornerShape(barCornerRadius),
+                    color = Color(0xF60B101D),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    // 1. Top Bar (Active Provider · Model Badge + TTS Mute/Unmute + Close)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // Single sleek horizontal dock row: Mic Orb + Transcript/Reply + Compact Action Controls
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            // Glowing Mic Orb
+                            var micFocused by remember { mutableStateOf(false) }
+                            val micScale by animateFloatPerf(
+                                targetValue = when {
+                                    TvPerformanceMode.animationsDisabled -> 1f
+                                    isListening -> micPulseScale
+                                    micFocused -> 1.08f
+                                    else -> 1f
+                                },
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                label = "MicBtnScale"
+                            )
                             Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color(0xFF172034),
-                                border = BorderStroke(1.dp, Color(0x2AFFFFFF))
+                                shape = CircleShape,
+                                color = when {
+                                    isListening -> CyanPrimary
+                                    micFocused -> Color.White
+                                    else -> Color(0xFF172238)
+                                },
+                                border = BorderStroke(
+                                    width = if (isListening || micFocused) 2.dp else 1.5.dp,
+                                    color = if (isListening || micFocused) Color.White else CyanPrimary.copy(alpha = 0.78f)
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .scale(micScale)
+                                    .focusRequester(micButtonFocus)
+                                    .onFocusChanged { micFocused = it.isFocused }
+                                    .clickable {
+                                        if (isListening || isPreparingVoiceMic) {
+                                            cancelVoiceJobs()
+                                            isPreparingVoiceMic = false
+                                            isListening = false
+                                            stopActiveRecognizerSafely(alsoCancel = true)
+                                            if (liveTranscript.isBlank()) assistantReply = "Ask RNA AI"
+                                        } else {
+                                            triggerVoiceRecognitionOrPermission(
+                                                onTrigger = { triggerVoiceCapture() }
+                                            )
+                                        }
+                                    }
+                                    .focusable()
+                                    .testTag("tv_ai_mic_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isPreparingVoiceMic && !isListening && !TvPerformanceMode.animationsDisabled) {
+                                        CircularProgressIndicator(
+                                            color = if (micFocused) Color(0xFF0A0F1A) else CyanPrimary,
+                                            strokeWidth = 2.2.dp,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicOff,
+                                            contentDescription = if (isListening) "Listening" else "Speak",
+                                            tint = if (isListening || micFocused) Color(0xFF0A0F1A) else CyanPrimary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Center Live Transcript + Concise Reply + Minimal Model Tag
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.AutoAwesome,
                                         contentDescription = null,
                                         tint = CyanPrimary,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(12.dp)
                                     )
                                     Text(
                                         text = activeModelBadge,
-                                        color = Color(0xFFE6EDF8),
+                                        color = Color(0xFF94A3B8),
                                         fontFamily = com.example.ui.theme.MonoFontFamily,
                                         fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.5.sp
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                }
-                            }
-
-                            if (isListening) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = EmeraldSuccess.copy(alpha = 0.2f),
-                                    border = BorderStroke(1.dp, EmeraldSuccess)
-                                ) {
-                                    Text(
-                                        text = "LISTENING",
-                                        color = EmeraldSuccess,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 10.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            // Quick TTS Toggle Chip
-                            var ttsChipFocused by remember { mutableStateOf(false) }
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = if (ttsChipFocused) Color.White else Color(0xFF22273B),
-                                border = BorderStroke(1.dp, if (ttsEnabled) CyanPrimary else Color(0x44FFFFFF)),
-                                modifier = Modifier
-                                    .onFocusChanged { ttsChipFocused = it.isFocused }
-                                    .clickable {
-                                        val next = !ttsEnabled
-                                        if (!next) RnaTtsController.stop()
-                                        onToggleTts(next)
-                                    }
-                                    .testTag("tv_assistant_tts_toggle_chip")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                                        contentDescription = null,
-                                        tint = if (ttsChipFocused) Color(0xFF10131C) else if (ttsEnabled) CyanPrimary else Color(0xFF9E9FAF),
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (ttsEnabled) "Voice Output: ON" else "Voice Output: OFF",
-                                        color = if (ttsChipFocused) Color(0xFF10131C) else Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier.testTag("tv_assistant_close_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Close Assistant",
-                                    tint = Color(0xFFE4E1E9)
-                                )
-                            }
-                        }
-                    }
-
-                    // 2. Main Controls Row: Microphone Button + Type Button right near Microphone + Live Response Area
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        // Microphone Button (Automatically active on launch)
-                        var micFocused by remember { mutableStateOf(false) }
-                        val micScale by animateFloatPerf(
-                            targetValue = when {
-                                TvPerformanceMode.animationsDisabled -> 1f
-                                isListening -> micPulseScale
-                                micFocused -> 1.1f
-                                else -> 1f
-                            },
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            label = "MicBtnScale"
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = when {
-                                isListening -> CyanPrimary
-                                micFocused -> Color.White
-                                else -> Color(0xFF232940)
-                            },
-                            border = BorderStroke(
-                                width = 2.dp,
-                                color = if (isListening || micFocused) Color.White else CyanPrimary
-                            ),
-                            shadowElevation = if (isListening || micFocused) 18.dp else 6.dp,
-                            modifier = Modifier
-                                .size(62.dp)
-                                .scale(micScale)
-                                .focusRequester(micButtonFocus)
-                                .onFocusChanged { micFocused = it.isFocused }
-                                .clickable {
-                                    if (isListening || isPreparingVoiceMic) {
-                                        isPreparingVoiceMic = false
-                                        isListening = false
-                                        runCatching {
-                                            speechRecognizerRef?.stopListening()
-                                            speechRecognizerRef?.cancel()
+                                    if (isListening) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = EmeraldSuccess.copy(alpha = 0.22f)
+                                        ) {
+                                            Text(
+                                                text = "LIVE",
+                                                color = EmeraldSuccess,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 9.sp,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
                                         }
-                                    } else {
-                                        triggerVoiceRecognitionOrPermission(
-                                            onTrigger = { triggerVoiceCapture() }
+                                    }
+                                }
+
+                                if (liveTranscript.isNotBlank()) {
+                                    Text(
+                                        text = "\"$liveTranscript\"",
+                                        color = CyanPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (isThinking) {
+                                        CircularProgressIndicator(
+                                            color = CyanPrimary,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    val thinkingLabel = if (thinkingSeconds == 1) "1s" else "${thinkingSeconds}s"
+                                    Text(
+                                        text = if (isThinking) "Thinking ($thinkingLabel)…" else assistantReply,
+                                        color = Color.White,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            // Compact Action Pills (48dp accessible targets, clean D-Pad focus rings)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                // Type Icon Pill
+                                var typeFocused by remember { mutableStateOf(false) }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = when {
+                                        typeFocused -> Color.White
+                                        isTypingMode -> VioletSecondary
+                                        else -> Color(0xFF182236)
+                                    },
+                                    border = BorderStroke(
+                                        width = if (typeFocused) 2.dp else 1.dp,
+                                        color = if (typeFocused) CyanPrimary else Color(0x30FFFFFF)
+                                    ),
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .focusRequester(typeButtonFocus)
+                                        .onFocusChanged { typeFocused = it.isFocused }
+                                        .clickable {
+                                            isTypingMode = !isTypingMode
+                                            if (isTypingMode) {
+                                                cancelVoiceJobs()
+                                                isPreparingVoiceMic = false
+                                                isListening = false
+                                                stopActiveRecognizerSafely()
+                                                scope.launch {
+                                                    delay(60L)
+                                                    textFieldFocus.safeRequestFocus()
+                                                }
+                                            }
+                                        }
+                                        .focusable()
+                                        .testTag("tv_ai_type_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Keyboard,
+                                            contentDescription = "Type",
+                                            tint = if (typeFocused || isTypingMode) Color(0xFF0A0F1A) else Color(0xFFE2E8F0),
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     }
                                 }
-                                .focusable()
-                                .testTag("tv_ai_mic_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isPreparingVoiceMic && !isListening && !TvPerformanceMode.animationsDisabled) {
-                                    CircularProgressIndicator(
-                                        color = if (micFocused) Color(0xFF10131C) else CyanPrimary,
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicOff,
-                                        contentDescription = if (isListening) "Listening" else "Speak to Assistant",
-                                        tint = if (isListening || micFocused) Color(0xFF10131C) else CyanPrimary,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
-                            }
-                        }
 
-                        // Type Button right near the Microphone Button!
-                        var typeFocused by remember { mutableStateOf(false) }
-                        val typeScale by animateFloatPerf(
-                            targetValue = if (typeFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            label = "TypeBtnScale"
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = when {
-                                typeFocused -> Color.White
-                                isTypingMode -> VioletSecondary
-                                else -> Color(0xFF232940)
-                            },
-                            border = BorderStroke(
-                                width = if (typeFocused) 2.dp else 1.5.dp,
-                                color = if (typeFocused) CyanPrimary else VioletSecondary
-                            ),
-                            modifier = Modifier
-                                .height(54.dp)
-                                .scale(typeScale)
-                                .focusRequester(typeButtonFocus)
-                                .onFocusChanged { typeFocused = it.isFocused }
-                                .clickable {
-                                    isTypingMode = !isTypingMode
-                                    if (isTypingMode) {
-                                        isListening = false
-                                        runCatching { speechRecognizerRef?.stopListening() }
-                                        scope.launch {
-                                            delay(60L)
-                                            textFieldFocus.safeRequestFocus()
+                                // Replay Audio Pill
+                                var listenFocused by remember { mutableStateOf(false) }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (listenFocused) Color.White else Color(0xFF182236),
+                                    border = BorderStroke(
+                                        width = if (listenFocused) 2.dp else 1.dp,
+                                        color = if (listenFocused) CyanPrimary else Color(0x30FFFFFF)
+                                    ),
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .focusRequester(listenButtonFocus)
+                                        .onFocusChanged { listenFocused = it.isFocused }
+                                        .clickable { speakTextForce(assistantReply) }
+                                        .focusable()
+                                        .testTag("tv_ai_listen_again_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Replay,
+                                            contentDescription = "Replay Audio",
+                                            tint = if (listenFocused) Color(0xFF0A0F1A) else EmeraldSuccess,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+
+                                // TTS Mute/Unmute Toggle Pill
+                                var ttsChipFocused by remember { mutableStateOf(false) }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (ttsChipFocused) Color.White else Color(0xFF182236),
+                                    border = BorderStroke(
+                                        width = if (ttsChipFocused) 2.dp else 1.dp,
+                                        color = if (ttsChipFocused) CyanPrimary else if (ttsEnabled) CyanPrimary.copy(alpha = 0.55f) else Color(0x30FFFFFF)
+                                    ),
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .onFocusChanged { ttsChipFocused = it.isFocused }
+                                        .clickable {
+                                            val next = !ttsEnabled
+                                            if (!next) RnaTtsController.stop()
+                                            onToggleTts(next)
                                         }
+                                        .focusable()
+                                        .testTag("tv_assistant_tts_toggle_chip")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                            contentDescription = if (ttsEnabled) "Mute Voice" else "Enable Voice",
+                                            tint = if (ttsChipFocused) Color(0xFF0A0F1A) else if (ttsEnabled) CyanPrimary else Color(0xFF64748B),
+                                            modifier = Modifier.size(19.dp)
+                                        )
                                     }
                                 }
-                                .focusable()
-                                .testTag("tv_ai_type_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Keyboard,
-                                    contentDescription = "Type to Assistant",
-                                    tint = if (typeFocused || isTypingMode) Color(0xFF10131C) else Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = "Type",
-                                    color = if (typeFocused || isTypingMode) Color(0xFF10131C) else Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.5.sp
-                                )
-                            }
-                        }
 
-                        // Listen Button right near Type & AI response so the user can replay the AI audio response over and over!
-                        var listenFocused by remember { mutableStateOf(false) }
-                        val listenScale by animateFloatPerf(
-                            targetValue = if (listenFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            label = "ListenBtnScale"
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = when {
-                                listenFocused -> Color.White
-                                else -> Color(0xFF232940)
-                            },
-                            border = BorderStroke(
-                                width = if (listenFocused) 2.dp else 1.5.dp,
-                                color = if (listenFocused) CyanPrimary else EmeraldSuccess
-                            ),
-                            modifier = Modifier
-                                .height(54.dp)
-                                .scale(listenScale)
-                                .focusRequester(listenButtonFocus)
-                                .onFocusChanged { listenFocused = it.isFocused }
-                                .clickable {
-                                    speakTextForce(assistantReply)
-                                }
-                                .focusable()
-                                .testTag("tv_ai_listen_again_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "Listen to AI Response",
-                                    tint = if (listenFocused) Color(0xFF10131C) else EmeraldSuccess,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = "Listen",
-                                    color = if (listenFocused) Color(0xFF10131C) else Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.5.sp
-                                )
-                            }
-                        }
-
-                        // Tiny Agent Logo Button: grants AI full autonomous access over TV with soft blue screen glow
-                        var agentBtnFocused by remember { mutableStateOf(false) }
-                        val agentScale by animateFloatPerf(
-                            targetValue = if (agentBtnFocused && !TvPerformanceMode.animationsDisabled) 1.08f else 1f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            label = "AgentBtnScale"
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (agentBtnFocused) Color.White else Color(0xFF152544),
-                            border = BorderStroke(
-                                width = if (agentBtnFocused) 2.dp else 1.5.dp,
-                                color = if (agentBtnFocused) CyanPrimary else Color(0xFF2979FF)
-                            ),
-                            modifier = Modifier
-                                .height(54.dp)
-                                .scale(agentScale)
-                                .focusRequester(agentButtonFocus)
-                                .onFocusChanged { agentBtnFocused = it.isFocused }
-                                .clickable {
-                                    isListening = false
-                                    runCatching { speechRecognizerRef?.stopListening() }
-                                    RnaTtsController.stop()
-                                    RnaAutonomousAgentController.installedAppsSnapshot = allApps
-                                    RnaAutonomousAgentController.enterAgentMode()
-                                    if (onEnterAgentMode != null) {
-                                        onEnterAgentMode.invoke()
-                                    } else {
-                                        onDismiss()
+                                // Autonomous Agent Pill
+                                var agentBtnFocused by remember { mutableStateOf(false) }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (agentBtnFocused) Color.White else Color(0xFF122647),
+                                    border = BorderStroke(
+                                        width = if (agentBtnFocused) 2.dp else 1.dp,
+                                        color = if (agentBtnFocused) CyanPrimary else Color(0xFF38BDF8).copy(alpha = 0.65f)
+                                    ),
+                                    modifier = Modifier
+                                        .height(44.dp)
+                                        .focusRequester(agentButtonFocus)
+                                        .onFocusChanged { agentBtnFocused = it.isFocused }
+                                        .clickable {
+                                            cancelVoiceJobs()
+                                            isPreparingVoiceMic = false
+                                            isListening = false
+                                            stopActiveRecognizerSafely()
+                                            RnaTtsController.stop()
+                                            RnaAutonomousAgentController.installedAppsSnapshot = allApps
+                                            RnaAutonomousAgentController.enterAgentMode()
+                                            if (onEnterAgentMode != null) {
+                                                onEnterAgentMode.invoke()
+                                            } else {
+                                                onDismiss()
+                                            }
+                                        }
+                                        .focusable()
+                                        .testTag("tv_ai_agent_mode_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SmartToy,
+                                            contentDescription = "Agent",
+                                            tint = if (agentBtnFocused) Color(0xFF0A0F1A) else Color(0xFF38BDF8),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = "Agent",
+                                            color = if (agentBtnFocused) Color(0xFF0A0F1A) else Color(0xFFBAE6FD),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
                                     }
                                 }
-                                .focusable()
-                                .testTag("tv_ai_agent_mode_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.SmartToy,
-                                    contentDescription = "Autonomous Agent Mode",
-                                    tint = if (agentBtnFocused) Color(0xFF10131C) else Color(0xFF40C4FF),
-                                    modifier = Modifier.size(19.dp)
-                                )
-                                Text(
-                                    text = "Agent",
-                                    color = if (agentBtnFocused) Color(0xFF10131C) else Color(0xFF80D8FF),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp
-                                )
+
+                                // Close Pill
+                                var closeFocused by remember { mutableStateOf(false) }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (closeFocused) Color.White else Color(0xFF182236),
+                                    border = BorderStroke(
+                                        width = if (closeFocused) 2.dp else 1.dp,
+                                        color = if (closeFocused) CyanPrimary else Color(0x28FFFFFF)
+                                    ),
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .onFocusChanged { closeFocused = it.isFocused }
+                                        .clickable { onDismiss() }
+                                        .focusable()
+                                        .testTag("tv_assistant_close_btn")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Close",
+                                            tint = if (closeFocused) Color(0xFF0A0F1A) else Color(0xFFCBD5E1),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 
-                        // Spoken Transcript & Short AI Response Display
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (liveTranscript.isNotBlank()) {
-                                Text(
-                                    text = "\"$liveTranscript\"",
-                                    color = CyanPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        // Compact Expandable Keyboard Input Row
+                        PerfAnimatedVisibility(visible = isTypingMode) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                if (isThinking) {
-                                    CircularProgressIndicator(
-                                        color = CyanPrimary,
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(18.dp)
+                                OutlinedTextField(
+                                    value = typedInput,
+                                    onValueChange = { typedInput = it },
+                                    placeholder = {
+                                        Text(
+                                            "Ask RNA AI…",
+                                            color = Color(0xFF64748B),
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = CyanPrimary,
+                                        unfocusedBorderColor = Color(0x33FFFFFF),
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        focusedContainerColor = Color(0xFF111829),
+                                        unfocusedContainerColor = Color(0xFF111829)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(textFieldFocus)
+                                        .testTag("tv_ai_type_input_field")
+                                )
+
+                                Button(
+                                    onClick = {
+                                        if (typedInput.isNotBlank()) {
+                                            val q = typedInput
+                                            typedInput = ""
+                                            submitQueryToEdVanced(q)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = CyanPrimary,
+                                        contentColor = Color(0xFF0A0F1A)
+                                    ),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .testTag("tv_ai_send_typed_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send",
+                                        modifier = Modifier.size(17.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Ask", fontWeight = FontWeight.Bold)
                                 }
-                                val thinkingLabel = if (thinkingSeconds == 1) "1 sec" else "$thinkingSeconds secs"
-                                Text(
-                                    text = if (isThinking) "Thinking($thinkingLabel)..." else assistantReply,
-                                    color = Color.White,
-                                    fontSize = 16.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    // 3. Expandable Keyboard Text Input Row when Type button is pressed
-                    PerfAnimatedVisibility(visible = isTypingMode) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = typedInput,
-                                onValueChange = { typedInput = it },
-                                placeholder = {
-                                    Text(
-                                        "Type a command (e.g., 'Open Netflix' or 'Find newest movies in Google')...",
-                                        color = Color(0xFF8C90A4),
-                                        fontSize = 13.sp
-                                    )
-                                },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = CyanPrimary,
-                                    unfocusedBorderColor = Color(0xFF3E445E),
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(textFieldFocus)
-                                    .testTag("tv_ai_type_input_field")
-                            )
-
-                            Button(
-                                onClick = {
-                                    if (typedInput.isNotBlank()) {
-                                        val q = typedInput
-                                        typedInput = ""
-                                        submitQueryToEdVanced(q)
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = CyanPrimary,
-                                    contentColor = Color(0xFF10131C)
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .height(54.dp)
-                                    .testTag("tv_ai_send_typed_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Ask", fontWeight = FontWeight.ExtraBold)
-                            }
-                        }
-                    }
-
-                    // 4. 3 Suggested Questions Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Try asking:",
-                            color = Color(0xFF9E9FAF),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        suggestedQuestions.forEachIndexed { idx, suggestion ->
-                            var chipFocused by remember { mutableStateOf(false) }
-                            val chipScale by animateFloatPerf(
-                                targetValue = if (chipFocused && !TvPerformanceMode.animationsDisabled) 1.05f else 1f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                label = "SuggestedChipScale_$idx"
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = if (chipFocused) Color.White else Color(0xFF1E2438),
-                                border = BorderStroke(
-                                    width = if (chipFocused) 2.dp else 1.dp,
-                                    color = if (chipFocused) CyanPrimary else Color(0x38FFFFFF)
-                                ),
-                                modifier = Modifier
-                                    .scale(chipScale)
-                                    .onFocusChanged { chipFocused = it.isFocused }
-                                    .clickable { submitQueryToEdVanced(suggestion) }
-                                    .focusable()
-                                    .testTag("tv_ai_suggested_question_$idx")
-                            ) {
-                                Text(
-                                    text = suggestion,
-                                    color = if (chipFocused) Color(0xFF10131C) else Color(0xFFE4E6F0),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                )
                             }
                         }
                     }

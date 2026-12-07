@@ -701,14 +701,17 @@ fun RnaAiTvAppScreen(
         micReadyTimeoutJob = null
     }
 
+    var isSpeechSessionActive by remember { mutableStateOf(false) }
+
     fun ensurePreWarmedSpeechRecognizer(forceRecreate: Boolean = false): SpeechRecognizer? {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) return null
         if (forceRecreate) {
             runCatching {
-                speechRecognizer?.cancel()
+                if (isSpeechSessionActive) speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
             }
             speechRecognizer = null
+            isSpeechSessionActive = false
         }
         val existing = speechRecognizer
         if (existing != null) return existing
@@ -730,13 +733,16 @@ fun RnaAiTvAppScreen(
         isListeningMic = false
         liveMicTranscript = ""
         runCatching {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
+            if (isSpeechSessionActive) {
+                speechRecognizer?.stopListening()
+                speechRecognizer?.cancel()
+            }
             if (destroyEngine) {
                 speechRecognizer?.destroy()
                 speechRecognizer = null
             }
         }
+        isSpeechSessionActive = false
     }
 
     fun finalizeAndSubmitSpeech(sessionId: Int, finalText: String?) {
@@ -749,16 +755,19 @@ fun RnaAiTvAppScreen(
         isListeningMic = false
         liveMicTranscript = ""
         latestPartialTranscript = ""
-        runCatching {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
+        if (isSpeechSessionActive) {
+            runCatching {
+                speechRecognizer?.stopListening()
+                speechRecognizer?.cancel()
+            }
+            isSpeechSessionActive = false
         }
         if (!candidate.isNullOrBlank()) {
             sendUserMessage(candidate, autoSpeakReply = true)
         }
     }
 
-    fun startSpeechRecognizerInternal() {
+    fun startSpeechRecognizerInternal(retryAttempt: Int = 0) {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             Toast.makeText(context, "Voice recognition unavailable on this device", Toast.LENGTH_SHORT).show()
             return
@@ -770,12 +779,16 @@ fun RnaAiTvAppScreen(
         cancelSpeechJobs()
 
         try {
-            val recognizer = ensurePreWarmedSpeechRecognizer() ?: run {
+            val recognizer = ensurePreWarmedSpeechRecognizer(forceRecreate = retryAttempt > 0) ?: run {
                 isPreparingMic = false
                 isListeningMic = false
+                isSpeechSessionActive = false
                 return
             }
-            runCatching { recognizer.cancel() }
+            if (isSpeechSessionActive) {
+                runCatching { recognizer.cancel() }
+                isSpeechSessionActive = false
+            }
 
             // Strictly wait for Google STT onReadyForSpeech before showing Mic as actively listening
             isPreparingMic = true
@@ -814,24 +827,38 @@ fun RnaAiTvAppScreen(
                 }
                 override fun onError(error: Int) {
                     if (activeSession != speechSessionSeq) return
-                    val needsWarmReset = error == SpeechRecognizer.ERROR_CLIENT ||
+                    isSpeechSessionActive = false
+                    val isRecoverableStartError = error == SpeechRecognizer.ERROR_CLIENT ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                        error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                        error == SpeechRecognizer.ERROR_AUDIO
                     if (!hasSubmittedSpeechForSession && latestPartialTranscript.isNotBlank()) {
                         finalizeAndSubmitSpeech(activeSession, latestPartialTranscript)
-                    } else {
-                        cancelSpeechJobs()
-                        isPreparingMic = false
-                        isListeningMic = false
-                        liveMicTranscript = ""
-                        latestPartialTranscript = ""
+                        return
                     }
-                    if (needsWarmReset) {
+                    if (isRecoverableStartError && retryAttempt == 0 && !hasSubmittedSpeechForSession) {
+                        cancelSpeechJobs()
+                        isPreparingMic = true
+                        isListeningMic = false
+                        micReadyTimeoutJob = scope.launch {
+                            delay(140L)
+                            if (activeSession == speechSessionSeq && !hasSubmittedSpeechForSession) {
+                                startSpeechRecognizerInternal(retryAttempt = 1)
+                            }
+                        }
+                        return
+                    }
+                    cancelSpeechJobs()
+                    isPreparingMic = false
+                    isListeningMic = false
+                    liveMicTranscript = ""
+                    latestPartialTranscript = ""
+                    if (isRecoverableStartError || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                         ensurePreWarmedSpeechRecognizer(forceRecreate = true)
                     }
                 }
                 override fun onResults(results: Bundle?) {
                     if (activeSession != speechSessionSeq) return
+                    isSpeechSessionActive = false
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
                     finalizeAndSubmitSpeech(activeSession, spoken)
@@ -859,17 +886,25 @@ fun RnaAiTvAppScreen(
             })
 
             micReadyTimeoutJob = scope.launch {
-                delay(4500L)
+                val waitMs = if (retryAttempt == 0) 1400L else 3200L
+                delay(waitMs)
                 if (activeSession == speechSessionSeq && isPreparingMic && !isListeningMic) {
-                    isPreparingMic = false
-                    liveMicTranscript = ""
-                    ensurePreWarmedSpeechRecognizer(forceRecreate = true)
+                    if (retryAttempt == 0) {
+                        startSpeechRecognizerInternal(retryAttempt = 1)
+                    } else {
+                        isPreparingMic = false
+                        isSpeechSessionActive = false
+                        liveMicTranscript = ""
+                        ensurePreWarmedSpeechRecognizer(forceRecreate = true)
+                    }
                 }
             }
+            isSpeechSessionActive = true
             recognizer.startListening(preparedSpeechIntent)
         } catch (_: Exception) {
             isPreparingMic = false
             isListeningMic = false
+            isSpeechSessionActive = false
             liveMicTranscript = ""
             ensurePreWarmedSpeechRecognizer(forceRecreate = true)
         }

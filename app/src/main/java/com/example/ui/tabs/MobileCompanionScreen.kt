@@ -214,6 +214,14 @@ fun MobileCompanionScreen(
             )
         )
     }
+    var proportionalPspAnalog by remember {
+        mutableStateOf(
+            controllerPrefs.getBoolean(
+                RnaControllerNetworkBridge.PREF_PSP_PROPORTIONAL_ANALOG,
+                false
+            )
+        )
+    }
     var joystickSensitivity by remember {
         mutableFloatStateOf(RnaControllerNetworkBridge.getSavedJoystickSensitivity(controllerPrefs))
     }
@@ -340,6 +348,7 @@ fun MobileCompanionScreen(
                         savedTvIp = savedTvIp,
                         ppssppDefault = ppssppDefault,
                         pspSimpleUiOnPpsspp = pspSimpleUiOnPpsspp,
+                        proportionalPspAnalog = proportionalPspAnalog,
                         joystickSensitivity = joystickSensitivity,
                         perfModeEnabled = perfModeEnabled,
                         isDarkTheme = isDarkTheme,
@@ -374,6 +383,12 @@ fun MobileCompanionScreen(
                                 editor.putBoolean(RnaControllerNetworkBridge.PREF_PSP_LAYOUT_ACTIVE, false)
                             }
                             editor.apply()
+                        },
+                        onToggleProportionalPspAnalog = { next ->
+                            proportionalPspAnalog = next
+                            controllerPrefs.edit()
+                                .putBoolean(RnaControllerNetworkBridge.PREF_PSP_PROPORTIONAL_ANALOG, next)
+                                .apply()
                         },
                         onChangeJoystickSensitivity = { next ->
                             val stepped = ((next * 10f).toInt() / 10f).coerceIn(0.4f, 2.0f)
@@ -1221,6 +1236,7 @@ private fun MobileSettingsTab(
     savedTvIp: String,
     ppssppDefault: Boolean,
     pspSimpleUiOnPpsspp: Boolean,
+    proportionalPspAnalog: Boolean,
     joystickSensitivity: Float,
     perfModeEnabled: Boolean,
     isDarkTheme: Boolean,
@@ -1228,6 +1244,7 @@ private fun MobileSettingsTab(
     onForgetTv: () -> Unit,
     onTogglePpssppDefault: (Boolean) -> Unit,
     onTogglePspSimpleUiDefault: (Boolean) -> Unit,
+    onToggleProportionalPspAnalog: (Boolean) -> Unit,
     onChangeJoystickSensitivity: (Float) -> Unit,
     onTogglePerfMode: (Boolean) -> Unit,
     onToggleDarkTheme: () -> Unit,
@@ -1279,6 +1296,15 @@ private fun MobileSettingsTab(
                     checked = pspSimpleUiOnPpsspp,
                     onCheckedChange = onTogglePspSimpleUiDefault,
                     testTag = "mobile_settings_psp_layout_toggle"
+                )
+                HorizontalDivider(color = palette.border, thickness = 1.dp)
+                MobileSettingsToggleRow(
+                    palette = palette,
+                    icon = Icons.Default.Tune,
+                    title = "Proportional PSP Analog",
+                    checked = proportionalPspAnalog,
+                    onCheckedChange = onToggleProportionalPspAnalog,
+                    testTag = "mobile_settings_psp_proportional_toggle"
                 )
                 HorizontalDivider(color = palette.border, thickness = 1.dp)
 
