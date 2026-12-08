@@ -1,3 +1,4 @@
+
 <div align="center">
   <img src="app/metadata/android/en-US/images/cropped_circle_image.png" alt="RNA. TV circular icon" width="128" height="128">
 
@@ -7,10 +8,16 @@
 
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
   [![Latest release](assets/release-badge.svg)](https://github.com/frosty-sys/rnatv/releases/latest)
-  [![Android 10+](https://img.shields.io/badge/Android-10%2B%20(API%2029)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/about/versions/10)
+  [![Android 6+](https://img.shields.io/badge/Android-6%2B%20(API%2023)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/about/versions/marshmallow)
   [![Kotlin](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
   [![Jetpack Compose](https://img.shields.io/badge/Jetpack-Compose-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
   [![Issues](https://img.shields.io/github/issues/frosty-sys/rnatv?style=flat-square)](https://github.com/frosty-sys/rnatv/issues)
+
+  <br>
+
+  <a href="https://www.openapk.net/rna-tv/com.frostysys.rnatv/">
+    <img src="assets/openapk-badge.png" alt="Get it on OpenAPK" height="60">
+  </a>
 </div>
 
 <br>
@@ -22,52 +29,47 @@
 
 ## 📸 Screenshots
 
-<table>
-  <thead>
-    <tr>
-      <th width="50%" align="center">Home Screen</th>
-      <th width="50%" align="center">Search</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center"><img src="app/src/main/res/drawable/ic_tv_banner2.png" alt="Home Screen" width="100%"></td>
-      <td align="center"><img src="assets/screenshots/search.png" alt="Search" width="100%"></td>
-    </tr>
-  </tbody>
-</table>
+> *Scroll sideways to browse screenshots • Click or tap any screenshot to view enlarged*
+
+<p align="center">
+  <table>
+    <thead>
+      <tr>
+        <th align="center">Home Screen</th>
+        <th align="center">Search</th>
+        <th align="center">File Explorer</th>
+        <th align="center">Setup Wizard</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td align="center"><a href="app/src/main/res/drawable/ic_tv_banner2.png"><img src="app/src/main/res/drawable/ic_tv_banner2.png" alt="Home Screen" width="380"></a></td>
+        <td align="center"><a href="assets/screenshots/search.png"><img src="assets/screenshots/search.png" alt="Search" width="380"></a></td>
+        <td align="center"><a href="assets/screenshots/file.png"><img src="assets/screenshots/file.png" alt="File Explorer" width="380"></a></td>
+        <td align="center"><a href="assets/screenshots/setup.png"><img src="assets/screenshots/setup.png" alt="Setup Wizard" width="380"></a></td>
+      </tr>
+    </tbody>
+  </table>
+</p>
 
 <!--
-<table>
-  <thead>
-    <tr>
-      <th width="50%" align="center">RNA. AI Assistant</th>
-      <th width="50%" align="center">Control Panel</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center"><img src="assets/screenshots/ai-assistant.png" alt="RNA. AI Assistant" width="100%"></td>
-      <td align="center"><img src="assets/screenshots/search.png" alt="Control Panel" width="100%"></td>
-    </tr>
-  </tbody>
-</table>
+<p align="center">
+  <table>
+    <thead>
+      <tr>
+        <th align="center">RNA. AI Assistant</th>
+        <th align="center">Control Panel</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td align="center"><a href="assets/screenshots/ai-assistant.png"><img src="assets/screenshots/ai-assistant.png" alt="RNA. AI Assistant" width="380"></a></td>
+        <td align="center"><a href="assets/screenshots/search.png"><img src="assets/screenshots/search.png" alt="Control Panel" width="380"></a></td>
+      </tr>
+    </tbody>
+  </table>
+</p>
 -->
-
-<table>
-  <thead>
-    <tr>
-      <th width="50%" align="center">File Explorer</th>
-      <th width="50%" align="center">Setup Wizard</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center"><img src="assets/screenshots/file.png" alt="File Explorer" width="100%"></td>
-      <td align="center"><img src="assets/screenshots/setup.png" alt="Setup Wizard" width="100%"></td>
-    </tr>
-  </tbody>
-</table>
 
 ---
 
@@ -86,7 +88,7 @@
 
 ## 📋 System Requirements
 
-- Android 10 or later (API 29+)
+- Android 6.0 (Marshmallow) or later (API 23+)
 - Android TV or Google TV device
 - An internet connection for browsing, updates, controller pairing, and cloud AI features
 - Accessibility, overlay, usage-access, or installer permissions may be required for specific features
@@ -138,12 +140,14 @@ Download the latest `-github` APK from the [Latest Release](https://github.com/f
 ```bash
 adb connect <TV_IP_ADDRESS>:5555
 adb install RNA_vX.X-github.apk
+
 ```
 
 If RNA. TV is already installed, update it with:
 
 ```bash
 adb install -r RNA_vX.X-github.apk
+
 ```
 
 ---
@@ -167,12 +171,12 @@ RNA. TV stores profiles, browser sessions, conversations, wallpapers, and prefer
 
 Common permissions include:
 
-- **Accessibility Service:** Detects Home and Back button actions.
-- **Display over other apps:** Enables AI assistant and quick-action overlays.
-- **Usage Access:** Provides recent-app detection and fast app switching.
-- **Storage / media access:** Allows custom wallpapers and local file selection.
-- **Network access:** Supports browsing, downloads, updates, AI features, remote-controller communication, and device discovery.
-- **Package installation:** Required for the built-in update installer.
+* **Accessibility Service:** Detects Home and Back button actions.
+* **Display over other apps:** Enables AI assistant and quick-action overlays.
+* **Usage Access:** Provides recent-app detection and fast app switching.
+* **Storage / media access:** Allows custom wallpapers and local file selection.
+* **Network access:** Supports browsing, downloads, updates, AI features, remote-controller communication, and device discovery.
+* **Package installation:** Required for the built-in update installer.
 
 RNA. TV provides keyless AI fallback options and supports optional user-provided keys. Never add real API keys or credentials to source files or `.env` files before contributing.
 
@@ -182,14 +186,14 @@ RNA. TV provides keyless AI fallback options and supports optional user-provided
 
 Open **Controls** in the top bar to access:
 
-- **YT Search Widget**
-- **Startup Wallpaper Splash Screen**
-- **Performance Mode**
-- **Sleep timers**
-- **Blue-light warmth filters**
-- **Voice assistant settings**
-- **Remote Remapper**
-- **Updates**
+* **YT Search Widget**
+* **Startup Wallpaper Splash Screen**
+* **Performance Mode**
+* **Sleep timers**
+* **Blue-light warmth filters**
+* **Voice assistant settings**
+* **Remote Remapper**
+* **Updates**
 
 The Updates section (`Control Panel > Functions > Updates`) can download and install new GitHub releases directly on the device. The **Remapper** in the Functions tab lets you quickly customize your remote buttons.
 
@@ -199,18 +203,19 @@ The Updates section (`Control Panel > Functions > Updates`) can download and ins
 
 ### Prerequisites
 
-- Android Studio with Kotlin and Jetpack Compose support
-- JDK 17 or newer
-- Android SDK 29 or later
-- Android SDK 36 recommended for the current project configuration
-- A physical Android TV / Google TV device or an emulator
-- ADB access for device testing
+* Android Studio with Kotlin and Jetpack Compose support
+* JDK 17 or newer
+* Android SDK 23 or later
+* Android SDK 36 recommended for the current project configuration
+* A physical Android TV / Google TV device or an emulator
+* ADB access for device testing
 
 ### Clone and Build
 
 ```bash
 git clone [https://github.com/frosty-sys/rnatv.git](https://github.com/frosty-sys/rnatv.git)
 cd rnatv
+
 ```
 
 Open the repository in Android Studio and allow Gradle to sync.
@@ -221,12 +226,14 @@ Build the GitHub debug APK:
 
 ```bash
 ./gradlew assembleGithubDebug
+
 ```
 
 Install it on a connected Android TV or Google TV device:
 
 ```bash
 adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
+
 ```
 
 Release APK output names and signing requirements may vary by build configuration.
@@ -239,30 +246,32 @@ Run local JVM tests:
 
 ```bash
 ./gradlew test
+
 ```
 
 Run on-device instrumented tests:
 
 ```bash
 ./gradlew connectedAndroidTest
+
 ```
 
 Test locations:
 
-- `app/src/test/java/` — local unit and Robolectric tests
-- `app/src/androidTest/java/` — on-device instrumented tests
+* `app/src/test/java/` — local unit and Robolectric tests
+* `app/src/androidTest/java/` — on-device instrumented tests
 
 Before submitting a UI or navigation change, test:
 
-- 1080p and 4K layouts
-- D-Pad movement, focus, and Back behavior
-- Center/OK and remote-button activation
-- Profile switching
-- Browser and keyboard behavior
-- Accessibility and overlay interactions
-- Performance Mode
-- Physical Android TV devices and emulators
-- Low-memory or resource-constrained devices
+* 1080p and 4K layouts
+* D-Pad movement, focus, and Back behavior
+* Center/OK and remote-button activation
+* Profile switching
+* Browser and keyboard behavior
+* Accessibility and overlay interactions
+* Performance Mode
+* Physical Android TV devices and emulators
+* Low-memory or resource-constrained devices
 
 Include screenshots, a recording, device model, Android version, and reproduction steps in the pull request when relevant.
 
@@ -292,19 +301,20 @@ rnatv/
 ├── CONTRIBUTING.md
 ├── LICENSE
 └── README.md
+
 ```
 
 Main source areas:
 
-- `MainActivity.kt` — primary launcher activity
-- `RnaAiActivity.kt` — AI assistant UI
-- `WebContainerActivity.kt` — web browser and website-container behavior
-- `RnaHomeInterceptorService.kt` — Home and Back interception
-- `RnaTvKeyboardActivity.kt` / `RnaTvInputMethodService.kt` — TV keyboard support
-- `PackageInstallerActivity.kt` / update receivers — release installation and update handling
-- `data/` — databases, entities, repositories, and application data
-- `ui/` — launcher, tabs, themes, TV screens, browser UI, and Compose components
-- `util/` — package, app, shortcut, and helper utilities
+* `MainActivity.kt` — primary launcher activity
+* `RnaAiActivity.kt` — AI assistant UI
+* `WebContainerActivity.kt` — web browser and website-container behavior
+* `RnaHomeInterceptorService.kt` — Home and Back interception
+* `RnaTvKeyboardActivity.kt` / `RnaTvInputMethodService.kt` — TV keyboard support
+* `PackageInstallerActivity.kt` / update receivers — release installation and update handling
+* `data/` — databases, entities, repositories, and application data
+* `ui/` — launcher, tabs, themes, TV screens, browser UI, and Compose components
+* `util/` — package, app, shortcut, and helper utilities
 
 ---
 
@@ -320,10 +330,10 @@ Check that **RNA. Home Interceptor Service** is enabled. TV manufacturers and th
 
 ### The APK cannot be installed
 
-- Verify that the APK came from the official [RNA. TV releases page](https://github.com/frosty-sys/rnatv/releases).
-- Enable installation from unknown sources for the selected file manager.
-- Remove an incompatible older package if the package signature or application ID changed.
-- Check that the device has sufficient free storage.
+* Verify that the APK came from the official [RNA. TV releases page](https://github.com/frosty-sys/rnatv/releases).
+* Enable installation from unknown sources for the selected file manager.
+* Remove an incompatible older package if the package signature or application ID changed.
+* Check that the device has sufficient free storage.
 
 ### UI or video playback is slow
 
@@ -364,9 +374,9 @@ Before opening a pull request:
 
 Development discussions and bug reports can be opened through the repository:
 
-- [Report a bug](https://github.com/frosty-sys/rnatv/issues/new)
-- [Request a feature](https://github.com/frosty-sys/rnatv/issues/new)
-- [View open pull requests](https://github.com/frosty-sys/rnatv/pulls)
+* [Report a bug](https://github.com/frosty-sys/rnatv/issues/new)
+* [Request a feature](https://github.com/frosty-sys/rnatv/issues/new)
+* [View open pull requests](https://github.com/frosty-sys/rnatv/pulls)
 
 ---
 
@@ -376,4 +386,5 @@ RNA. TV is licensed under the **GNU General Public License v3.0 (GPL-3.0)**.
 
 Profiles, browser sessions, preferences, and supported local app data are designed to remain on the device. Third-party network services used by browsing or AI features are governed by their own privacy policies.
 
-See [LICENSE](LICENSE) for the complete license text.
+See [LICENSE](https://www.google.com/search?q=LICENSE) for the complete license text.
+
