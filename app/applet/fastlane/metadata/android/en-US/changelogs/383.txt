@@ -1,3 +1,0 @@
-- Upgraded to v3.8.3 with refined AI UI aesthetics and cleaner agent logo layout.
-- Added live conversation saving into chat history in RNA TV AI app.
-- Enhanced stability and resource optimization.

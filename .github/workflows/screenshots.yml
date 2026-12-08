@@ -57,7 +57,7 @@ jobs:
           }
 
           launch_rna_home() {
-            adb shell am start -n "$PKG/.MainActivity" || \
+            adb shell am start -n "$PKG/com.frostysys.MainActivity" || \
               adb shell monkey -p "$PKG" -c android.intent.category.LEANBACK_LAUNCHER 1
             sleep 3
           }
@@ -170,7 +170,7 @@ jobs:
           snap "13_ai_assistant_topbar" 4
           return_home 3
 
-          adb shell am start -n "$PKG/.RnaAiActivity" || true
+          adb shell am start -n "$PKG/com.frostysys.RnaAiActivity" || true
           snap "14_ai_assistant_direct" 4
 
           press KEYCODE_DPAD_DOWN 1

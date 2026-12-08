@@ -1,3 +1,0 @@
-- Upgraded to v3.8.2 with PPSSPP-compatible Xbox controller mode & redesigned remote UI.
-- Improved analog stick sensitivity and holdable key input pipeline.
-- Material 3 dark layout enhancements and streamlined remote navigation.

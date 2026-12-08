@@ -84,8 +84,8 @@ jobs:
 
       - name: Build Universal GitHub & F-Droid Release APKs
         run: |
-          gradle assembleGithubRelease --build-cache --stacktrace
-          gradle assembleFdroidRelease --build-cache --stacktrace
+          gradle assembleGithubRelease --no-build-cache --stacktrace
+          gradle assembleFdroidRelease --no-build-cache --stacktrace
 
       - name: Align & Sign Universal APKs
         env:
