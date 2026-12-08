@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import com.frostysys.ui.theme.MyApplicationTheme
 import com.frostysys.ui.tv.RnaFreeAiRouter
+import com.frostysys.ui.tv.RnaGoogleSttController
 import com.frostysys.ui.tv.RnaTtsController
 import com.frostysys.ui.tv.TvAppRamCache
 import com.frostysys.ui.tv.TvPerformanceMode
@@ -49,7 +50,8 @@ class RnaAssistantOverlayActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Immediately warm Google TTS & provider catalogs the instant the Voice Overlay opens
+        // Immediately warm Google STT, Google TTS & provider catalogs the instant the Voice Overlay opens
+        RnaGoogleSttController.preWarm(this)
         RnaTtsController.preWarm(this)
         RnaFreeAiRouter.preWarmProviderCatalogs(this)
         isOverlayCurrentlyActive = true

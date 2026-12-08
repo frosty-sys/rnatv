@@ -99,7 +99,9 @@ import com.frostysys.ui.theme.BodyFontFamily
 import com.frostysys.ui.theme.DisplayFontFamily
 import com.frostysys.ui.theme.MonoFontFamily
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -3425,7 +3427,14 @@ fun BuiltInVideoPlayerOverlay(
     var parsedEmbeddedSubtitles by remember(file.absolutePath) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var isExtractingEmbeddedSubtitles by remember(file.absolutePath) { mutableStateOf(false) }
     var mkvParsedHeader by remember(file.absolutePath) { mutableStateOf<MkvParsedHeader?>(null) }
+    var mkvInspectionDone by remember(file.absolutePath) { mutableStateOf(false) }
+    var fallbackDiscoveredSubs by remember(file.absolutePath) { mutableStateOf<List<MediaTrackOption>>(emptyList()) }
+    var subtitleExtractionJob by remember(file.absolutePath) { mutableStateOf<Job?>(null) }
     var userManuallyDisabledSubtitles by remember(file.absolutePath) { mutableStateOf(false) }
+    val isLikelyMatroska = remember(file.absolutePath) {
+        file.extension.equals("mkv", ignoreCase = true) ||
+            file.extension.equals("webm", ignoreCase = true)
+    }
 
     var activeExternalSubtitleFile by remember(file.absolutePath) { mutableStateOf<File?>(null) }
     var parsedExternalSubtitles by remember(file.absolutePath) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
@@ -3494,26 +3503,37 @@ fun BuiltInVideoPlayerOverlay(
     }
 
     fun selectEmbeddedSubtitleTrack(track: MediaTrackOption) {
+        subtitleExtractionJob?.cancel()
         userManuallyDisabledSubtitles = false
         subtitlesEnabled = true
         activeExternalSubtitleFile = null
         selectedEmbeddedSubtitleIndex = track.index
         embeddedTimedTextCue = null
+        parsedEmbeddedSubtitles = emptyList()
         if (track.isEmbeddedPlayerTrack) {
             runCatching { mediaPlayerRef?.selectTrack(track.index) }
         }
         isExtractingEmbeddedSubtitles = true
-        scope.launch {
+        val targetIndex = track.index
+        subtitleExtractionJob = scope.launch {
             val cues = withContext(Dispatchers.IO) {
                 extractEmbeddedSubtitleCues(
                     file = file,
                     targetExtractorTrackIndex = track.extractorTrackIndex,
                     subtitleOrdinal = track.subtitleOrdinal,
                     mkvTrackNumber = track.mkvTrackNumber,
-                    mkvHeader = mkvParsedHeader
+                    mkvHeader = mkvParsedHeader,
+                    isCancelled = { !isActive },
+                    onPartialCues = { partial ->
+                        scope.launch {
+                            if (selectedEmbeddedSubtitleIndex == targetIndex && subtitlesEnabled && activeExternalSubtitleFile == null) {
+                                parsedEmbeddedSubtitles = partial
+                            }
+                        }
+                    }
                 )
             }
-            if (selectedEmbeddedSubtitleIndex == track.index) {
+            if (isActive && selectedEmbeddedSubtitleIndex == targetIndex && subtitlesEnabled && activeExternalSubtitleFile == null) {
                 parsedEmbeddedSubtitles = cues
                 isExtractingEmbeddedSubtitles = false
             }
@@ -3524,17 +3544,16 @@ fun BuiltInVideoPlayerOverlay(
     // Catches ALL embedded S_TEXT/UTF8, S_TEXT/ASS, S_TEXT/SSA, S_TEXT/WEBVTT tracks even when
     // Android TV MediaExtractor/MediaPlayer ignores them, and auto-activates the default track!
     LaunchedEffect(file.absolutePath) {
+        mkvInspectionDone = false
         val header = withContext(Dispatchers.IO) {
-            if (file.extension.equals("mkv", ignoreCase = true) ||
-                file.extension.equals("webm", ignoreCase = true) ||
-                MkvSubtitleParser.isMatroskaFile(file)
-            ) {
+            if (isLikelyMatroska || MkvSubtitleParser.isMatroskaFile(file)) {
                 MkvSubtitleParser.inspectHeader(file)
             } else {
                 null
             }
         }
         mkvParsedHeader = header
+        mkvInspectionDone = true
         if (header != null && header.tracks.isNotEmpty()) {
             val mkvTrackOptions = header.tracks.mapIndexed { idx, info ->
                 MediaTrackOption(
@@ -3548,11 +3567,17 @@ fun BuiltInVideoPlayerOverlay(
                     isDefaultSubtitle = info.isDefault
                 )
             }
-            // Prefer native MKV parsed tracks (rich names, exact codecs, exact EBML BlockDuration)
+            // Always prefer native MKV parsed tracks (exact EBML BlockDuration, ASS/UTF8/zlib decoding, progressive streaming)
             embeddedSubtitleTracks = mkvTrackOptions
-            if (!userManuallyDisabledSubtitles && activeExternalSubtitleFile == null && selectedEmbeddedSubtitleIndex < 0) {
+            val alreadyOnMkvTrack = mkvTrackOptions.any { it.index == selectedEmbeddedSubtitleIndex }
+            if (!userManuallyDisabledSubtitles && activeExternalSubtitleFile == null && !alreadyOnMkvTrack) {
                 val defaultTrack = mkvTrackOptions.firstOrNull { it.isDefaultSubtitle } ?: mkvTrackOptions.first()
                 selectEmbeddedSubtitleTrack(defaultTrack)
+            }
+        } else if (fallbackDiscoveredSubs.isNotEmpty() && embeddedSubtitleTracks.isEmpty()) {
+            embeddedSubtitleTracks = fallbackDiscoveredSubs
+            if (!userManuallyDisabledSubtitles && activeExternalSubtitleFile == null && selectedEmbeddedSubtitleIndex < 0) {
+                selectEmbeddedSubtitleTrack(fallbackDiscoveredSubs.first())
             }
         }
     }
@@ -3611,6 +3636,7 @@ fun BuiltInVideoPlayerOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
+            subtitleExtractionJob?.cancel()
             isVideoPrepared = false
             try {
                 val mp = mediaPlayerRef
@@ -3856,9 +3882,11 @@ fun BuiltInVideoPlayerOverlay(
                                         if (discoveredAudio.isNotEmpty() && selectedAudioTrackIndex == -1) {
                                             selectedAudioTrackIndex = discoveredAudio.first().index
                                         }
-                                        // Preserve native MKV EBML tracks if already parsed (they include exact codec, names & BlockDuration)
+                                        // Preserve native MKV EBML tracks (wait for inspectHeader on .mkv/.webm so we never race)
+                                        fallbackDiscoveredSubs = discoveredSubs
                                         val existingHasMkv = embeddedSubtitleTracks.any { it.mkvTrackNumber != null }
-                                        if (!existingHasMkv && discoveredSubs.isNotEmpty()) {
+                                        val shouldWaitForMkvParser = isLikelyMatroska && !mkvInspectionDone
+                                        if (!existingHasMkv && !shouldWaitForMkvParser && discoveredSubs.isNotEmpty()) {
                                             embeddedSubtitleTracks = discoveredSubs
                                             if (!userManuallyDisabledSubtitles && activeExternalSubtitleFile == null && selectedEmbeddedSubtitleIndex < 0) {
                                                 selectEmbeddedSubtitleTrack(discoveredSubs.first())
@@ -4307,13 +4335,13 @@ fun BuiltInVideoPlayerOverlay(
                                     }
                                 )
                                 ExplorerHeaderButton(
-                                    label = "Open with",
-                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                    testTag = "video_open_with_btn",
+                                    label = "Hide",
+                                    icon = Icons.Default.VisibilityOff,
+                                    accentColor = Color(0xFF94A3B8),
+                                    testTag = "video_hide_ui_btn",
                                     modifier = upToSeekModifier,
                                     onClick = {
-                                        notifyPlayerUserActivity("PLAY_PAUSE")
-                                        launchOpenWithChooser(context, file)
+                                        controlsVisible = false
                                     }
                                 )
                             }
@@ -4444,6 +4472,8 @@ fun BuiltInVideoPlayerOverlay(
                                         icon = Icons.Default.SubtitlesOff,
                                         testTag = "sub_track_off",
                                         onClick = {
+                                            subtitleExtractionJob?.cancel()
+                                            isExtractingEmbeddedSubtitles = false
                                             userManuallyDisabledSubtitles = true
                                             subtitlesEnabled = false
                                             selectedEmbeddedSubtitleIndex = -1
@@ -4475,9 +4505,14 @@ fun BuiltInVideoPlayerOverlay(
                                             onClick = { selectEmbeddedSubtitleTrack(track) }
                                         )
                                     }
-                                } else if (file.extension.equals("mkv", ignoreCase = true)) {
+                                } else if (isLikelyMatroska) {
                                     Text(
-                                        text = "No embedded subtitle stream detected in this .mkv file",
+                                        text = when {
+                                            !mkvInspectionDone -> "Scanning .mkv container for embedded subtitles..."
+                                            mkvParsedHeader?.hasBitmapSubtitleTracks == true ->
+                                                "This .mkv uses image-based subtitles (PGS/VobSub) which require a bitmap decoder — import a .srt / .ass subtitle file below."
+                                            else -> "No embedded text subtitle stream detected in this .mkv file"
+                                        },
                                         color = Color(0xFF94A3B8),
                                         fontSize = 12.sp
                                     )
@@ -4812,16 +4847,20 @@ private fun extractEmbeddedSubtitleCues(
     targetExtractorTrackIndex: Int?,
     subtitleOrdinal: Int,
     mkvTrackNumber: Int? = null,
-    mkvHeader: MkvParsedHeader? = null
+    mkvHeader: MkvParsedHeader? = null,
+    isCancelled: (() -> Boolean)? = null,
+    onPartialCues: ((List<SubtitleCue>) -> Unit)? = null
 ): List<SubtitleCue> {
     // 1. Primary path for Matroska (.mkv / .webm): native EBML parser reads exact BlockDuration,
-    //    zlib-compressed / header-stripped packets, and S_TEXT/UTF8, S_TEXT/ASS, S_TEXT/SSA, S_TEXT/WEBVTT
-    //    even on Android TV devices where MediaExtractor skips MKV subtitle tracks completely.
+    //    zlib-compressed / header-stripped / laced packets, and S_TEXT/UTF8, S_TEXT/ASS, S_TEXT/SSA, S_TEXT/WEBVTT
+    //    with progressive cue streaming so subtitles appear immediately even on multi-GB MKV movies.
     if (mkvTrackNumber != null) {
         val mkvCues = MkvSubtitleParser.extractTrackCues(
             file = file,
             targetTrackNumber = mkvTrackNumber,
-            preParsedHeader = mkvHeader
+            preParsedHeader = mkvHeader,
+            isCancelled = isCancelled,
+            onPartialCues = onPartialCues
         )
         if (mkvCues.isNotEmpty()) return mkvCues
     }
@@ -4852,6 +4891,7 @@ private fun extractEmbeddedSubtitleCues(
             var safetyCounter = 0
 
             while (safetyCounter < 50_000) {
+                if (isCancelled?.invoke() == true) break
                 buffer.clear()
                 val sampleSize = extractor.readSampleData(buffer, 0)
                 if (sampleSize < 0) break
@@ -4881,7 +4921,13 @@ private fun extractEmbeddedSubtitleCues(
         val header = mkvHeader ?: MkvSubtitleParser.inspectHeader(file)
         val fallbackTrack = header?.tracks?.getOrNull(subtitleOrdinal) ?: header?.tracks?.firstOrNull()
         if (fallbackTrack != null) {
-            val mkvCues = MkvSubtitleParser.extractTrackCues(file, fallbackTrack.trackNumber, header)
+            val mkvCues = MkvSubtitleParser.extractTrackCues(
+                file = file,
+                targetTrackNumber = fallbackTrack.trackNumber,
+                preParsedHeader = header,
+                isCancelled = isCancelled,
+                onPartialCues = onPartialCues
+            )
             if (mkvCues.isNotEmpty()) return mkvCues
         }
     }

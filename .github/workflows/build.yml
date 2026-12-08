@@ -4,6 +4,8 @@ on:
   push:
     branches: [ "main" ]
     tags: [ "v*" ]
+  release:
+    types: [ published ]
   workflow_dispatch:
 
 permissions:
@@ -41,7 +43,11 @@ jobs:
         run: |
           mkdir -p release-apks
           VERSION_NAME="${{ steps.version.outputs.version_name }}"
-          git archive --format=zip --prefix="RNA-v${VERSION_NAME}/" HEAD -o "release-apks/RNA-v${VERSION_NAME}.source-code.zip"
+          git archive --format=zip --prefix="RNA-v${VERSION_NAME}/" HEAD -- . \
+            ':!app/src/main/java/com/example' \
+            ':!app/src/test/java/com/example' \
+            ':!app/src/androidTest/java/com/example' \
+            -o "release-apks/RNA-v${VERSION_NAME}.source-code.zip"
           ls -lh "release-apks/RNA-v${VERSION_NAME}.source-code.zip"
 
       - name: Set up JDK 17
@@ -52,6 +58,8 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Apply Universal APK Size Optimizations to Gradle
         run: |
@@ -88,8 +96,8 @@ jobs:
 
       - name: Build Universal GitHub & F-Droid Release APKs
         run: |
-          gradle assembleGithubRelease --no-build-cache --stacktrace
-          gradle assembleFdroidRelease --no-build-cache --stacktrace
+          gradle assembleGithubRelease --build-cache --stacktrace
+          gradle assembleFdroidRelease --build-cache --stacktrace
 
       - name: Align & Sign Universal APKs
         env:
@@ -167,3 +175,69 @@ jobs:
           files: |
             release-apks/RNA-v${{ steps.version.outputs.version_name }}-github.apk
             release-apks/RNA-v${{ steps.version.outputs.version_name }}.source-code.zip
+
+      - name: Check Newest Published Release & Attach Missing APK / Source Code
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+
+          # Fetch the newest published (non-draft) release
+          RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null || true)
+          if [ -z "$RELEASE_JSON" ] || ! echo "$RELEASE_JSON" | jq -e '.tag_name' >/dev/null 2>&1; then
+            RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" \
+              --jq 'map(select(.draft == false)) | .[0]' 2>/dev/null || true)
+          fi
+
+          if [ -z "$RELEASE_JSON" ] || [ "$RELEASE_JSON" = "null" ]; then
+            echo "No published GitHub release found yet. Skipping auto-attach check."
+            exit 0
+          fi
+
+          TAG_NAME=$(echo "$RELEASE_JSON" | jq -r '.tag_name')
+          RELEASE_VER="${TAG_NAME#v}"
+          ASSETS=$(echo "$RELEASE_JSON" | jq -r '.assets[].name' || true)
+
+          echo "Newest published release: ${TAG_NAME}"
+          echo "Existing release assets:"
+          echo "${ASSETS:-<none>}"
+
+          HAS_APK=false
+          HAS_SOURCE=false
+          if echo "$ASSETS" | grep -qiE '\.apk$'; then
+            HAS_APK=true
+          fi
+          if echo "$ASSETS" | grep -qiE 'source-code.*\.zip$'; then
+            HAS_SOURCE=true
+          fi
+
+          MISSING_FILES=()
+
+          if [ "$HAS_APK" = "false" ]; then
+            TARGET_APK="release-apks/RNA-v${RELEASE_VER}-github.apk"
+            BUILT_APK="release-apks/RNA-v${VERSION_NAME}-github.apk"
+            if [ "$BUILT_APK" != "$TARGET_APK" ]; then
+              cp "$BUILT_APK" "$TARGET_APK"
+            fi
+            echo "APK missing on release ${TAG_NAME} — queued ${TARGET_APK}"
+            MISSING_FILES+=("$TARGET_APK")
+          fi
+
+          if [ "$HAS_SOURCE" = "false" ]; then
+            TARGET_ZIP="release-apks/RNA-v${RELEASE_VER}.source-code.zip"
+            BUILT_ZIP="release-apks/RNA-v${VERSION_NAME}.source-code.zip"
+            if [ "$BUILT_ZIP" != "$TARGET_ZIP" ]; then
+              cp "$BUILT_ZIP" "$TARGET_ZIP"
+            fi
+            echo "Source code zip missing on release ${TAG_NAME} — queued ${TARGET_ZIP}"
+            MISSING_FILES+=("$TARGET_ZIP")
+          fi
+
+          if [ "${#MISSING_FILES[@]}" -gt 0 ]; then
+            echo "Attaching ${#MISSING_FILES[@]} missing asset(s) to published release ${TAG_NAME}..."
+            gh release upload "$TAG_NAME" "${MISSING_FILES[@]}" --clobber
+            echo "Successfully attached missing release assets to ${TAG_NAME}."
+          else
+            echo "Release ${TAG_NAME} already has both APK and source code attached."
+          fi

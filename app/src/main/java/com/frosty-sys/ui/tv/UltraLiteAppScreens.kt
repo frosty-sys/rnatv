@@ -528,6 +528,7 @@ internal fun UltraLiteRnaAiScreen(
     val historyFirstFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
+        RnaGoogleSttController.preWarm(context)
         RnaTtsController.preWarm(context)
         RnaFreeAiRouter.preWarmProviderCatalogs(context)
     }

@@ -30,6 +30,7 @@ import com.frostysys.ui.tv.RnaAgentGlowAndHudOverlay
 import com.frostysys.ui.tv.RnaAiTvAppScreen
 import com.frostysys.ui.tv.RnaAutonomousAgentController
 import com.frostysys.ui.tv.RnaFreeAiRouter
+import com.frostysys.ui.tv.RnaGoogleSttController
 import com.frostysys.ui.tv.RnaTtsController
 import com.frostysys.ui.tv.TvAppRamCache
 import com.frostysys.ui.tv.TvPerformanceMode
@@ -54,7 +55,8 @@ class RnaAiActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Immediately warm Google TTS & provider catalogs the instant RNA AI launches
+        // Immediately warm Google STT, Google TTS & provider catalogs the instant RNA AI launches
+        RnaGoogleSttController.preWarm(this)
         RnaTtsController.preWarm(this)
         RnaFreeAiRouter.preWarmProviderCatalogs(this)
         initialTabState = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0

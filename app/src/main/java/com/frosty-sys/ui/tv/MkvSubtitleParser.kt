@@ -1,5 +1,6 @@
 package com.frostysys.ui.tv
 
+import android.os.SystemClock
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
@@ -47,18 +48,20 @@ internal data class MkvParsedHeader(
     val segmentEndOffset: Long,
     val timestampScaleNs: Long,
     val tracks: List<MkvSubtitleTrackInfo>,
-    val firstClusterOffset: Long
+    val firstClusterOffset: Long,
+    val hasBitmapSubtitleTracks: Boolean = false
 )
 
 /**
- * Pure-Kotlin Matroska (MKV / WebM) EBML subtitle track inspector & cue extractor.
+ * Pure-Kotlin Matroska (MKV / WebM) EBML subtitle track inspector & progressive cue extractor.
  *
- * Solves Android TV's MediaExtractor / MediaPlayer limitation where embedded Matroska text subtitles
- * (S_TEXT/UTF8, S_TEXT/ASS, S_TEXT/SSA, S_TEXT/WEBVTT, zlib-compressed or header-stripped tracks)
+ * Solves Android TV's MediaExtractor / MediaPlayer limitations where embedded Matroska text subtitles
+ * (S_TEXT/UTF8, S_TEXT/ASS, S_TEXT/SSA, S_TEXT/WEBVTT, zlib-compressed, header-stripped, or laced tracks)
  * are skipped, mis-timed, or missing BlockDuration.
  *
- * Uses a fast buffered RandomAccessFile reader that seeks directly over video/audio frames so
- * multi-GB MKV movies parse in a few hundred milliseconds with minimal RAM overhead.
+ * Uses a low-overhead 4 KB buffered RandomAccessFile reader to avoid read amplification when skipping
+ * over large video frames, and streams partial cue lists progressively so subtitles appear within
+ * milliseconds even on multi-GB MKV movies.
  */
 internal object MkvSubtitleParser {
 
@@ -91,6 +94,10 @@ internal object MkvSubtitleParser {
     private const val ID_BLOCK = 0xA1L
     private const val ID_BLOCK_DURATION = 0x9BL
     private const val ID_SIMPLE_BLOCK = 0xA3L
+    private const val ID_CUES = 0x1C53BB6BL
+    private const val ID_TAGS = 0x1254C367L
+    private const val ID_CHAPTERS = 0x1043A770L
+    private const val ID_ATTACHMENTS = 0x1941A469L
 
     private const val TRACK_TYPE_SUBTITLE = 0x11
 
@@ -112,7 +119,7 @@ internal object MkvSubtitleParser {
     fun inspectHeader(file: File): MkvParsedHeader? {
         if (!isMatroskaFile(file)) return null
         return try {
-            BufferedRafReader(file).use { reader ->
+            BufferedRafReader(file, bufferSize = 8192).use { reader ->
                 val fileLen = reader.length
                 val ebmlId = reader.readElementId()
                 if (ebmlId != ID_EBML) return null
@@ -145,9 +152,12 @@ internal object MkvSubtitleParser {
 
                 var timestampScaleNs = 1_000_000L
                 val tracks = mutableListOf<MkvSubtitleTrackInfo>()
+                var hasBitmapSubs = false
                 var firstClusterOffset = -1L
                 var tracksSeekOffset: Long? = null
                 var infoSeekOffset: Long? = null
+                val chainedSeekHeads = ArrayDeque<Long>()
+                val visitedSeekHeads = HashSet<Long>()
                 var tracksParsed = false
                 var infoParsed = false
 
@@ -166,10 +176,14 @@ internal object MkvSubtitleParser {
 
                     when (id) {
                         ID_SEEK_HEAD -> {
+                            visitedSeekHeads.add(elemStart)
                             if (size != UNKNOWN_SIZE && size > 0L) {
                                 parseSeekHead(reader, dataEnd, segmentDataOffset) { seekId, absOffset ->
-                                    if (seekId == ID_TRACKS && tracksSeekOffset == null) tracksSeekOffset = absOffset
-                                    if (seekId == ID_INFO && infoSeekOffset == null) infoSeekOffset = absOffset
+                                    when (seekId) {
+                                        ID_TRACKS -> if (tracksSeekOffset == null) tracksSeekOffset = absOffset
+                                        ID_INFO -> if (infoSeekOffset == null) infoSeekOffset = absOffset
+                                        ID_SEEK_HEAD -> if (absOffset !in visitedSeekHeads) chainedSeekHeads.addLast(absOffset)
+                                    }
                                 }
                             }
                             reader.seek(dataEnd)
@@ -183,7 +197,9 @@ internal object MkvSubtitleParser {
                         }
                         ID_TRACKS -> {
                             if (size != UNKNOWN_SIZE && size > 0L) {
-                                tracks.addAll(parseTracks(reader, dataEnd))
+                                val parsed = parseTracks(reader, dataEnd)
+                                tracks.addAll(parsed.textTracks)
+                                if (parsed.hasBitmapSubtitles) hasBitmapSubs = true
                                 tracksParsed = true
                             }
                             reader.seek(dataEnd)
@@ -195,6 +211,29 @@ internal object MkvSubtitleParser {
                         else -> {
                             if (size == UNKNOWN_SIZE || size < 0L) break
                             reader.seek(dataEnd)
+                        }
+                    }
+                }
+
+                // Follow chained SeekHeads (common in MKVToolNix files when Tracks/Info sit at end of file)
+                var seekHeadHops = 0
+                while ((!tracksParsed || !infoParsed) && chainedSeekHeads.isNotEmpty() && seekHeadHops < 4) {
+                    val nextSeekHead = chainedSeekHeads.removeFirst()
+                    if (nextSeekHead in visitedSeekHeads || nextSeekHead !in segmentDataOffset until segmentEndOffset) continue
+                    visitedSeekHeads.add(nextSeekHead)
+                    seekHeadHops++
+                    reader.seek(nextSeekHead)
+                    if (reader.readElementId() == ID_SEEK_HEAD) {
+                        val size = reader.readVintSize()
+                        if (size > 0L && size != UNKNOWN_SIZE) {
+                            val end = (reader.position + size).coerceAtMost(segmentEndOffset)
+                            parseSeekHead(reader, end, segmentDataOffset) { seekId, absOffset ->
+                                when (seekId) {
+                                    ID_TRACKS -> if (tracksSeekOffset == null) tracksSeekOffset = absOffset
+                                    ID_INFO -> if (infoSeekOffset == null) infoSeekOffset = absOffset
+                                    ID_SEEK_HEAD -> if (absOffset !in visitedSeekHeads) chainedSeekHeads.addLast(absOffset)
+                                }
+                            }
                         }
                     }
                 }
@@ -214,7 +253,9 @@ internal object MkvSubtitleParser {
                     if (reader.readElementId() == ID_TRACKS) {
                         val size = reader.readVintSize()
                         if (size > 0L && size != UNKNOWN_SIZE) {
-                            tracks.addAll(parseTracks(reader, (reader.position + size).coerceAtMost(segmentEndOffset)))
+                            val parsed = parseTracks(reader, (reader.position + size).coerceAtMost(segmentEndOffset))
+                            tracks.addAll(parsed.textTracks)
+                            if (parsed.hasBitmapSubtitles) hasBitmapSubs = true
                         }
                     }
                 }
@@ -224,7 +265,8 @@ internal object MkvSubtitleParser {
                     segmentEndOffset = segmentEndOffset,
                     timestampScaleNs = timestampScaleNs.coerceAtLeast(1L),
                     tracks = tracks,
-                    firstClusterOffset = if (firstClusterOffset >= 0L) firstClusterOffset else segmentDataOffset
+                    firstClusterOffset = if (firstClusterOffset >= 0L) firstClusterOffset else segmentDataOffset,
+                    hasBitmapSubtitleTracks = hasBitmapSubs
                 )
             }
         } catch (_: Exception) {
@@ -234,23 +276,31 @@ internal object MkvSubtitleParser {
 
     /**
      * Extracts all timed subtitle cues for a specific Matroska subtitle track.
+     * Supports progressive streaming via [onPartialCues] so subtitles start displaying
+     * almost immediately even while scanning multi-GB MKV movies.
      */
     fun extractTrackCues(
         file: File,
         targetTrackNumber: Int,
-        preParsedHeader: MkvParsedHeader? = null
+        preParsedHeader: MkvParsedHeader? = null,
+        isCancelled: (() -> Boolean)? = null,
+        onPartialCues: ((List<SubtitleCue>) -> Unit)? = null
     ): List<SubtitleCue> {
         val header = preParsedHeader ?: inspectHeader(file) ?: return emptyList()
         val trackInfo = header.tracks.firstOrNull { it.trackNumber == targetTrackNumber } ?: return emptyList()
         val scaleNs = header.timestampScaleNs
         val rawCues = mutableListOf<RawMkvCue>()
+        var lastEmitCount = 0
+        var lastEmitRealtimeMs = SystemClock.elapsedRealtime()
 
         try {
-            BufferedRafReader(file).use { reader ->
+            // Use a 4 KB buffer so skipping over 20–150 KB video frames does not waste 64 KB per frame
+            BufferedRafReader(file, bufferSize = 4096).use { reader ->
                 reader.seek(header.firstClusterOffset)
                 var clusterCount = 0
 
-                while (reader.position < header.segmentEndOffset && clusterCount < 200_000) {
+                while (reader.position < header.segmentEndOffset && clusterCount < 250_000) {
+                    if (isCancelled?.invoke() == true) break
                     val id = reader.readElementId()
                     if (id < 0L) break
                     val size = reader.readVintSize()
@@ -270,10 +320,23 @@ internal object MkvSubtitleParser {
                             unknownClusterSize = isUnknown,
                             targetTrack = trackInfo,
                             timestampScaleNs = scaleNs,
-                            outCues = rawCues
+                            outCues = rawCues,
+                            isCancelled = isCancelled
                         )
                         if (!isUnknown && reader.position < dataEnd) {
                             reader.seek(dataEnd)
+                        }
+
+                        if (onPartialCues != null && rawCues.size > lastEmitCount) {
+                            val nowMs = SystemClock.elapsedRealtime()
+                            val delta = rawCues.size - lastEmitCount
+                            val shouldEmitEarly = lastEmitCount == 0 && rawCues.size >= 3
+                            val shouldEmitPeriodic = delta >= 25 || (nowMs - lastEmitRealtimeMs >= 320L)
+                            if (shouldEmitEarly || shouldEmitPeriodic) {
+                                lastEmitCount = rawCues.size
+                                lastEmitRealtimeMs = nowMs
+                                onPartialCues(finalizeRawCues(rawCues))
+                            }
                         }
                     } else {
                         if (isUnknown) break
@@ -285,18 +348,28 @@ internal object MkvSubtitleParser {
         }
 
         if (rawCues.isEmpty()) return emptyList()
-        rawCues.sortBy { it.startMs }
+        return finalizeRawCues(rawCues)
+    }
 
-        val finalCues = ArrayList<SubtitleCue>(rawCues.size)
-        for (i in rawCues.indices) {
-            val cue = rawCues[i]
+    private fun finalizeRawCues(rawCues: List<RawMkvCue>): List<SubtitleCue> {
+        if (rawCues.isEmpty()) return emptyList()
+        val sorted = rawCues.sortedBy { it.startMs }
+        val finalCues = ArrayList<SubtitleCue>(sorted.size)
+        for (i in sorted.indices) {
+            val cue = sorted[i]
+            if (cue.text.isBlank()) continue
             val estimatedDurationMs = (1800L + (cue.text.length * 46L)).coerceIn(2200L, 6500L)
             val endMs = if (cue.durationMs != null && cue.durationMs > 0L) {
                 cue.startMs + cue.durationMs
             } else {
-                val nextStart = rawCues.getOrNull(i + 1)?.startMs
-                if (nextStart != null && nextStart > cue.startMs) {
-                    minOf(nextStart - 30L, cue.startMs + estimatedDurationMs).coerceAtLeast(cue.startMs + 800L)
+                val next = sorted.getOrNull(i + 1)
+                if (next != null && next.startMs > cue.startMs) {
+                    if (next.text.isBlank()) {
+                        next.startMs
+                    } else {
+                        minOf(next.startMs - 30L, cue.startMs + estimatedDurationMs)
+                            .coerceAtLeast(cue.startMs + 800L)
+                    }
                 } else {
                     cue.startMs + estimatedDurationMs
                 }
@@ -310,6 +383,11 @@ internal object MkvSubtitleParser {
         val startMs: Long,
         val durationMs: Long?,
         val text: String
+    )
+
+    private data class ParsedTracksResult(
+        val textTracks: List<MkvSubtitleTrackInfo>,
+        val hasBitmapSubtitles: Boolean
     )
 
     private fun parseSeekHead(
@@ -336,8 +414,8 @@ internal object MkvSubtitleParser {
                     when (cid) {
                         ID_SEEK_ID -> seekId = reader.readUnsignedInt(csize.toInt())
                         ID_SEEK_POSITION -> seekPos = reader.readUnsignedInt(csize.toInt())
-                        else -> reader.seek(cend)
                     }
+                    reader.seek(cend)
                 }
                 if (seekId > 0L && seekPos >= 0L) {
                     onSeekEntry(seekId, segmentDataOffset + seekPos)
@@ -363,8 +441,9 @@ internal object MkvSubtitleParser {
         return scale
     }
 
-    private fun parseTracks(reader: BufferedRafReader, endOffset: Long): List<MkvSubtitleTrackInfo> {
+    private fun parseTracks(reader: BufferedRafReader, endOffset: Long): ParsedTracksResult {
         val result = mutableListOf<MkvSubtitleTrackInfo>()
+        var hasBitmapSubtitles = false
         while (reader.position < endOffset) {
             val id = reader.readElementId()
             if (id < 0L) break
@@ -372,14 +451,19 @@ internal object MkvSubtitleParser {
             if (size < 0L || size == UNKNOWN_SIZE) break
             val elemEnd = (reader.position + size).coerceAtMost(endOffset)
             if (id == ID_TRACK_ENTRY) {
-                parseTrackEntry(reader, elemEnd)?.let { result.add(it) }
+                val (trackInfo, isBitmap) = parseTrackEntry(reader, elemEnd)
+                if (trackInfo != null) {
+                    result.add(trackInfo)
+                } else if (isBitmap) {
+                    hasBitmapSubtitles = true
+                }
             }
             reader.seek(elemEnd)
         }
-        return result
+        return ParsedTracksResult(textTracks = result, hasBitmapSubtitles = hasBitmapSubtitles)
     }
 
-    private fun parseTrackEntry(reader: BufferedRafReader, endOffset: Long): MkvSubtitleTrackInfo? {
+    private fun parseTrackEntry(reader: BufferedRafReader, endOffset: Long): Pair<MkvSubtitleTrackInfo?, Boolean> {
         var trackNumber = -1
         var trackType = -1
         var codecId = ""
@@ -413,15 +497,22 @@ internal object MkvSubtitleParser {
             reader.seek(elemEnd)
         }
 
-        if (trackType != TRACK_TYPE_SUBTITLE || trackNumber <= 0) return null
-        // Only support text-based subtitle codecs (skip bitmap PGS / VobSub which require image decoders)
+        val isWebVttDataTrack = codecId.contains("WEBVTT", ignoreCase = true)
+        if ((trackType != TRACK_TYPE_SUBTITLE && !isWebVttDataTrack) || trackNumber <= 0) {
+            return null to false
+        }
+
+        // Only support text-based subtitle codecs (flag bitmap PGS / VobSub / DVBSub so UI can inform the user)
         val isTextCodec = codecId.startsWith("S_TEXT/", ignoreCase = true) ||
             codecId.equals("S_UTF8", ignoreCase = true) ||
+            codecId.equals("S_USF", ignoreCase = true) ||
             codecId.contains("ASS", ignoreCase = true) ||
             codecId.contains("SSA", ignoreCase = true) ||
             codecId.contains("WEBVTT", ignoreCase = true) ||
             codecId.contains("SRT", ignoreCase = true)
-        if (!isTextCodec) return null
+        if (!isTextCodec) {
+            return null to true
+        }
 
         return MkvSubtitleTrackInfo(
             trackNumber = trackNumber,
@@ -431,7 +522,7 @@ internal object MkvSubtitleParser {
             isDefault = isDefault,
             compressionAlgo = compAlgo,
             headerStripBytes = headerStripBytes
-        )
+        ) to false
     }
 
     private fun parseContentEncodings(reader: BufferedRafReader, endOffset: Long): Pair<Int, ByteArray> {
@@ -479,16 +570,28 @@ internal object MkvSubtitleParser {
         unknownClusterSize: Boolean,
         targetTrack: MkvSubtitleTrackInfo,
         timestampScaleNs: Long,
-        outCues: MutableList<RawMkvCue>
+        outCues: MutableList<RawMkvCue>,
+        isCancelled: (() -> Boolean)? = null
     ) {
         var clusterTimestamp = 0L
         while (reader.position < clusterEnd) {
+            if (isCancelled?.invoke() == true) return
             val elemStart = reader.position
             val id = reader.readElementId()
             if (id < 0L) break
 
-            // For unknown-size clusters, stop immediately if we hit the next top-level element
-            if (unknownClusterSize && (id == ID_CLUSTER || id == ID_TRACKS || id == ID_INFO || id == ID_SEEK_HEAD || id == 0x1C53BB6BL || id == 0x1254C367L)) {
+            // For unknown-size clusters, stop immediately if we hit the next top-level Segment element
+            if (unknownClusterSize && (
+                    id == ID_CLUSTER ||
+                        id == ID_TRACKS ||
+                        id == ID_INFO ||
+                        id == ID_SEEK_HEAD ||
+                        id == ID_CUES ||
+                        id == ID_TAGS ||
+                        id == ID_CHAPTERS ||
+                        id == ID_ATTACHMENTS
+                    )
+            ) {
                 reader.seek(elemStart)
                 return
             }
@@ -502,21 +605,27 @@ internal object MkvSubtitleParser {
                     clusterTimestamp = reader.readUnsignedInt(size.toInt())
                 }
                 ID_SIMPLE_BLOCK -> {
-                    readBlockPayloadIfMatching(
+                    readBlockFramesIfMatching(
                         reader = reader,
                         blockEnd = elemEnd,
                         targetTrack = targetTrack
-                    )?.let { (relTs, rawBytes) ->
-                        val text = decodeMkvSubtitleBytes(rawBytes, targetTrack)
-                        if (text.isNotBlank()) {
-                            val startMs = ((clusterTimestamp + relTs) * timestampScaleNs / 1_000_000L).coerceAtLeast(0L)
-                            outCues.add(RawMkvCue(startMs = startMs, durationMs = null, text = text))
+                    )?.let { (relTs, frames) ->
+                        val startMs = ((clusterTimestamp + relTs) * timestampScaleNs / 1_000_000L).coerceAtLeast(0L)
+                        if (frames.isEmpty()) {
+                            outCues.add(RawMkvCue(startMs = startMs, durationMs = null, text = ""))
+                        } else {
+                            for (frameBytes in frames) {
+                                val text = decodeMkvSubtitleBytes(frameBytes, targetTrack)
+                                if (text.isNotBlank()) {
+                                    outCues.add(RawMkvCue(startMs = startMs, durationMs = null, text = text))
+                                }
+                            }
                         }
                     }
                 }
                 ID_BLOCK_GROUP -> {
                     var blockRelTs: Long? = null
-                    var blockBytes: ByteArray? = null
+                    var blockFrames: List<ByteArray>? = null
                     var blockDurationScaled: Long? = null
 
                     while (reader.position < elemEnd) {
@@ -528,14 +637,14 @@ internal object MkvSubtitleParser {
 
                         when (cid) {
                             ID_BLOCK -> {
-                                val matched = readBlockPayloadIfMatching(
+                                val matched = readBlockFramesIfMatching(
                                     reader = reader,
                                     blockEnd = cend,
                                     targetTrack = targetTrack
                                 )
                                 if (matched != null) {
                                     blockRelTs = matched.first
-                                    blockBytes = matched.second
+                                    blockFrames = matched.second
                                 } else {
                                     // Not our track — skip remaining BlockGroup children immediately
                                     reader.seek(elemEnd)
@@ -549,12 +658,18 @@ internal object MkvSubtitleParser {
                         reader.seek(cend)
                     }
 
-                    if (blockRelTs != null && blockBytes != null) {
-                        val text = decodeMkvSubtitleBytes(blockBytes, targetTrack)
-                        if (text.isNotBlank()) {
-                            val startMs = ((clusterTimestamp + blockRelTs) * timestampScaleNs / 1_000_000L).coerceAtLeast(0L)
-                            val durMs = blockDurationScaled?.let { (it * timestampScaleNs / 1_000_000L).coerceAtLeast(100L) }
-                            outCues.add(RawMkvCue(startMs = startMs, durationMs = durMs, text = text))
+                    if (blockRelTs != null && blockFrames != null) {
+                        val startMs = ((clusterTimestamp + blockRelTs) * timestampScaleNs / 1_000_000L).coerceAtLeast(0L)
+                        val durMs = blockDurationScaled?.let { (it * timestampScaleNs / 1_000_000L).coerceAtLeast(100L) }
+                        if (blockFrames.isEmpty()) {
+                            outCues.add(RawMkvCue(startMs = startMs, durationMs = durMs, text = ""))
+                        } else {
+                            for (frameBytes in blockFrames) {
+                                val text = decodeMkvSubtitleBytes(frameBytes, targetTrack)
+                                if (text.isNotBlank()) {
+                                    outCues.add(RawMkvCue(startMs = startMs, durationMs = durMs, text = text))
+                                }
+                            }
                         }
                     }
                 }
@@ -563,12 +678,12 @@ internal object MkvSubtitleParser {
         }
     }
 
-    private fun readBlockPayloadIfMatching(
+    private fun readBlockFramesIfMatching(
         reader: BufferedRafReader,
         blockEnd: Long,
         targetTrack: MkvSubtitleTrackInfo
-    ): Pair<Long, ByteArray>? {
-        val trackNum = reader.readVintSize().toInt()
+    ): Pair<Long, List<ByteArray>>? {
+        val trackNum = reader.readVintValue().toInt()
         if (trackNum != targetTrack.trackNumber) return null
         if (reader.position + 3L > blockEnd) return null
         val hi = reader.readByte()
@@ -576,10 +691,77 @@ internal object MkvSubtitleParser {
         val flags = reader.readByte()
         if (hi < 0 || lo < 0 || flags < 0) return null
         val relTs = (((hi shl 8) or lo).toShort()).toLong()
-        val payloadLen = (blockEnd - reader.position).toInt()
-        if (payloadLen <= 0 || payloadLen > 512 * 1024) return null
-        val bytes = reader.readBytes(payloadLen)
-        return relTs to bytes
+        val remaining = (blockEnd - reader.position).toInt()
+        if (remaining < 0 || remaining > 512 * 1024) return null
+        if (remaining == 0) return relTs to emptyList()
+
+        val lacing = (flags ushr 1) and 0x03
+        if (lacing == 0) {
+            return relTs to listOf(reader.readBytes(remaining))
+        }
+
+        // Handle Matroska laced blocks (1 = Xiph, 2 = Fixed-size, 3 = EBML)
+        val numFramesMinus1 = reader.readByte()
+        if (numFramesMinus1 < 0) return relTs to emptyList()
+        val frameCount = numFramesMinus1 + 1
+        val frames = ArrayList<ByteArray>(frameCount)
+
+        when (lacing) {
+            1 -> { // Xiph lacing
+                val sizes = IntArray(frameCount)
+                var totalExplicit = 0
+                for (i in 0 until frameCount - 1) {
+                    var frameSize = 0
+                    while (reader.position < blockEnd) {
+                        val b = reader.readByte()
+                        if (b < 0) break
+                        frameSize += b
+                        if (b < 255) break
+                    }
+                    sizes[i] = frameSize
+                    totalExplicit += frameSize
+                }
+                sizes[frameCount - 1] = ((blockEnd - reader.position).toInt() - totalExplicit).coerceAtLeast(0)
+                for (sz in sizes) {
+                    if (sz > 0 && reader.position + sz <= blockEnd) {
+                        frames.add(reader.readBytes(sz))
+                    }
+                }
+            }
+            2 -> { // Fixed-size lacing
+                val payloadAvail = (blockEnd - reader.position).toInt()
+                val eachSize = if (frameCount > 0) payloadAvail / frameCount else 0
+                if (eachSize > 0) {
+                    for (i in 0 until frameCount) {
+                        if (reader.position + eachSize <= blockEnd) {
+                            frames.add(reader.readBytes(eachSize))
+                        }
+                    }
+                }
+            }
+            3 -> { // EBML lacing
+                val sizes = IntArray(frameCount)
+                var totalExplicit = 0
+                if (frameCount > 1) {
+                    var prevSize = reader.readVintValue().toInt().coerceAtLeast(0)
+                    sizes[0] = prevSize
+                    totalExplicit += prevSize
+                    for (i in 1 until frameCount - 1) {
+                        val delta = reader.readSignedVintValue().toInt()
+                        prevSize = (prevSize + delta).coerceAtLeast(0)
+                        sizes[i] = prevSize
+                        totalExplicit += prevSize
+                    }
+                }
+                sizes[frameCount - 1] = ((blockEnd - reader.position).toInt() - totalExplicit).coerceAtLeast(0)
+                for (sz in sizes) {
+                    if (sz > 0 && reader.position + sz <= blockEnd) {
+                        frames.add(reader.readBytes(sz))
+                    }
+                }
+            }
+        }
+        return relTs to frames
     }
 
     private fun decodeMkvSubtitleBytes(
@@ -623,49 +805,59 @@ internal object MkvSubtitleParser {
         }
     }
 
+    private val ASS_DRAWING_TAG_REGEX = Regex("\\{[^}]*\\\\p[1-9][^}]*\\}")
+    private val ASS_OVERRIDE_TAG_REGEX = Regex("\\{[^}]*\\}")
+    private val HTML_TAG_REGEX = Regex("<[^>]*>")
+
     internal fun cleanMkvSubtitlePayload(bytes: ByteArray, codecOrMime: String): String {
-        var text = String(bytes, StandardCharsets.UTF_8)
+        val rawText = String(bytes, StandardCharsets.UTF_8)
             .removePrefix("\uFEFF")
             .replace("\u0000", "")
             .replace("\r\n", "\n")
             .replace("\r", "\n")
             .trim()
-        if (text.isEmpty()) return ""
+        if (rawText.isEmpty()) return ""
 
         val isAss = codecOrMime.contains("ass", ignoreCase = true) ||
             codecOrMime.contains("ssa", ignoreCase = true) ||
-            text.startsWith("Dialogue:", ignoreCase = true)
+            rawText.startsWith("Dialogue:", ignoreCase = true)
 
-        if (isAss) {
-            // Skip ASS vector drawing instructions (e.g., {\p1}m 0 0 l 100 100...)
-            if (Regex("\\{[^}]*\\\\p[1-9][^}]*\\}").containsMatchIn(text)) {
-                return ""
-            }
-            // Matroska S_TEXT/ASS packets: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text (8 commas)
-            // Standard ASS Dialogue line: Dialogue: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text (9 commas)
-            val targetCommas = if (text.startsWith("Dialogue:", ignoreCase = true)) 9 else 8
-            var commas = 0
-            var cutIdx = -1
-            for (i in text.indices) {
-                if (text[i] == ',') {
-                    commas++
-                    if (commas == targetCommas) {
-                        cutIdx = i + 1
-                        break
+        val processedText = if (isAss) {
+            rawText.lines().mapNotNull { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) return@mapNotNull null
+                // Skip ASS vector drawing instructions (e.g., {\p1}m 0 0 l 100 100...)
+                if (ASS_DRAWING_TAG_REGEX.containsMatchIn(trimmed)) return@mapNotNull null
+                // Matroska S_TEXT/ASS packets: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text (8 commas)
+                // Standard ASS Dialogue line: Dialogue: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text (9 commas)
+                val targetCommas = when {
+                    trimmed.startsWith("Dialogue:", ignoreCase = true) -> 9
+                    else -> 8
+                }
+                var commas = 0
+                var cutIdx = -1
+                for (i in trimmed.indices) {
+                    if (trimmed[i] == ',') {
+                        commas++
+                        if (commas == targetCommas) {
+                            cutIdx = i + 1
+                            break
+                        }
                     }
                 }
-            }
-            if (cutIdx in 1..text.length) {
-                text = text.substring(cutIdx)
-            }
+                if (cutIdx in 1..trimmed.length) trimmed.substring(cutIdx) else trimmed
+            }.joinToString("\n")
+        } else {
+            rawText
         }
 
-        return text
-            .replace(Regex("\\{[^}]*\\}"), "")
-            .replace(Regex("<[^>]*>"), "")
+        return processedText
+            .replace(ASS_OVERRIDE_TAG_REGEX, "")
+            .replace(HTML_TAG_REGEX, "")
             .replace("\\N", "\n")
             .replace("\\n", "\n")
             .replace("\\h", " ")
+            .replace("&nbsp;", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
@@ -684,7 +876,7 @@ internal object MkvSubtitleParser {
     /**
      * Fast buffered seekable wrapper around RandomAccessFile for scanning multi-GB MKV containers.
      */
-    private class BufferedRafReader(file: File, bufferSize: Int = 64 * 1024) : AutoCloseable {
+    private class BufferedRafReader(file: File, bufferSize: Int = 4096) : AutoCloseable {
         private val raf = RandomAccessFile(file, "r")
         val length: Long = raf.length()
         private val buf = ByteArray(bufferSize)
@@ -801,6 +993,52 @@ internal object MkvSubtitleParser {
                 value = (value shl 8) or b.toLong()
             }
             return if (allOnes) UNKNOWN_SIZE else value
+        }
+
+        /**
+         * Reads an EBML VINT data value (e.g. Block TrackNumber or EBML lace size)
+         * without treating all-ones as an unknown-size sentinel.
+         */
+        fun readVintValue(): Long {
+            val first = readByte()
+            if (first <= 0) return -1L
+            var mask = 0x80
+            var lengthBytes = 1
+            while (lengthBytes <= 8 && (first and mask) == 0) {
+                mask = mask shr 1
+                lengthBytes++
+            }
+            if (lengthBytes > 8) return -1L
+            var value = (first and (mask - 1)).toLong()
+            for (i in 1 until lengthBytes) {
+                val b = readByte()
+                if (b < 0) return -1L
+                value = (value shl 8) or b.toLong()
+            }
+            return value
+        }
+
+        /**
+         * Reads a signed EBML VINT delta value (used in EBML lacing).
+         */
+        fun readSignedVintValue(): Long {
+            val first = readByte()
+            if (first <= 0) return 0L
+            var mask = 0x80
+            var lengthBytes = 1
+            while (lengthBytes <= 8 && (first and mask) == 0) {
+                mask = mask shr 1
+                lengthBytes++
+            }
+            if (lengthBytes > 8) return 0L
+            var value = (first and (mask - 1)).toLong()
+            for (i in 1 until lengthBytes) {
+                val b = readByte()
+                if (b < 0) return 0L
+                value = (value shl 8) or b.toLong()
+            }
+            val bias = (1L shl (7 * lengthBytes - 1)) - 1L
+            return value - bias
         }
 
         override fun close() {

@@ -1232,10 +1232,11 @@ fun GoogleTvLauncherScreen(
         }
     }
 
-    // Pre-warm singleton TTS engine at launcher startup (skipped in Ultra mode to save TV RAM)
+    // Pre-warm singleton TTS and Google STT engines at launcher startup (skipped in Ultra mode to save TV RAM)
     LaunchedEffect(ultraModeEnabled) {
         if (!ultraModeEnabled) {
             RnaTtsController.preWarm(context)
+            RnaGoogleSttController.preWarm(context)
         }
     }
 
@@ -6291,14 +6292,38 @@ private fun AppAvatarContent(
         return
     }
 
-    AppSquareOrCircleIconContent(app = app, clipShape = clipShape)
+    AppSquareOrCircleIconContent(
+        app = app,
+        clipShape = clipShape,
+        usePlayStoreCustomIcon = !isWideBanner
+    )
 }
 
 @Composable
 private fun AppSquareOrCircleIconContent(
     app: UnifiedLauncherApp,
-    clipShape: androidx.compose.ui.graphics.Shape
+    clipShape: androidx.compose.ui.graphics.Shape,
+    usePlayStoreCustomIcon: Boolean = false
 ) {
+    if (usePlayStoreCustomIcon && app.packageName == "com.android.vending" && app.customLogoUri.isNullOrBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(clipShape)
+                .background(Color.White),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_play_store_custom),
+                contentDescription = app.title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize(0.62f)
+                    .padding(start = 2.dp)
+            )
+        }
+        return
+    }
     // 1. Check in-memory RAM cache first for zero-latency Frame 1 rendering
     val ramCachedBitmap = remember(app.uniqueKey, app.customLogoUri, app.cachedBitmap) {
         app.cachedBitmap

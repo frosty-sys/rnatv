@@ -340,8 +340,9 @@ fun TvVoiceAssistantOverlay(
     val textFieldFocus = remember { FocusRequester() }
     val replyScrollState = rememberScrollState()
 
-    // Pre-warm singleton TTS engine & provider catalogs immediately for zero first-speech lag
+    // Pre-warm singleton Google STT, Google TTS & provider catalogs immediately for zero first-speech lag
     LaunchedEffect(Unit) {
+        RnaGoogleSttController.preWarm(context)
         RnaTtsController.preWarm(context)
         RnaFreeAiRouter.preWarmProviderCatalogs(context)
     }
@@ -376,8 +377,6 @@ fun TvVoiceAssistantOverlay(
         speakTextForce(textToSpeak)
     }
 
-    var speechRecognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
-    var isRecognizerSessionActive by remember { mutableStateOf(false) }
     var isPreparingVoiceMic by remember { mutableStateOf(false) }
     var voiceSessionSeq by remember { mutableStateOf(0) }
     var hasSubmittedVoiceSession by remember { mutableStateOf(false) }
@@ -386,38 +385,12 @@ fun TvVoiceAssistantOverlay(
     var voiceEndFallbackJob by remember { mutableStateOf<Job?>(null) }
     var voiceReadyTimeoutJob by remember { mutableStateOf<Job?>(null) }
 
-    val preparedVoiceIntent = remember {
-        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
-        }
+    val preparedVoiceIntent = remember(context) {
+        RnaGoogleSttController.buildFastIntent(context)
     }
 
     fun ensurePreWarmedVoiceRecognizer(forceRecreate: Boolean = false): SpeechRecognizer? {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) return null
-        if (forceRecreate) {
-            runCatching {
-                if (isRecognizerSessionActive) speechRecognizerRef?.cancel()
-                speechRecognizerRef?.destroy()
-            }
-            speechRecognizerRef = null
-            isRecognizerSessionActive = false
-        }
-        val existing = speechRecognizerRef
-        if (existing != null) return existing
-        return runCatching {
-            SpeechRecognizer.createSpeechRecognizer(context).also { created ->
-                speechRecognizerRef = created
-            }
-        }.getOrNull()
-    }
-
-    LaunchedEffect(Unit) {
-        ensurePreWarmedVoiceRecognizer()
+        return RnaGoogleSttController.acquire(context, forceRecreate = forceRecreate)
     }
 
     fun cancelVoiceJobs() {
@@ -430,13 +403,7 @@ fun TvVoiceAssistantOverlay(
     }
 
     fun stopActiveRecognizerSafely(alsoCancel: Boolean = false) {
-        if (isRecognizerSessionActive) {
-            runCatching {
-                speechRecognizerRef?.stopListening()
-                if (alsoCancel) speechRecognizerRef?.cancel()
-            }
-        }
-        isRecognizerSessionActive = false
+        RnaGoogleSttController.stopAndKeepWarm(alsoCancel = alsoCancel)
     }
 
     fun submitQueryToEdVanced(queryText: String) {
@@ -565,14 +532,9 @@ fun TvVoiceAssistantOverlay(
 
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
             try {
-                // Only recreate when retrying after a busy/stalled session; never call cancel() on a fresh idle recognizer
+                // Reuse pre-warmed Google STT recognizer immediately; only recreate on retry after busy/client error
                 val recognizer = ensurePreWarmedVoiceRecognizer(forceRecreate = retryAttempt > 0)
                 if (recognizer != null) {
-                    if (isRecognizerSessionActive) {
-                        runCatching { recognizer.cancel() }
-                        isRecognizerSessionActive = false
-                    }
-
                     // Strictly wait for Google STT onReadyForSpeech before showing Mic as actively listening
                     isPreparingVoiceMic = true
                     isListening = false
@@ -612,7 +574,7 @@ fun TvVoiceAssistantOverlay(
 
                         override fun onError(error: Int) {
                             if (activeSession != voiceSessionSeq) return
-                            isRecognizerSessionActive = false
+                            RnaGoogleSttController.markSessionActive(false)
                             val isRecoverableStartError = error == SpeechRecognizer.ERROR_CLIENT ||
                                 error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                                 error == SpeechRecognizer.ERROR_AUDIO
@@ -625,7 +587,7 @@ fun TvVoiceAssistantOverlay(
                                 isPreparingVoiceMic = true
                                 isListening = false
                                 voiceReadyTimeoutJob = scope.launch {
-                                    delay(140L)
+                                    delay(120L)
                                     if (activeSession == voiceSessionSeq && !hasSubmittedVoiceSession) {
                                         startVoiceRecognitionInternal(retryAttempt = 1)
                                     }
@@ -645,7 +607,7 @@ fun TvVoiceAssistantOverlay(
 
                         override fun onResults(results: Bundle?) {
                             if (activeSession != voiceSessionSeq) return
-                            isRecognizerSessionActive = false
+                            RnaGoogleSttController.markSessionActive(false)
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val topMatch = matches?.firstOrNull()?.trim()
                             finalizeVoiceSession(activeSession, topMatch)
@@ -663,7 +625,7 @@ fun TvVoiceAssistantOverlay(
                                 liveTranscript = topPartial
                                 voiceSilenceJob?.cancel()
                                 voiceSilenceJob = scope.launch {
-                                    delay(1350L)
+                                    delay(1250L)
                                     if (activeSession == voiceSessionSeq && !hasSubmittedVoiceSession) {
                                         finalizeVoiceSession(activeSession, latestVoicePartial)
                                     }
@@ -682,7 +644,7 @@ fun TvVoiceAssistantOverlay(
                                 startVoiceRecognitionInternal(retryAttempt = 1)
                             } else {
                                 isPreparingVoiceMic = false
-                                isRecognizerSessionActive = false
+                                RnaGoogleSttController.markSessionActive(false)
                                 ensurePreWarmedVoiceRecognizer(forceRecreate = true)
                                 if (liveTranscript.isBlank()) {
                                     assistantStatusText = "Ask RNA AI"
@@ -690,14 +652,14 @@ fun TvVoiceAssistantOverlay(
                             }
                         }
                     }
-                    isRecognizerSessionActive = true
+                    RnaGoogleSttController.markSessionActive(true)
                     recognizer.startListening(preparedVoiceIntent)
                     return
                 }
             } catch (_: Exception) {
                 isPreparingVoiceMic = false
                 isListening = false
-                isRecognizerSessionActive = false
+                RnaGoogleSttController.markSessionActive(false)
                 ensurePreWarmedVoiceRecognizer(forceRecreate = true)
             }
         }
@@ -772,14 +734,7 @@ fun TvVoiceAssistantOverlay(
         onDispose {
             cancelVoiceJobs()
             RnaTtsController.stop()
-            runCatching {
-                if (isRecognizerSessionActive) {
-                    speechRecognizerRef?.stopListening()
-                    speechRecognizerRef?.cancel()
-                }
-                speechRecognizerRef?.destroy()
-            }
-            isRecognizerSessionActive = false
+            RnaGoogleSttController.stopAndKeepWarm(alsoCancel = true)
         }
     }
 

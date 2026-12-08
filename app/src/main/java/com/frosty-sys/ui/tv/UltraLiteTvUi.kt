@@ -1547,15 +1547,40 @@ private fun UltraLiteAppIconGraphic(
         }
         return
     }
-    UltraLiteSquareIcon(context = context, app = app, clipShape = clipShape)
+    UltraLiteSquareIcon(
+        context = context,
+        app = app,
+        clipShape = clipShape,
+        usePlayStoreCustomIcon = !isWideBanner
+    )
 }
 
 @Composable
 private fun UltraLiteSquareIcon(
     context: Context,
     app: UnifiedLauncherApp,
-    clipShape: androidx.compose.ui.graphics.Shape
+    clipShape: androidx.compose.ui.graphics.Shape,
+    usePlayStoreCustomIcon: Boolean = false
 ) {
+    if (usePlayStoreCustomIcon && app.packageName == "com.android.vending" && app.customLogoUri.isNullOrBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(clipShape)
+                .background(Color.White),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_play_store_custom),
+                contentDescription = app.title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize(0.62f)
+                    .padding(start = 2.dp)
+            )
+        }
+        return
+    }
     val ramCached = remember(app.uniqueKey, app.customLogoUri, app.cachedBitmap) {
         app.cachedBitmap
             ?: app.customLogoUri?.let { TvAppRamCache.iconBitmaps[it] }

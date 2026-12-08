@@ -612,6 +612,7 @@ fun RnaAiTvAppScreen(
     }
 
     LaunchedEffect(Unit) {
+        RnaGoogleSttController.preWarm(context)
         RnaTtsController.preWarm(context)
         RnaFreeAiRouter.preWarmProviderCatalogs(context)
     }
@@ -781,8 +782,7 @@ fun RnaAiTvAppScreen(
         }
     }
 
-    // Pre-warmed Google SpeechRecognizer pipeline for instant, accurately synced Microphone dictation
-    var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    // Shared pre-warmed Google SpeechRecognizer pipeline for instant, accurately synced Microphone dictation
     var speechSessionSeq by remember { mutableIntStateOf(0) }
     var latestPartialTranscript by remember { mutableStateOf("") }
     var hasSubmittedSpeechForSession by remember { mutableStateOf(false) }
@@ -790,15 +790,8 @@ fun RnaAiTvAppScreen(
     var endOfSpeechFallbackJob by remember { mutableStateOf<Job?>(null) }
     var micReadyTimeoutJob by remember { mutableStateOf<Job?>(null) }
 
-    val preparedSpeechIntent = remember {
-        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
-        }
+    val preparedSpeechIntent = remember(context) {
+        RnaGoogleSttController.buildFastIntent(context)
     }
 
     fun cancelSpeechJobs() {
@@ -810,30 +803,8 @@ fun RnaAiTvAppScreen(
         micReadyTimeoutJob = null
     }
 
-    var isSpeechSessionActive by remember { mutableStateOf(false) }
-
     fun ensurePreWarmedSpeechRecognizer(forceRecreate: Boolean = false): SpeechRecognizer? {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) return null
-        if (forceRecreate) {
-            runCatching {
-                if (isSpeechSessionActive) speechRecognizer?.cancel()
-                speechRecognizer?.destroy()
-            }
-            speechRecognizer = null
-            isSpeechSessionActive = false
-        }
-        val existing = speechRecognizer
-        if (existing != null) return existing
-        return runCatching {
-            SpeechRecognizer.createSpeechRecognizer(context).also { created ->
-                speechRecognizer = created
-            }
-        }.getOrNull()
-    }
-
-    // Initialize Google Speech-to-Text immediately when RNA AI opens so clicking Mic starts right away
-    LaunchedEffect(Unit) {
-        ensurePreWarmedSpeechRecognizer()
+        return RnaGoogleSttController.acquire(context, forceRecreate = forceRecreate)
     }
 
     fun stopMicListening(destroyEngine: Boolean = false) {
@@ -841,17 +812,10 @@ fun RnaAiTvAppScreen(
         isPreparingMic = false
         isListeningMic = false
         liveMicTranscript = ""
-        runCatching {
-            if (isSpeechSessionActive) {
-                speechRecognizer?.stopListening()
-                speechRecognizer?.cancel()
-            }
-            if (destroyEngine) {
-                speechRecognizer?.destroy()
-                speechRecognizer = null
-            }
+        RnaGoogleSttController.stopAndKeepWarm(alsoCancel = true)
+        if (destroyEngine) {
+            RnaGoogleSttController.preWarm(context)
         }
-        isSpeechSessionActive = false
     }
 
     fun finalizeAndSubmitSpeech(sessionId: Int, finalText: String?) {
@@ -864,13 +828,7 @@ fun RnaAiTvAppScreen(
         isListeningMic = false
         liveMicTranscript = ""
         latestPartialTranscript = ""
-        if (isSpeechSessionActive) {
-            runCatching {
-                speechRecognizer?.stopListening()
-                speechRecognizer?.cancel()
-            }
-            isSpeechSessionActive = false
-        }
+        RnaGoogleSttController.stopAndKeepWarm(alsoCancel = true)
         if (!candidate.isNullOrBlank()) {
             sendUserMessage(candidate, autoSpeakReply = true)
         }
@@ -891,12 +849,7 @@ fun RnaAiTvAppScreen(
             val recognizer = ensurePreWarmedSpeechRecognizer(forceRecreate = retryAttempt > 0) ?: run {
                 isPreparingMic = false
                 isListeningMic = false
-                isSpeechSessionActive = false
                 return
-            }
-            if (isSpeechSessionActive) {
-                runCatching { recognizer.cancel() }
-                isSpeechSessionActive = false
             }
 
             // Strictly wait for Google STT onReadyForSpeech before showing Mic as actively listening
@@ -936,7 +889,7 @@ fun RnaAiTvAppScreen(
                 }
                 override fun onError(error: Int) {
                     if (activeSession != speechSessionSeq) return
-                    isSpeechSessionActive = false
+                    RnaGoogleSttController.markSessionActive(false)
                     val isRecoverableStartError = error == SpeechRecognizer.ERROR_CLIENT ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == SpeechRecognizer.ERROR_AUDIO
@@ -949,7 +902,7 @@ fun RnaAiTvAppScreen(
                         isPreparingMic = true
                         isListeningMic = false
                         micReadyTimeoutJob = scope.launch {
-                            delay(140L)
+                            delay(120L)
                             if (activeSession == speechSessionSeq && !hasSubmittedSpeechForSession) {
                                 startSpeechRecognizerInternal(retryAttempt = 1)
                             }
@@ -967,7 +920,7 @@ fun RnaAiTvAppScreen(
                 }
                 override fun onResults(results: Bundle?) {
                     if (activeSession != speechSessionSeq) return
-                    isSpeechSessionActive = false
+                    RnaGoogleSttController.markSessionActive(false)
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
                     finalizeAndSubmitSpeech(activeSession, spoken)
@@ -984,7 +937,7 @@ fun RnaAiTvAppScreen(
                         liveMicTranscript = partial
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = scope.launch {
-                            delay(1350L)
+                            delay(1250L)
                             if (activeSession == speechSessionSeq && !hasSubmittedSpeechForSession) {
                                 finalizeAndSubmitSpeech(activeSession, latestPartialTranscript)
                             }
@@ -1002,18 +955,18 @@ fun RnaAiTvAppScreen(
                         startSpeechRecognizerInternal(retryAttempt = 1)
                     } else {
                         isPreparingMic = false
-                        isSpeechSessionActive = false
+                        RnaGoogleSttController.markSessionActive(false)
                         liveMicTranscript = ""
                         ensurePreWarmedSpeechRecognizer(forceRecreate = true)
                     }
                 }
             }
-            isSpeechSessionActive = true
+            RnaGoogleSttController.markSessionActive(true)
             recognizer.startListening(preparedSpeechIntent)
         } catch (_: Exception) {
             isPreparingMic = false
             isListeningMic = false
-            isSpeechSessionActive = false
+            RnaGoogleSttController.markSessionActive(false)
             liveMicTranscript = ""
             ensurePreWarmedSpeechRecognizer(forceRecreate = true)
         }
@@ -1050,7 +1003,7 @@ fun RnaAiTvAppScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            stopMicListening(destroyEngine = true)
+            stopMicListening(destroyEngine = false)
             RnaTtsController.stop()
         }
     }

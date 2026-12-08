@@ -5651,4 +5651,167 @@ object RnaTtsController {
     }
 }
 
+/**
+ * Application-wide pre-warmed Google Speech-to-Text (`SpeechRecognizer`) controller.
+ *
+ * Key optimizations:
+ * 1. Initializes and binds directly to Google's Speech Recognition service
+ *    (`com.google.android.googlequicksearchbox` / `com.google.android.tts` / `com.google.android.as`)
+ *    early on AI / launcher launch so tapping Mic or opening Voice AI starts listening immediately.
+ * 2. Keeps the warm `SpeechRecognizer` alive across overlay opens/closes instead of tearing down
+ *    and re-binding the IPC service every time.
+ * 3. Builds a pre-configured `ACTION_RECOGNIZE_SPEECH` intent with `EXTRA_CALLING_PACKAGE` and
+ *    fast silence detection thresholds.
+ */
+object RnaGoogleSttController {
+    private val preferredGoogleRecognitionPackages = listOf(
+        "com.google.android.googlequicksearchbox",
+        "com.google.android.tts",
+        "com.google.android.as"
+    )
+
+    @Volatile
+    private var cachedRecognizer: android.speech.SpeechRecognizer? = null
+
+    @Volatile
+    private var isSessionActive: Boolean = false
+
+    @Volatile
+    private var resolvedGoogleComponent: android.content.ComponentName? = null
+
+    @Volatile
+    private var hasResolvedComponent: Boolean = false
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private val idleWarmupListener = object : android.speech.RecognitionListener {
+        override fun onReadyForSpeech(params: android.os.Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onError(error: Int) {}
+        override fun onResults(results: android.os.Bundle?) {}
+        override fun onPartialResults(partialResults: android.os.Bundle?) {}
+        override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+    }
+
+    private fun resolveGoogleRecognitionComponent(context: Context): android.content.ComponentName? {
+        if (hasResolvedComponent) return resolvedGoogleComponent
+        val appCtx = context.applicationContext
+        val component = runCatching {
+            val serviceIntent = android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE)
+            val services = appCtx.packageManager.queryIntentServices(serviceIntent, 0)
+            for (pkg in preferredGoogleRecognitionPackages) {
+                val match = services.firstOrNull { it.serviceInfo?.packageName == pkg }
+                val si = match?.serviceInfo
+                if (si != null) {
+                    return@runCatching android.content.ComponentName(si.packageName, si.name)
+                }
+            }
+            null
+        }.getOrNull()
+        resolvedGoogleComponent = component
+        hasResolvedComponent = true
+        return component
+    }
+
+    private fun createRecognizerOnMainThread(appCtx: Context): android.speech.SpeechRecognizer? {
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(appCtx)) return null
+        val googleComp = resolveGoogleRecognitionComponent(appCtx)
+        val created = if (googleComp != null) {
+            runCatching {
+                android.speech.SpeechRecognizer.createSpeechRecognizer(appCtx, googleComp)
+            }.getOrNull() ?: runCatching {
+                android.speech.SpeechRecognizer.createSpeechRecognizer(appCtx)
+            }.getOrNull()
+        } else {
+            runCatching {
+                android.speech.SpeechRecognizer.createSpeechRecognizer(appCtx)
+            }.getOrNull()
+        }
+        if (created != null) {
+            runCatching { created.setRecognitionListener(idleWarmupListener) }
+        }
+        return created
+    }
+
+    /**
+     * Pre-warms Google SpeechRecognizer immediately on the Main thread (safe to call from
+     * Activity.onCreate, Launcher startup, or Compose LaunchedEffect).
+     */
+    fun preWarm(context: Context) {
+        val appCtx = context.applicationContext
+        val initBlock = Runnable {
+            if (cachedRecognizer != null) return@Runnable
+            cachedRecognizer = createRecognizerOnMainThread(appCtx)
+            isSessionActive = false
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            initBlock.run()
+        } else {
+            mainHandler.post(initBlock)
+        }
+    }
+
+    /**
+     * Returns the already-pre-warmed Google SpeechRecognizer on the Main thread for zero-latency
+     * `startListening()`. Only recreates when explicitly recovering from a busy/client error.
+     */
+    fun acquire(context: Context, forceRecreate: Boolean = false): android.speech.SpeechRecognizer? {
+        val appCtx = context.applicationContext
+        if (forceRecreate) {
+            runCatching {
+                if (isSessionActive) cachedRecognizer?.cancel()
+                cachedRecognizer?.destroy()
+            }
+            cachedRecognizer = null
+            isSessionActive = false
+        }
+        val existing = cachedRecognizer
+        if (existing != null) {
+            if (isSessionActive) {
+                runCatching { existing.cancel() }
+                isSessionActive = false
+            }
+            return existing
+        }
+        val created = createRecognizerOnMainThread(appCtx)
+        cachedRecognizer = created
+        isSessionActive = false
+        return created
+    }
+
+    fun markSessionActive(active: Boolean) {
+        isSessionActive = active
+    }
+
+    fun stopAndKeepWarm(alsoCancel: Boolean = false) {
+        if (isSessionActive) {
+            runCatching {
+                cachedRecognizer?.stopListening()
+                if (alsoCancel) cachedRecognizer?.cancel()
+            }
+        }
+        isSessionActive = false
+        runCatching { cachedRecognizer?.setRecognitionListener(idleWarmupListener) }
+    }
+
+    fun buildFastIntent(context: Context): android.content.Intent {
+        return android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            putExtra(
+                android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+            putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+        }
+    }
+}
+
+
 
