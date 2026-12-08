@@ -388,7 +388,3 @@ RNA. TV is licensed under the **GNU General Public License v3.0 (GPL-3.0)**.
 Profiles, browser sessions, preferences, and supported local app data are designed to remain on the device. Third-party network services used by browsing or AI features are governed by their own privacy policies.
 
 See [LICENSE](https://www.google.com/search?q=LICENSE) for the complete license text.
-
-```
-
-```
