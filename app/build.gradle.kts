@@ -7,15 +7,15 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.frostysys"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
     applicationId = "com.frostysys.rnatv"
-    minSdk = 24
+    minSdk = 23
     targetSdk = 36
-    versionCode = 383
-    versionName = "3.8.3"
+    versionCode = 384
+    versionName = "3.8.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
