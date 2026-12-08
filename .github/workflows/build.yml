@@ -19,6 +19,10 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Remove Legacy com/example Folders if Present
+        run: |
+          rm -rf app/src/main/java/com/example app/src/test/java/com/example app/src/androidTest/java/com/example
+
       - name: Extract Version Name from Gradle
         id: version
         run: |
