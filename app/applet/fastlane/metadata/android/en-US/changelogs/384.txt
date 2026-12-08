@@ -1,0 +1,6 @@
+- Android 6.0 (SDK 23) compatibility support for legacy TV boxes.
+- Package structure refactored to com/frosty-sys (preserving com.frostysys.rnatv applicationId).
+- Performance & Ultra resource modes with background process killing & universal app caching.
+- Standalone browser conversion feature in Control Panel with custom icon.
+- RNA Help Center app with quick action toggles (disableable via C-Panel or long press).
+- Smart update reminder & live version cross-checking with full changelog popup.
