@@ -29,8 +29,6 @@
 
 ## 📸 Screenshots
 
-> *Scroll sideways to browse screenshots • Click or tap any screenshot to view enlarged*
-
 <p align="center">
   <table>
     <thead>
