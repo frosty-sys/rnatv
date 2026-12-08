@@ -9,8 +9,6 @@
   [![Latest release](assets/release-badge.svg)](https://github.com/frosty-sys/rnatv/releases/latest)
   [![OpenApk](https://img.shields.io/badge/OpenApk-Download-black?style=flat-square&logo=android&logoColor=3DDC84)](https://www.openapk.net/rna-tv/com.frostysys.rnatv/)
   [![Android 6+](https://img.shields.io/badge/Android-6%2B%20(API%2023)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/about/versions/marshmallow)
-  [![Kotlin](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-  [![Jetpack Compose](https://img.shields.io/badge/Jetpack-Compose-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
   [![Issues](https://img.shields.io/github/issues/frosty-sys/rnatv?style=flat-square)](https://github.com/frosty-sys/rnatv/issues)
 </div>
 
