@@ -1,4 +1,3 @@
-
 <div align="center">
   <img src="app/metadata/android/en-US/images/cropped_circle_image.png" alt="RNA. TV circular icon" width="128" height="128">
 
@@ -29,45 +28,52 @@
 
 ## 📸 Screenshots
 
-<p align="center">
-  <table>
-    <thead>
-      <tr>
-        <th align="center">Home Screen</th>
-        <th align="center">Search</th>
-        <th align="center">File Explorer</th>
-        <th align="center">Setup Wizard</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td align="center"><a href="app/src/main/res/drawable/ic_tv_banner2.png"><img src="app/src/main/res/drawable/ic_tv_banner2.png" alt="Home Screen" width="380"></a></td>
-        <td align="center"><a href="assets/screenshots/search.png"><img src="assets/screenshots/search.png" alt="Search" width="380"></a></td>
-        <td align="center"><a href="assets/screenshots/file.png"><img src="assets/screenshots/file.png" alt="File Explorer" width="380"></a></td>
-        <td align="center"><a href="assets/screenshots/setup.png"><img src="assets/screenshots/setup.png" alt="Setup Wizard" width="380"></a></td>
-      </tr>
-    </tbody>
-  </table>
-</p>
+<table>
+  <thead>
+    <tr>
+      <th width="50%" align="center">Home Screen</th>
+      <th width="50%" align="center">Search</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center"><a href="app/src/main/res/drawable/ic_tv_banner2.png"><img src="app/src/main/res/drawable/ic_tv_banner2.png" alt="Home Screen" width="100%"></a></td>
+      <td align="center"><a href="assets/screenshots/search.png"><img src="assets/screenshots/search.png" alt="Search" width="100%"></a></td>
+    </tr>
+  </tbody>
+</table>
 
 <!--
-<p align="center">
-  <table>
-    <thead>
-      <tr>
-        <th align="center">RNA. AI Assistant</th>
-        <th align="center">Control Panel</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td align="center"><a href="assets/screenshots/ai-assistant.png"><img src="assets/screenshots/ai-assistant.png" alt="RNA. AI Assistant" width="380"></a></td>
-        <td align="center"><a href="assets/screenshots/search.png"><img src="assets/screenshots/search.png" alt="Control Panel" width="380"></a></td>
-      </tr>
-    </tbody>
-  </table>
-</p>
+<table>
+  <thead>
+    <tr>
+      <th width="50%" align="center">RNA. AI Assistant</th>
+      <th width="50%" align="center">Control Panel</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center"><a href="assets/screenshots/ai-assistant.png"><img src="assets/screenshots/ai-assistant.png" alt="RNA. AI Assistant" width="100%"></a></td>
+      <td align="center"><a href="assets/screenshots/search.png"><img src="assets/screenshots/search.png" alt="Control Panel" width="100%"></a></td>
+    </tr>
+  </tbody>
+</table>
 -->
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%" align="center">File Explorer</th>
+      <th width="50%" align="center">Setup Wizard</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center"><a href="assets/screenshots/file.png"><img src="assets/screenshots/file.png" alt="File Explorer" width="100%"></a></td>
+      <td align="center"><a href="assets/screenshots/setup.png"><img src="assets/screenshots/setup.png" alt="Setup Wizard" width="100%"></a></td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
@@ -386,3 +392,6 @@ Profiles, browser sessions, preferences, and supported local app data are design
 
 See [LICENSE](https://www.google.com/search?q=LICENSE) for the complete license text.
 
+```
+
+```
