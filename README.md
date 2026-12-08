@@ -7,8 +7,8 @@
 
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
   [![Latest release](assets/release-badge.svg)](https://github.com/frosty-sys/rnatv/releases/latest)
-  [![OpenApk](https://img.shields.io/badge/OpenApk-Download-black?style=flat-square&logo=android&logoColor=3DDC84)](https://www.openapk.net/rna-tv/com.frostysys.rnatv/)
-  [![Android 6+](https://img.shields.io/badge/Android-6%2B%20(API%2023)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/about/versions/marshmallow)
+  [![OpenApk](https://img.shields.io/badge/OpenApk-Download-1F2328?style=flat-square&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI+PHBhdGggZD0iTTEyIDIgTDIgNyBMMTIgMTIgTDIyIDcgWiBNMiAxNyBMMTIgMjIgTDIyIDE3IE0yIDEyIEwxMiAxNyBMMjIgMTIiLz48L3N2Zz4=)](https://www.openapk.net/rna-tv/com.frostysys.rnatv/)
+  [![Android 6+](https://img.shields.io/badge/Android-6%2B%20(API%2023)-2B3137?style=flat-square&logo=android)](https://developer.android.com/about/versions/marshmallow)
   [![Issues](https://img.shields.io/github/issues/frosty-sys/rnatv?style=flat-square)](https://github.com/frosty-sys/rnatv/issues)
 </div>
 
