@@ -1643,6 +1643,14 @@ private fun UltraLiteSquareIcon(
                 modifier = Modifier.fillMaxSize().clip(clipShape)
             )
         }
+        app.packageName == RNA_ADB_PACKAGE_NAME -> {
+            Image(
+                painter = painterResource(id = R.drawable.img_rna_adb_logo_1796824267675),
+                contentDescription = "RNA ADB",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(clipShape)
+            )
+        }
         else -> {
             val fallbackBitmap = remember(app.packageName, app.nativeIcon) {
                 app.nativeIcon?.let { d ->

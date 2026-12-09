@@ -669,6 +669,7 @@ fun RnaFileExplorerScreen(
     var appsCategorySubTab by remember { mutableIntStateOf(0) }
     var installedAppsList by remember { mutableStateOf<List<ExplorerInstalledAppItem>>(emptyList()) }
     var selectedInstalledAppForAction by remember { mutableStateOf<ExplorerInstalledAppItem?>(null) }
+    var apkEditTargetForExplorer by remember { mutableStateOf<ApkEditTarget?>(null) }
 
     // Pending APK waiting for "Install Unknown Apps" permission
     var pendingApkInstallFile by remember { mutableStateOf<File?>(null) }
@@ -1528,6 +1529,26 @@ fun RnaFileExplorerScreen(
                         }
 
                         ExplorerMenuOptionButton(
+                            label = "Edit APK (Name, Logo, Package, Version)",
+                            icon = Icons.Default.Edit
+                        ) {
+                            selectedInstalledAppForAction = null
+                            val vCode = runCatching {
+                                val pInfo = context.packageManager.getPackageInfo(targetApp.packageName, 0)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode
+                                else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+                            }.getOrDefault(1L)
+                            apkEditTargetForExplorer = ApkEditTarget(
+                                packageName = targetApp.packageName,
+                                appName = targetApp.label,
+                                versionName = targetApp.versionName,
+                                versionCode = vCode,
+                                sourceApkPath = targetApp.sourceApkPath,
+                                iconBitmap = targetApp.iconBitmap
+                            )
+                        }
+
+                        ExplorerMenuOptionButton(
                             label = "Cancel",
                             icon = Icons.Default.Close
                         ) {
@@ -1536,6 +1557,15 @@ fun RnaFileExplorerScreen(
                     }
                 }
             }
+        }
+
+        // APK Editor Dialog launched from File Explorer → Apps
+        if (apkEditTargetForExplorer != null) {
+            RnaApkEditorDialog(
+                target = apkEditTargetForExplorer!!,
+                onDismiss = { apkEditTargetForExplorer = null },
+                onCompleted = { refreshTrigger++ }
+            )
         }
 
         // APK Install Permission Instruction Dialog

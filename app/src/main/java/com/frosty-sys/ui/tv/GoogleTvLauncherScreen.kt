@@ -777,6 +777,7 @@ fun GoogleTvLauncherScreen(
         mutableStateOf(prefs.getBoolean(KEY_HELP_APP_ENABLED, true))
     }
     var showHelpAppScreen by remember { mutableStateOf(false) }
+    var showAdbAppScreen by remember { mutableStateOf(false) }
     var autoKillBackgroundApps by remember {
         mutableStateOf(TvResourceOptimizer.isAutoKillBackgroundEnabled(context))
     }
@@ -1038,6 +1039,7 @@ fun GoogleTvLauncherScreen(
         showVoiceAssistantOverlay ||
         showRnaAiFullScreenApp ||
         showHelpAppScreen ||
+        showAdbAppScreen ||
         pendingUpdateReminder != null ||
         showKeyRemapperScreen ||
         showTriggersAndMacrosScreen ||
@@ -1143,6 +1145,9 @@ fun GoogleTvLauncherScreen(
             }
             showHelpAppScreen -> {
                 showHelpAppScreen = false
+            }
+            showAdbAppScreen -> {
+                showAdbAppScreen = false
             }
             pendingUpdateReminder != null -> {
                 val info = pendingUpdateReminder
@@ -1472,6 +1477,29 @@ fun GoogleTvLauncherScreen(
             )
         }
 
+        // Built-in optional RNA ADB app (NOT added to Favorites by default)
+        run {
+            val customAdb = customMap[RNA_ADB_PACKAGE_NAME]
+            val recordedAdbTs = recentAppTimestamps[RNA_ADB_PACKAGE_NAME] ?: 0L
+            val customAdbLogo = customAdb?.customLogoUri
+            list.add(
+                UnifiedLauncherApp(
+                    uniqueKey = RNA_ADB_UNIQUE_KEY,
+                    title = customAdb?.customTitle?.takeIf { it.isNotBlank() } ?: "ADB",
+                    packageName = RNA_ADB_PACKAGE_NAME,
+                    isRnaWebApp = false,
+                    rnaApp = null,
+                    customLogoUri = customAdbLogo,
+                    nativeIcon = null,
+                    cachedBitmap = customAdbLogo?.let { TvAppRamCache.iconBitmaps[it] },
+                    isFavorite = customAdb?.isFavorite ?: false,
+                    favoriteOrder = customAdb?.favoriteOrder ?: 999,
+                    allAppsOrder = customAdb?.allAppsOrder ?: -75,
+                    lastUsedTimestamp = recordedAdbTs
+                )
+            )
+        }
+
         rnaApps.filter { it.isInstalled }.forEachIndexed { idx, rna ->
             val custom = customMap[rna.packageName]
             val recordedTs = recentAppTimestamps[rna.packageName] ?: rna.lastLaunchedAt
@@ -1679,6 +1707,11 @@ fun GoogleTvLauncherScreen(
             showHelpAppScreen = true
             return
         }
+        if (app.packageName == RNA_ADB_PACKAGE_NAME) {
+            onRecordAppLaunched(app.packageName, null)
+            showAdbAppScreen = true
+            return
+        }
         onRecordAppLaunched(app.packageName, app.rnaApp?.id)
         launchUnifiedApp(context, app, onLaunchRnaApp)
     }
@@ -1709,6 +1742,7 @@ fun GoogleTvLauncherScreen(
             showVoiceAssistantOverlay = false
             showRnaAiFullScreenApp = false
             showHelpAppScreen = false
+            showAdbAppScreen = false
             pendingUpdateReminder = null
             showRecentAppsOverlayInLauncher = false
             showQuickAppsTaskbarInLauncher = false
@@ -1738,6 +1772,7 @@ fun GoogleTvLauncherScreen(
         showVoiceAssistantOverlay ||
         showRnaAiFullScreenApp ||
         showHelpAppScreen ||
+        showAdbAppScreen ||
         pendingUpdateReminder != null ||
         showKeyRemapperScreen ||
         showTriggersAndMacrosScreen ||
@@ -2923,7 +2958,8 @@ fun GoogleTvLauncherScreen(
                         targetApp.packageName == RNAAI_PACKAGE_NAME ||
                             targetApp.packageName == RNA_FILE_EXPLORER_PACKAGE_NAME ||
                             targetApp.packageName == RNA_BROWSER_APP_PACKAGE_NAME ||
-                            targetApp.packageName == RNA_HELP_PACKAGE_NAME -> {
+                            targetApp.packageName == RNA_HELP_PACKAGE_NAME ||
+                            targetApp.packageName == RNA_ADB_PACKAGE_NAME -> {
                             appDetailsTarget = targetApp
                         }
                         targetApp.isRnaWebApp -> {
@@ -3754,6 +3790,13 @@ fun GoogleTvLauncherScreen(
                     ).show()
                 },
                 onClose = { showHelpAppScreen = false }
+            )
+        }
+
+        // H0.5 Built-in Optional RNA ADB App (Wireless Debugging, App Manager & APK Editor, Shell + ADB AI)
+        if (showAdbAppScreen) {
+            RnaAdbTvAppScreen(
+                onClose = { showAdbAppScreen = false }
             )
         }
 
@@ -6381,6 +6424,16 @@ private fun AppSquareOrCircleIconContent(
             Image(
                 painter = painterResource(id = R.drawable.ic_rna_help_logo),
                 contentDescription = "RNA Help",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(clipShape)
+            )
+        }
+        app.packageName == RNA_ADB_PACKAGE_NAME -> {
+            Image(
+                painter = painterResource(id = R.drawable.img_rna_adb_logo_1796824267675),
+                contentDescription = "RNA ADB",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
@@ -9953,7 +10006,8 @@ private fun AppContextMenuDialog(
                             onClick = { guardFirstOk(onDisableHelpApp) }
                         )
                     } else if (app.packageName != RNA_BROWSER_APP_PACKAGE_NAME &&
-                        app.packageName != RNA_HELP_PACKAGE_NAME
+                        app.packageName != RNA_HELP_PACKAGE_NAME &&
+                        app.packageName != RNA_ADB_PACKAGE_NAME
                     ) {
                         ContextMenuActionRow(
                             title = "Uninstall",

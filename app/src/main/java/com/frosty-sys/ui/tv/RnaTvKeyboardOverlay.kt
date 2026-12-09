@@ -12,6 +12,11 @@ import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -21,8 +26,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +47,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -1792,17 +1801,57 @@ private fun KeyboardTopBarPill(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val highlighted = isFocused || isDpadSelected
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val highlighted = isFocused || isDpadSelected || isHovered
+    val disableAnim = TvPerformanceMode.animationsDisabled
+
+    val scale by animateFloatAsState(
+        targetValue = if (highlighted) 1.07f else 1f,
+        animationSpec = if (disableAnim) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "kb_pill_scale"
+    )
+    val liftPx by animateFloatAsState(
+        targetValue = if (highlighted) -3f else 0f,
+        animationSpec = if (disableAnim) tween(0) else tween(120),
+        label = "kb_pill_lift"
+    )
+    val targetBg = when {
+        highlighted -> Color.White
+        isActive -> Color(0xFF3B82F6).copy(alpha = 0.35f)
+        else -> Color.Transparent
+    }
+    val bgColor by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = if (disableAnim) tween(0) else tween(120),
+        label = "kb_pill_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (highlighted) Color(0xFF111827) else Color.White,
+        animationSpec = if (disableAnim) tween(0) else tween(110),
+        label = "kb_pill_fg"
+    )
+
     Row(
         modifier = Modifier
+            .zIndex(if (highlighted) 2f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationY = liftPx
+            }
             .clip(RoundedCornerShape(10.dp))
-            .background(
-                when {
-                    highlighted -> Color.White
-                    isActive -> Color(0xFF3B82F6).copy(alpha = 0.35f)
-                    else -> Color.Transparent
+            .background(bgColor)
+            .then(
+                if (highlighted) {
+                    Modifier.border(1.5.dp, Color(0xFF7DD3FC), RoundedCornerShape(10.dp))
+                } else {
+                    Modifier
                 }
             )
+            .hoverable(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .focusable(interactionSource = interactionSource)
             .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1813,12 +1862,12 @@ private fun KeyboardTopBarPill(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (highlighted) Color(0xFF111827) else Color.White,
+            tint = contentColor,
             modifier = Modifier.size(16.dp)
         )
         Text(
             text = label,
-            color = if (highlighted) Color(0xFF111827) else Color.White,
+            color = contentColor,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -1837,18 +1886,57 @@ private fun KeyboardVoiceCircleButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val highlighted = isFocused || isDpadSelected
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val highlighted = isFocused || isDpadSelected || isHovered
+    val disableAnim = TvPerformanceMode.animationsDisabled
+
+    val scale by animateFloatAsState(
+        targetValue = if (highlighted) 1.09f else 1f,
+        animationSpec = if (disableAnim) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "kb_voice_scale"
+    )
+    val liftPx by animateFloatAsState(
+        targetValue = if (highlighted) -3f else 0f,
+        animationSpec = if (disableAnim) tween(0) else tween(120),
+        label = "kb_voice_lift"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            highlighted -> Color.White
+            isActive -> activeColor
+            else -> Color(0xFF33353A)
+        },
+        animationSpec = if (disableAnim) tween(0) else tween(120),
+        label = "kb_voice_bg"
+    )
+    val fgColor by animateColorAsState(
+        targetValue = if (highlighted || isActive) Color(0xFF111827) else Color.White,
+        animationSpec = if (disableAnim) tween(0) else tween(110),
+        label = "kb_voice_fg"
+    )
+
     Row(
         modifier = Modifier
+            .zIndex(if (highlighted) 2f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationY = liftPx
+            }
             .height(32.dp)
             .clip(CircleShape)
-            .background(
-                when {
-                    highlighted -> Color.White
-                    isActive -> activeColor
-                    else -> Color(0xFF33353A)
+            .background(bgColor)
+            .then(
+                if (highlighted) {
+                    Modifier.border(1.5.dp, Color(0xFF7DD3FC), CircleShape)
+                } else {
+                    Modifier
                 }
             )
+            .hoverable(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .focusable(interactionSource = interactionSource)
             .padding(horizontal = if (label != null) 10.dp else 8.dp)
@@ -1859,13 +1947,13 @@ private fun KeyboardVoiceCircleButton(
         Icon(
             imageVector = icon,
             contentDescription = label ?: "Voice input",
-            tint = if (highlighted || isActive) Color(0xFF111827) else Color.White,
+            tint = fgColor,
             modifier = Modifier.size(16.dp)
         )
         if (label != null) {
             Text(
                 text = label,
-                color = if (highlighted || isActive) Color(0xFF111827) else Color.White,
+                color = fgColor,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -1890,27 +1978,66 @@ private fun TvKeyButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val highlighted = isFocused || isDpadSelected
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val highlighted = isFocused || isDpadSelected || isHovered
+    val disableAnim = TvPerformanceMode.animationsDisabled
 
     val shape = if (isPill) CircleShape else RoundedCornerShape(8.dp)
-    val bgColor = when {
+    val scale by animateFloatAsState(
+        targetValue = if (highlighted) 1.09f else 1f,
+        animationSpec = if (disableAnim) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "kb_key_scale"
+    )
+    val liftPx by animateFloatAsState(
+        targetValue = if (highlighted) -4f else 0f,
+        animationSpec = if (disableAnim) tween(0) else tween(110),
+        label = "kb_key_lift"
+    )
+    val targetBg = when {
         highlighted -> Color.White
         isPrimaryAccent -> Color(0xFFA8C7FA)
         isToggled -> Color(0xFF4B5563)
         isActionKey -> Color(0xFF3C4043)
         else -> Color(0xFF303236)
     }
-    val contentColor = when {
+    val targetContent = when {
         highlighted -> Color(0xFF111827)
         isPrimaryAccent -> Color(0xFF0B192C)
         else -> Color.White
     }
+    val bgColor by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = if (disableAnim) tween(0) else tween(110),
+        label = "kb_key_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = targetContent,
+        animationSpec = if (disableAnim) tween(0) else tween(100),
+        label = "kb_key_fg"
+    )
 
     Box(
         modifier = modifier
+            .zIndex(if (highlighted) 3f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationY = liftPx
+            }
             .height(height)
             .clip(shape)
             .background(bgColor)
+            .then(
+                if (highlighted) {
+                    Modifier.border(1.5.dp, Color(0xFF7DD3FC), shape)
+                } else {
+                    Modifier
+                }
+            )
+            .hoverable(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .focusable(interactionSource = interactionSource),
         contentAlignment = Alignment.Center

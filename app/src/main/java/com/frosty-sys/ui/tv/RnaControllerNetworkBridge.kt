@@ -88,6 +88,26 @@ data class TvExportedAppInfo(
 
 typealias ExportedTvAppInfo = TvExportedAppInfo
 
+data class TvAdbBridgeStatus(
+    val reachable: Boolean = false,
+    val bridgeAllowed: Boolean = false,
+    val tvAdbConnected: Boolean = false,
+    val tvAdbHost: String = "",
+    val tvAdbPort: Int = 5555,
+    val tvModel: String = "",
+    val tvAndroidVersion: String = "",
+    val message: String = ""
+)
+
+data class BridgeTvAppInfo(
+    val packageName: String,
+    val label: String,
+    val versionName: String,
+    val versionCode: Long,
+    val isSystem: Boolean,
+    val isEnabled: Boolean
+)
+
 /**
  * Full Xbox Wireless Controller state for a single controller slot (Slot 1 or Slot 2).
  * Maps every physical Xbox button & analog axis to Android's official InputDevice constants:
@@ -765,6 +785,207 @@ object RnaControllerNetworkBridge {
                     writer.println(JSONObject().apply { put("status", "OK") }.toString())
                 }
 
+                "ADB_BRIDGE_STATUS" -> {
+                    val ctx = appContextRef?.get()
+                    val snap = RnaAdbEngine.connectionState.value
+                    val allowed = RnaAdbEngine.isMobileBridgeAllowed(ctx)
+                    val connected = RnaAdbEngine.isConnected
+                    writer.println(JSONObject().apply {
+                        put("status", "OK")
+                        put("bridgeAllowed", allowed)
+                        put("tvAdbConnected", connected)
+                        put("tvAdbHost", snap.host)
+                        put("tvAdbPort", snap.port)
+                        put("tvModel", android.os.Build.MODEL.orEmpty())
+                        put("tvAndroidVersion", "Android ${android.os.Build.VERSION.RELEASE.orEmpty()} (API ${android.os.Build.VERSION.SDK_INT})")
+                        put("message", snap.statusMessage)
+                    }.toString())
+                }
+
+                "ADB_BRIDGE_EXEC" -> {
+                    val ctx = appContextRef?.get()
+                    val command = req.optString("command").trim()
+                    if (!RnaAdbEngine.isMobileBridgeAllowed(ctx)) {
+                        writer.println(JSONObject().apply {
+                            put("status", "ERROR")
+                            put("error", "TV ADB Bridge is disabled in RNA ADB → Advanced on TV.")
+                        }.toString())
+                    } else if (!RnaAdbEngine.isConnected) {
+                        writer.println(JSONObject().apply {
+                            put("status", "ERROR")
+                            put("error", "RNA ADB on TV is not connected yet. Open the ADB app on TV or switch to Direct Phone ADB.")
+                        }.toString())
+                    } else {
+                        val res = kotlinx.coroutines.runBlocking {
+                            RnaAdbEngine.executeShell(command, timeoutMs = 25_000L)
+                        }
+                        writer.println(JSONObject().apply {
+                            put("status", if (res.success) "OK" else "ERROR")
+                            put("output", res.output)
+                            put("error", res.error)
+                        }.toString())
+                    }
+                }
+
+                "ADB_BRIDGE_LIST_APPS" -> {
+                    val ctx = appContextRef?.get()
+                    val arr = JSONArray()
+                    if (ctx != null) {
+                        runCatching {
+                            val pm = ctx.packageManager
+                            @Suppress("DEPRECATION")
+                            val pkgs = pm.getInstalledPackages(android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS)
+                            pkgs.forEach { pkg ->
+                                val ai = pkg.applicationInfo ?: return@forEach
+                                val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg.packageName)
+                                val isSystem = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                                val vCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                                    pkg.longVersionCode
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    pkg.versionCode.toLong()
+                                }
+                                arr.put(JSONObject().apply {
+                                    put("packageName", pkg.packageName)
+                                    put("label", label)
+                                    put("versionName", pkg.versionName.orEmpty())
+                                    put("versionCode", vCode)
+                                    put("isSystem", isSystem)
+                                    put("isEnabled", ai.enabled)
+                                })
+                            }
+                        }
+                    }
+                    writer.println(JSONObject().apply {
+                        put("status", "OK")
+                        put("apps", arr)
+                    }.toString())
+                }
+
+                "ADB_BRIDGE_APP_ACTION" -> {
+                    val ctx = appContextRef?.get()
+                    val pkg = req.optString("packageName").trim()
+                    val action = req.optString("action").trim()
+                    val isSystem = req.optBoolean("isSystem", false)
+                    if (!RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
+                        writer.println(JSONObject().apply {
+                            put("status", "ERROR")
+                            put("error", "TV ADB Bridge is not connected.")
+                        }.toString())
+                    } else {
+                        val res = kotlinx.coroutines.runBlocking {
+                            when (action) {
+                                "disable" -> RnaAdbEngine.disablePackage(pkg)
+                                "enable" -> RnaAdbEngine.enablePackage(pkg)
+                                "uninstall" -> RnaAdbEngine.uninstallPackage(pkg, isSystem)
+                                "force_stop" -> RnaAdbEngine.forceStopPackage(pkg)
+                                "clear_cache" -> RnaAdbEngine.clearPackageCache(pkg)
+                                "launch" -> RnaAdbEngine.launchPackage(pkg)
+                                else -> AdbCommandResult(false, "", "Unknown app action: $action")
+                            }
+                        }
+                        writer.println(JSONObject().apply {
+                            put("status", if (res.success) "OK" else "ERROR")
+                            put("output", res.output)
+                            put("error", res.error)
+                        }.toString())
+                    }
+                }
+
+                "ADB_BRIDGE_SCREENSHOT" -> {
+                    val ctx = appContextRef?.get()
+                    if (!RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
+                        writer.println(JSONObject().apply {
+                            put("status", "ERROR")
+                            put("error", "TV ADB Bridge is not connected.")
+                        }.toString())
+                    } else {
+                        val png = kotlinx.coroutines.runBlocking { RnaAdbEngine.captureScreenshotPng() }
+                        if (png != null && png.isNotEmpty()) {
+                            val b64 = Base64.encodeToString(png, Base64.NO_WRAP)
+                            writer.println(JSONObject().apply {
+                                put("status", "OK")
+                                put("pngBase64", b64)
+                            }.toString())
+                        } else {
+                            writer.println(JSONObject().apply {
+                                put("status", "ERROR")
+                                put("error", "Failed to capture screenshot via TV ADB.")
+                            }.toString())
+                        }
+                    }
+                }
+
+                "ADB_BRIDGE_PUSH_FILE" -> {
+                    val ctx = appContextRef?.get()
+                    val rawName = req.optString("fileName").ifBlank { "rna_file_${System.currentTimeMillis()}" }
+                    val safeName = rawName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
+                    val totalSize = req.optLong("totalSize", 0L)
+                    val autoInstallApk = req.optBoolean("autoInstallApk", false)
+                    if (ctx == null || totalSize <= 0L || totalSize > 512L * 1024L * 1024L) {
+                        writer.println(JSONObject().apply {
+                            put("status", "ERROR")
+                            put("error", "Invalid file transfer parameters.")
+                        }.toString())
+                    } else {
+                        client.soTimeout = 120_000
+                        writer.println(JSONObject().apply { put("status", "READY") }.toString())
+                        val dlDir = if (autoInstallApk) {
+                            java.io.File(ctx.cacheDir, "adb_bridge_apks").apply { mkdirs() }
+                        } else {
+                            (android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                                ?: java.io.File(ctx.filesDir, "received_files")).apply { mkdirs() }
+                        }
+                        val outFile = java.io.File(dlDir, safeName)
+                        var received = 0L
+                        val rawIn = client.getInputStream()
+                        java.io.FileOutputStream(outFile).use { fos ->
+                            val buf = ByteArray(32 * 1024)
+                            while (received < totalSize) {
+                                val toRead = minOf(buf.size.toLong(), totalSize - received).toInt()
+                                val n = rawIn.read(buf, 0, toRead)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                                received += n
+                            }
+                            fos.flush()
+                        }
+                        if (received < totalSize) {
+                            runCatching { outFile.delete() }
+                            writer.println(JSONObject().apply {
+                                put("status", "ERROR")
+                                put("error", "Incomplete file transfer ($received / $totalSize bytes).")
+                            }.toString())
+                        } else if (autoInstallApk) {
+                            val installRes = if (RnaAdbEngine.isConnected && RnaAdbEngine.isMobileBridgeAllowed(ctx)) {
+                                kotlinx.coroutines.runBlocking { RnaAdbEngine.installApkFile(outFile) }
+                            } else {
+                                mainHandler.post {
+                                    runCatching { promptInstallApkFile(ctx, outFile) }
+                                }
+                                AdbCommandResult(true, "Opened TV Package Installer for $safeName")
+                            }
+                            writer.println(JSONObject().apply {
+                                put("status", if (installRes.success) "OK" else "ERROR")
+                                put("output", installRes.output.ifBlank { "Installed $safeName" })
+                                put("error", installRes.error)
+                            }.toString())
+                        } else {
+                            mainHandler.post {
+                                android.widget.Toast.makeText(
+                                    ctx,
+                                    "Received file from phone: Downloads/$safeName",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            writer.println(JSONObject().apply {
+                                put("status", "OK")
+                                put("output", "Saved to TV Downloads/$safeName")
+                            }.toString())
+                        }
+                    }
+                }
+
                 "DISCONNECT" -> {
                     val deviceId = req.optString("deviceId")
                     disconnectController(deviceId)
@@ -1069,6 +1290,14 @@ object RnaControllerNetworkBridge {
         source: Int = InputDevice.SOURCE_DPAD or InputDevice.SOURCE_KEYBOARD,
         deviceId: Int = -1
     ) {
+        val ctx = appContextRef?.get()
+        // 0. If user enabled ADB Remote Input in RNA ADB → Advanced and ADB is connected,
+        //    inject genuine system-level `input keyevent` via ADB (bypasses Accessibility Service & IME!)
+        if (RnaAdbEngine.isAdbRemoteInputEnabled(ctx) && RnaAdbEngine.isConnected) {
+            RnaAdbEngine.fireAndForgetShellAsync("input keyevent $keyCode")
+            return
+        }
+
         val fgAct: Activity? = activeForegroundActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
         val now = SystemClock.uptimeMillis()
         val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0, deviceId, 0, KeyEvent.FLAG_FROM_SYSTEM, source)
@@ -1187,6 +1416,11 @@ object RnaControllerNetworkBridge {
 
     fun injectRemoteTextIfTextBoxOpen(text: String): Boolean {
         if (text.isEmpty()) return false
+        val ctx = appContextRef?.get()
+        if (RnaAdbEngine.isAdbKeyboardImeEnabled(ctx) && RnaAdbEngine.isConnected) {
+            scope.launch { RnaAdbEngine.sendInputText(text) }
+            return true
+        }
         var wasHandled = false
         mainHandler.post {
             // 0. Check if RNA Keyboard IME has an active input connection
@@ -2653,9 +2887,203 @@ object RnaControllerNetworkBridge {
     }
 
     fun sendRemoteCommandFromPhone(cmd: String, arg: String = "") {
+        // If Phone has Direct ADB connected and user prefers ADB Remote input, execute authentic ADB keyevents directly!
+        val ctx = appContextRef?.get()
+        if (RnaAdbEngine.isConnected && !RnaAdbEngine.connectionState.value.isLocalTvSession &&
+            (ctx == null || RnaAdbEngine.isMobileRemoteUsingAdb(ctx))
+        ) {
+            val mappedKey = when (cmd) {
+                "DPAD_UP" -> KeyEvent.KEYCODE_DPAD_UP
+                "DPAD_DOWN" -> KeyEvent.KEYCODE_DPAD_DOWN
+                "DPAD_LEFT" -> KeyEvent.KEYCODE_DPAD_LEFT
+                "DPAD_RIGHT" -> KeyEvent.KEYCODE_DPAD_RIGHT
+                "DPAD_OK" -> KeyEvent.KEYCODE_DPAD_CENTER
+                "BACK" -> KeyEvent.KEYCODE_BACK
+                "HOME" -> KeyEvent.KEYCODE_HOME
+                else -> null
+            }
+            if (mappedKey != null) {
+                RnaAdbEngine.fireAndForgetShellAsync("input keyevent $mappedKey")
+                return
+            }
+        }
         val tvIp = activePhoneTvIp.ifBlank { "127.0.0.1" }
         val devId = activePhoneDeviceId.ifBlank { "rna_phone_local" }
         sendPhoneRemoteCommand(tvIp, devId, cmd, arg)
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════════
+    // PHONE-SIDE RNA TV ADB BRIDGE CLIENT METHODS
+    // ══════════════════════════════════════════════════════════════════════════════
+
+    private suspend fun sendPhoneBridgeRequest(
+        tvIp: String,
+        payload: JSONObject,
+        timeoutMs: Int = 25_000
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        if (tvIp.isBlank()) return@withContext null
+        var sock: Socket? = null
+        try {
+            sock = Socket()
+            sock.connect(InetSocketAddress(tvIp.trim(), TCP_PORT), 4_000)
+            sock.soTimeout = timeoutMs
+            val writer = PrintWriter(sock.getOutputStream(), true)
+            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+            writer.println(payload.toString())
+            val respLine = reader.readLine()?.trim() ?: return@withContext null
+            JSONObject(respLine)
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { sock?.close() }
+        }
+    }
+
+    suspend fun queryTvAdbBridgeStatus(tvIp: String): TvAdbBridgeStatus {
+        val resp = sendPhoneBridgeRequest(
+            tvIp = tvIp,
+            payload = JSONObject().put("type", "ADB_BRIDGE_STATUS"),
+            timeoutMs = 5_000
+        ) ?: return TvAdbBridgeStatus(reachable = false, message = "TV RNA app not reachable on $tvIp")
+        return TvAdbBridgeStatus(
+            reachable = resp.optString("status") == "OK",
+            bridgeAllowed = resp.optBoolean("bridgeAllowed", false),
+            tvAdbConnected = resp.optBoolean("tvAdbConnected", false),
+            tvAdbHost = resp.optString("tvAdbHost"),
+            tvAdbPort = resp.optInt("tvAdbPort", 5555),
+            tvModel = resp.optString("tvModel"),
+            tvAndroidVersion = resp.optString("tvAndroidVersion"),
+            message = resp.optString("message")
+        )
+    }
+
+    suspend fun executeTvAdbBridgeShell(tvIp: String, command: String): AdbCommandResult {
+        val resp = sendPhoneBridgeRequest(
+            tvIp = tvIp,
+            payload = JSONObject().apply {
+                put("type", "ADB_BRIDGE_EXEC")
+                put("command", command)
+            },
+            timeoutMs = 30_000
+        ) ?: return AdbCommandResult(false, "", "Could not reach RNA TV Bridge on $tvIp")
+        val ok = resp.optString("status") == "OK"
+        return AdbCommandResult(
+            success = ok,
+            output = resp.optString("output"),
+            error = resp.optString("error")
+        )
+    }
+
+    suspend fun fetchTvAppsViaBridge(tvIp: String): List<BridgeTvAppInfo> {
+        val resp = sendPhoneBridgeRequest(
+            tvIp = tvIp,
+            payload = JSONObject().put("type", "ADB_BRIDGE_LIST_APPS"),
+            timeoutMs = 15_000
+        ) ?: return emptyList()
+        val arr = resp.optJSONArray("apps") ?: return emptyList()
+        val list = ArrayList<BridgeTvAppInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            list.add(
+                BridgeTvAppInfo(
+                    packageName = obj.optString("packageName"),
+                    label = obj.optString("label").ifBlank { obj.optString("packageName") },
+                    versionName = obj.optString("versionName"),
+                    versionCode = obj.optLong("versionCode", 0L),
+                    isSystem = obj.optBoolean("isSystem", false),
+                    isEnabled = obj.optBoolean("isEnabled", true)
+                )
+            )
+        }
+        return list.sortedBy { it.label.lowercase() }
+    }
+
+    suspend fun performTvAppActionViaBridge(
+        tvIp: String,
+        packageName: String,
+        action: String,
+        isSystem: Boolean
+    ): AdbCommandResult {
+        val resp = sendPhoneBridgeRequest(
+            tvIp = tvIp,
+            payload = JSONObject().apply {
+                put("type", "ADB_BRIDGE_APP_ACTION")
+                put("packageName", packageName)
+                put("action", action)
+                put("isSystem", isSystem)
+            },
+            timeoutMs = 20_000
+        ) ?: return AdbCommandResult(false, "", "Could not reach RNA TV Bridge on $tvIp")
+        val ok = resp.optString("status") == "OK"
+        return AdbCommandResult(ok, resp.optString("output"), resp.optString("error"))
+    }
+
+    suspend fun captureTvScreenshotViaBridge(tvIp: String): ByteArray? {
+        val resp = sendPhoneBridgeRequest(
+            tvIp = tvIp,
+            payload = JSONObject().put("type", "ADB_BRIDGE_SCREENSHOT"),
+            timeoutMs = 25_000
+        ) ?: return null
+        if (resp.optString("status") != "OK") return null
+        val b64 = resp.optString("pngBase64")
+        if (b64.isBlank()) return null
+        return runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+    }
+
+    suspend fun pushFileToTvViaBridge(
+        tvIp: String,
+        fileName: String,
+        inputStream: java.io.InputStream,
+        totalBytes: Long,
+        autoInstallApk: Boolean,
+        onProgress: ((Float) -> Unit)? = null
+    ): AdbCommandResult = withContext(Dispatchers.IO) {
+        if (tvIp.isBlank() || totalBytes <= 0L) {
+            return@withContext AdbCommandResult(false, "", "Invalid TV IP or empty file")
+        }
+        var sock: Socket? = null
+        try {
+            sock = Socket()
+            sock.connect(InetSocketAddress(tvIp.trim(), TCP_PORT), 5_000)
+            sock.soTimeout = 120_000
+            val out = sock.getOutputStream()
+            val header = JSONObject().apply {
+                put("type", "ADB_BRIDGE_PUSH_FILE")
+                put("fileName", fileName)
+                put("totalSize", totalBytes)
+                put("autoInstallApk", autoInstallApk)
+            }.toString() + "\n"
+            out.write(header.toByteArray(Charsets.UTF_8))
+            out.flush()
+
+            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+            val readyLine = reader.readLine()?.trim() ?: return@withContext AdbCommandResult(false, "", "TV did not accept file transfer")
+            val readyJson = JSONObject(readyLine)
+            if (readyJson.optString("status") != "READY") {
+                return@withContext AdbCommandResult(false, "", readyJson.optString("error", "TV rejected file transfer"))
+            }
+
+            val buf = ByteArray(32 * 1024)
+            var sent = 0L
+            while (sent < totalBytes) {
+                val n = inputStream.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                sent += n
+                onProgress?.invoke((sent.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.95f))
+            }
+            out.flush()
+
+            val finalLine = reader.readLine()?.trim() ?: return@withContext AdbCommandResult(false, "", "No completion response from TV")
+            val finalJson = JSONObject(finalLine)
+            onProgress?.invoke(1f)
+            val ok = finalJson.optString("status") == "OK"
+            AdbCommandResult(ok, finalJson.optString("output"), finalJson.optString("error"))
+        } catch (e: Exception) {
+            AdbCommandResult(false, "", e.message ?: "Bridge file transfer failed")
+        } finally {
+            runCatching { sock?.close() }
+        }
     }
 
     fun sendVolumeSliderFromPhone(volumePercent: Int) {
@@ -2670,6 +3098,13 @@ object RnaControllerNetworkBridge {
 
     fun sendTextToTvOpenTextBox(text: String) {
         if (text.isEmpty()) return
+        val ctx = appContextRef?.get()
+        if (RnaAdbEngine.isConnected && !RnaAdbEngine.connectionState.value.isLocalTvSession &&
+            (ctx == null || RnaAdbEngine.isMobileRemoteUsingAdb(ctx))
+        ) {
+            scope.launch { RnaAdbEngine.sendInputText(text) }
+            return
+        }
         val tvIp = activePhoneTvIp.ifBlank { "127.0.0.1" }
         val devId = activePhoneDeviceId.ifBlank { "rna_phone_local" }
         sendPhoneTcpControlPacket(

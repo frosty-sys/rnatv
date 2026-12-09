@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Wifi
@@ -133,7 +134,7 @@ import kotlin.math.abs
 private const val MOBILE_CONTROLLER_PREFS = "rna_controller_prefs"
 private const val MOBILE_PREF_XBOX_PPSSPP = "rna_xbox_ppsspp_mode_v1"
 
-private data class MobilePalette(
+internal data class MobilePalette(
     val canvas: Color,
     val surface: Color,
     val surfaceElevated: Color,
@@ -198,6 +199,7 @@ fun MobileCompanionScreen(
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Home, 1 = Updates, 2 = Settings
     var showRemoteModal by remember { mutableStateOf(false) }
+    var showMobileAdbScreen by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showFontPickerDialog by remember { mutableStateOf(false) }
 
@@ -363,6 +365,7 @@ fun MobileCompanionScreen(
                         ppssppDefault = ppssppDefault,
                         pspSimpleUiOnPpsspp = pspSimpleUiOnPpsspp,
                         onLaunchRemote = { showRemoteModal = true },
+                        onOpenAdbSettings = { showMobileAdbScreen = true },
                         onEditName = { showRenameDialog = true },
                         onDisconnect = {
                             RnaControllerNetworkBridge.disconnectPhoneFromTv()
@@ -477,6 +480,15 @@ fun MobileCompanionScreen(
                 )
                 joystickSensitivity = RnaControllerNetworkBridge.getSavedJoystickSensitivity(controllerPrefs)
             }
+        )
+    }
+
+    if (showMobileAdbScreen) {
+        MobileAdbScreen(
+            palette = palette,
+            savedTvIp = savedTvIp,
+            isTvCompanionConnected = isConnected,
+            onClose = { showMobileAdbScreen = false }
         )
     }
 
@@ -665,6 +677,7 @@ private fun MobileHomeTab(
     ppssppDefault: Boolean,
     pspSimpleUiOnPpsspp: Boolean,
     onLaunchRemote: () -> Unit,
+    onOpenAdbSettings: () -> Unit,
     onEditName: () -> Unit,
     onDisconnect: () -> Unit
 ) {
@@ -785,6 +798,60 @@ private fun MobileHomeTab(
                         }
                     }
                 }
+            }
+        }
+
+        // Single Compact ADB Settings Button (right below Launch Remote & above Paired Device / Rename card)
+        Surface(
+            onClick = onOpenAdbSettings,
+            shape = RoundedCornerShape(18.dp),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .testTag("mobile_open_adb_settings_btn")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Terminal,
+                            contentDescription = "ADB Settings",
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = "ADB Settings",
+                        color = palette.textPrimary,
+                        fontFamily = BodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                }
+
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
 
