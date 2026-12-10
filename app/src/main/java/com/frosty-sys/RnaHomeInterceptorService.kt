@@ -22,13 +22,25 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.frostysys.ui.theme.MyApplicationTheme
+import com.frostysys.ui.tv.RnaAdbEngine
 import com.frostysys.ui.tv.RnaAgentGlowAndHudOverlay
 import com.frostysys.ui.tv.RnaAutonomousAgentController
+import com.frostysys.ui.tv.RnaCursorDesign
 import com.frostysys.ui.tv.TvPerformanceMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.abs
@@ -191,12 +203,38 @@ class RnaHomeInterceptorService : AccessibilityService() {
     private var agentOverlayLayoutParams: WindowManager.LayoutParams? = null
     private var isOverlayKeyboardInputVisible: Boolean = false
 
+    // Service coroutine scope for screenshots, screen recording observer, and ADB fallbacks
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // System-wide Universal Mouse Cursor Overlay (uses exact RNA Browser cursor design)
+    private var cursorOverlayComposeView: ComposeView? = null
+    private var cursorOverlayLifecycleOwner: ServiceComposeLifecycleOwner? = null
+    private val universalCursorState = mutableStateOf(UniversalCursorUiState())
+    private var universalCursorActive: Boolean = false
+    private var universalCursorSpeedMultiplier: Float = 1.2f
+    private var cursorMoveKeyCode: Int = 0
+    private var cursorMoveStartMs: Long = 0L
+    private var lastDpadTapKeyCode: Int = 0
+    private var lastDpadTapTimeMs: Long = 0L
+    private var lastDpadDownTimeMs: Long = 0L
+    private var cursorMoveRunnable: Runnable? = null
+
+    // System-wide Screen Recording Confirmation Popup + Top-Left Red Timer Badge
+    private var recordConfirmComposeView: ComposeView? = null
+    private var recordConfirmLifecycleOwner: ServiceComposeLifecycleOwner? = null
+    private var recordTimerComposeView: ComposeView? = null
+    private var recordTimerLifecycleOwner: ServiceComposeLifecycleOwner? = null
+    private var ignoreNextBackUpAfterOverlayDismiss: Boolean = false
+    private var adbRamGuardJob: kotlinx.coroutines.Job? = null
+    private var lastStockLauncherAdbKillMs: Long = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         wireAutonomousAgentHooks()
         syncSystemAgentOverlayWindow()
+        observeScreenRecordingOverlay()
         registerUsbBootAutoBackReceiver()
         registerScreenOnTriggerReceiver()
 
@@ -208,6 +246,18 @@ class RnaHomeInterceptorService : AccessibilityService() {
                     fromAccessibilityService = true
                 )
             }, 1100L)
+        }
+    }
+
+    private fun observeScreenRecordingOverlay() {
+        serviceScope.launch {
+            RnaScreenRecorderManager.state.collectLatest { recState ->
+                if (recState.isRecording && recState.showTimerBadge) {
+                    showRecordingTimerOverlay()
+                } else {
+                    removeRecordingTimerOverlay()
+                }
+            }
         }
     }
 
@@ -1096,6 +1146,34 @@ class RnaHomeInterceptorService : AccessibilityService() {
                         com.frostysys.ui.tv.RnaTriggersExecutor.executeTriggersForAppOpened(this, pkgName)
                     }
                 }
+
+                // Real ADB Strict RAM Guard:
+                // - When RNA is open -> ONLY RNA stays running (kills all other apps + stock TV launcher).
+                // - When another app is open -> ONLY RNA + that active app stay running (kills all other apps + stock TV launcher).
+                if (pkgName != previousPkg && !isStockTvLauncherPackage(pkgName) && RnaAdbEngine.isConnected) {
+                    if (com.frostysys.ui.tv.TvResourceOptimizer.isAutoKillBackgroundEnabled(this)) {
+                        val activePkgToKeep = if (pkgName == packageName) null else pkgName
+                        adbRamGuardJob?.cancel()
+                        adbRamGuardJob = serviceScope.launch {
+                            kotlinx.coroutines.delay(1_100L)
+                            com.frostysys.ui.tv.TvResourceOptimizer.killUnusedAppsViaAdb(
+                                context = this@RnaHomeInterceptorService,
+                                activeForegroundPackage = activePkgToKeep,
+                                trimCaches = false,
+                                tryAutoConnect = false
+                            )
+                        }
+                    } else if (interceptHomeEnabled && pkgName == packageName) {
+                        // Even without full RAM guard, kill the useless stock Android TV launcher when RNA is default
+                        val nowKill = SystemClock.elapsedRealtime()
+                        if (nowKill - lastStockLauncherAdbKillMs > 10_000L) {
+                            lastStockLauncherAdbKillMs = nowKill
+                            serviceScope.launch(Dispatchers.IO) {
+                                RnaAdbEngine.killStockLaunchersViaAdb(this@RnaHomeInterceptorService)
+                            }
+                        }
+                    }
+                }
             }
 
             // Automatically check for the Android TV stock launcher app whenever "Set RNA. TV as Default Launcher"
@@ -1105,6 +1183,12 @@ class RnaHomeInterceptorService : AccessibilityService() {
                 if (now - lastStockLauncherInterceptElapsedMs > 220L) {
                     lastStockLauncherInterceptElapsedMs = now
                     launchRnaTvHome()
+                    if (RnaAdbEngine.isConnected && now - lastStockLauncherAdbKillMs > 3_000L) {
+                        lastStockLauncherAdbKillMs = now
+                        serviceScope.launch(Dispatchers.IO) {
+                            RnaAdbEngine.killStockLaunchersViaAdb(this@RnaHomeInterceptorService)
+                        }
+                    }
                 }
                 return
             }
@@ -1183,6 +1267,55 @@ class RnaHomeInterceptorService : AccessibilityService() {
                     }
                 }
                 return true
+            }
+        }
+
+        // Consume trailing ACTION_UP after Back dismissed our Universal Cursor or Recording Popup
+        if (ignoreNextBackUpAfterOverlayDismiss && event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                ignoreNextBackUpAfterOverlayDismiss = false
+                clearPendingGestureStateForKey(KeyEvent.KEYCODE_BACK)
+            }
+            return true
+        }
+
+        // 1B. Screen Recording Confirmation Popup: let Back dismiss cleanly, D-pad & OK route directly to popup window
+        if (recordConfirmComposeView != null) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    ignoreNextBackUpAfterOverlayDismiss = true
+                    clearPendingGestureStateForKey(KeyEvent.KEYCODE_BACK)
+                    mainHandler.post { dismissScreenRecordingConfirmPopup() }
+                }
+                return true
+            }
+            return false
+        }
+
+        // 1C. Universal Mouse Cursor Mode (active over ALL apps)
+        if (universalCursorActive) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_BACK -> {
+                    // Always dismiss the Universal Mouse Cursor on Back — even if Back itself was remapped to open it!
+                    clearPendingGestureStateForKey(KeyEvent.KEYCODE_BACK)
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        ignoreNextBackUpAfterOverlayDismiss = true
+                        mainHandler.post { dismissUniversalMouseCursor() }
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    handleUniversalCursorDpadEvent(event)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER -> {
+                    handleUniversalCursorClickEvent(event)
+                    return true
+                }
             }
         }
 
@@ -1350,6 +1483,19 @@ class RnaHomeInterceptorService : AccessibilityService() {
             }
             com.frostysys.ui.tv.RemappedKeyActionType.QUICK_APPS_TASKBAR -> {
                 launchTaskbarOverlayFromService()
+            }
+            com.frostysys.ui.tv.RemappedKeyActionType.UNIVERSAL_MOUSE_CURSOR -> {
+                if (universalCursorActive) {
+                    dismissUniversalMouseCursor()
+                } else {
+                    showUniversalMouseCursor()
+                }
+            }
+            com.frostysys.ui.tv.RemappedKeyActionType.TAKE_SCREENSHOT -> {
+                takeUniversalScreenshotToDownloads()
+            }
+            com.frostysys.ui.tv.RemappedKeyActionType.SCREEN_RECORDING -> {
+                handleScreenRecordingRemapTrigger()
             }
             com.frostysys.ui.tv.RemappedKeyActionType.OPEN_APP -> {
                 launchAppPackageFromService(gestureAction.targetPackage)
@@ -1610,6 +1756,444 @@ class RnaHomeInterceptorService : AccessibilityService() {
         runCatching { startActivity(intent) }
     }
 
+    // ══════════════════════════════════════════════════════════════════════════
+    // UNIVERSAL MOUSE CURSOR, SCREENSHOT TO DOWNLOADS, AND SCREEN RECORDING
+    // ══════════════════════════════════════════════════════════════════════════
+
+    private fun clearPendingGestureStateForKey(keyCode: Int) {
+        val st = keyGestureStates[keyCode] ?: return
+        st.longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        st.multiTapFinalizeRunnable?.let { mainHandler.removeCallbacks(it) }
+        st.longPressRunnable = null
+        st.multiTapFinalizeRunnable = null
+        st.tapCount = 0
+        st.longPressTriggered = false
+    }
+
+    private fun getDisplayBoundsPx(): Pair<Float, Float> {
+        val dm = resources.displayMetrics
+        return Pair(
+            dm.widthPixels.coerceAtLeast(640).toFloat(),
+            dm.heightPixels.coerceAtLeast(360).toFloat()
+        )
+    }
+
+    private fun showUniversalMouseCursor() {
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager).also { windowManager = it } ?: return
+        val webPrefs = getSharedPreferences(WebContainerActivity.PREFS_WEB_CONTROLS, Context.MODE_PRIVATE)
+        val cursorDesign = RnaCursorDesign.fromId(webPrefs.getString(WebContainerActivity.KEY_CURSOR_DESIGN, null))
+        universalCursorSpeedMultiplier = webPrefs.getFloat(WebContainerActivity.KEY_BROWSER_MOUSE_SPEED, 1.2f).coerceIn(0.6f, 2.5f)
+        val (w, h) = getDisplayBoundsPx()
+
+        universalCursorState.value = UniversalCursorUiState(
+            visible = true,
+            cursorDesign = cursorDesign,
+            x = w * 0.5f,
+            y = h * 0.5f,
+            isPressed = false,
+            scrollPulseLabel = ""
+        )
+        universalCursorActive = true
+        lastDpadTapKeyCode = 0
+        lastDpadTapTimeMs = 0L
+
+        if (cursorOverlayComposeView != null) {
+            cursorOverlayLifecycleOwner?.onResume()
+            return
+        }
+
+        val lifecycleOwner = ServiceComposeLifecycleOwner().apply {
+            onCreate()
+            onResume()
+        }
+        val composeView = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            lifecycleOwner.attachToView(this)
+            setContent {
+                MyApplicationTheme {
+                    RnaUniversalMouseCursorOverlay(state = universalCursorState.value)
+                }
+            }
+        }
+        val preferredType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this)) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            preferredType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        val added = try {
+            wm.addView(composeView, params)
+            true
+        } catch (_: Exception) {
+            try {
+                params.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                wm.addView(composeView, params)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        if (added) {
+            cursorOverlayComposeView = composeView
+            cursorOverlayLifecycleOwner = lifecycleOwner
+        } else {
+            lifecycleOwner.onDestroy()
+            universalCursorActive = false
+            universalCursorState.value = universalCursorState.value.copy(visible = false)
+        }
+    }
+
+    private fun dismissUniversalMouseCursor() {
+        stopUniversalCursorMovement()
+        universalCursorActive = false
+        universalCursorState.value = universalCursorState.value.copy(visible = false, isPressed = false)
+        val view = cursorOverlayComposeView ?: return
+        cursorOverlayLifecycleOwner?.onPause()
+        runCatching { windowManager?.removeView(view) }
+        cursorOverlayLifecycleOwner?.onDestroy()
+        cursorOverlayComposeView = null
+        cursorOverlayLifecycleOwner = null
+    }
+
+    private fun stopUniversalCursorMovement() {
+        cursorMoveRunnable?.let { mainHandler.removeCallbacks(it) }
+        cursorMoveRunnable = null
+        cursorMoveKeyCode = 0
+    }
+
+    private fun handleUniversalCursorDpadEvent(event: KeyEvent) {
+        val keyCode = event.keyCode
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    val now = SystemClock.uptimeMillis()
+                    lastDpadDownTimeMs = now
+                    // Double-click same D-pad direction within 340ms -> smooth directional scroll!
+                    if (keyCode == lastDpadTapKeyCode && (now - lastDpadTapTimeMs) <= 340L) {
+                        lastDpadTapKeyCode = 0
+                        lastDpadTapTimeMs = 0L
+                        stopUniversalCursorMovement()
+                        performUniversalCursorScroll(keyCode)
+                        return
+                    }
+                    startUniversalCursorMovement(keyCode)
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                val now = SystemClock.uptimeMillis()
+                val holdDuration = now - lastDpadDownTimeMs
+                if (cursorMoveKeyCode == keyCode) {
+                    stopUniversalCursorMovement()
+                }
+                if (holdDuration < 260L) {
+                    lastDpadTapKeyCode = keyCode
+                    lastDpadTapTimeMs = now
+                } else {
+                    lastDpadTapKeyCode = 0
+                    lastDpadTapTimeMs = 0L
+                }
+            }
+        }
+    }
+
+    private fun startUniversalCursorMovement(keyCode: Int) {
+        stopUniversalCursorMovement()
+        cursorMoveKeyCode = keyCode
+        cursorMoveStartMs = SystemClock.uptimeMillis()
+
+        val (maxW, maxH) = getDisplayBoundsPx()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!universalCursorActive || cursorMoveKeyCode != keyCode) return
+                val heldMs = SystemClock.uptimeMillis() - cursorMoveStartMs
+                val accel = when {
+                    heldMs > 900L -> 2.7f
+                    heldMs > 450L -> 1.9f
+                    heldMs > 180L -> 1.35f
+                    else -> 1.0f
+                }
+                val step = 11.5f * universalCursorSpeedMultiplier * accel
+                val cur = universalCursorState.value
+                var nx = cur.x
+                var ny = cur.y
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> nx = (nx - step).coerceIn(4f, maxW - 4f)
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> nx = (nx + step).coerceIn(4f, maxW - 4f)
+                    KeyEvent.KEYCODE_DPAD_UP -> ny = (ny - step).coerceIn(4f, maxH - 4f)
+                    KeyEvent.KEYCODE_DPAD_DOWN -> ny = (ny + step).coerceIn(4f, maxH - 4f)
+                }
+                universalCursorState.value = cur.copy(x = nx, y = ny)
+                mainHandler.postDelayed(this, 16L)
+            }
+        }
+        cursorMoveRunnable = runnable
+        runnable.run()
+    }
+
+    private fun handleUniversalCursorClickEvent(event: KeyEvent) {
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    val cur = universalCursorState.value
+                    universalCursorState.value = cur.copy(isPressed = true)
+                    performUniversalCursorTap(cur.x, cur.y)
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                universalCursorState.value = universalCursorState.value.copy(isPressed = false)
+            }
+        }
+    }
+
+    private fun performUniversalCursorTap(x: Float, y: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val tapPath = Path().apply { moveTo(x, y) }
+            val stroke = GestureDescription.StrokeDescription(tapPath, 0L, 45L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            dispatchGesture(gesture, null, null)
+        } else if (RnaAdbEngine.isConnected) {
+            serviceScope.launch(Dispatchers.IO) {
+                RnaAdbEngine.executeShell("input tap ${x.toInt()} ${y.toInt()}")
+            }
+        }
+    }
+
+    private fun performUniversalCursorScroll(directionKeyCode: Int) {
+        val cur = universalCursorState.value
+        val (maxW, maxH) = getDisplayBoundsPx()
+        val cx = cur.x.coerceIn(maxW * 0.12f, maxW * 0.88f)
+        val cy = cur.y.coerceIn(maxH * 0.14f, maxH * 0.86f)
+        val vertDist = (maxH * 0.34f).coerceAtLeast(180f)
+        val horizDist = (maxW * 0.30f).coerceAtLeast(220f)
+
+        // Natural content scroll: double-click DOWN scrolls down (finger swipes UP), UP scrolls up (finger swipes DOWN), etc.
+        val (startX, startY, endX, endY, dirLabel) = when (directionKeyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> Quintuple(cx, (cy + vertDist * 0.45f).coerceAtMost(maxH - 40f), cx, (cy - vertDist * 0.55f).coerceAtLeast(40f), "DOWN")
+            KeyEvent.KEYCODE_DPAD_UP -> Quintuple(cx, (cy - vertDist * 0.45f).coerceAtLeast(40f), cx, (cy + vertDist * 0.55f).coerceAtMost(maxH - 40f), "UP")
+            KeyEvent.KEYCODE_DPAD_RIGHT -> Quintuple((cx + horizDist * 0.45f).coerceAtMost(maxW - 40f), cy, (cx - horizDist * 0.55f).coerceAtLeast(40f), cy, "RIGHT")
+            else -> Quintuple((cx - horizDist * 0.45f).coerceAtLeast(40f), cy, (cx + horizDist * 0.55f).coerceAtMost(maxW - 40f), cy, "LEFT")
+        }
+
+        universalCursorState.value = cur.copy(scrollPulseLabel = dirLabel)
+        mainHandler.postDelayed({
+            universalCursorState.value = universalCursorState.value.copy(scrollPulseLabel = "")
+        }, 240L)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val swipePath = Path().apply {
+                moveTo(startX, startY)
+                lineTo(endX, endY)
+            }
+            val stroke = GestureDescription.StrokeDescription(swipePath, 0L, 210L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            dispatchGesture(gesture, null, null)
+        } else if (RnaAdbEngine.isConnected) {
+            serviceScope.launch(Dispatchers.IO) {
+                RnaAdbEngine.executeShell("input swipe ${startX.toInt()} ${startY.toInt()} ${endX.toInt()} ${endY.toInt()} 200")
+            }
+        }
+    }
+
+    private data class Quintuple<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
+
+    private fun takeUniversalScreenshotToDownloads() {
+        serviceScope.launch {
+            // 1. Prefer AccessibilityService takeScreenshot on Android 11+ (saves cleanly to Downloads)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bmp = captureAccessibilityScreenshot()
+                if (bmp != null) {
+                    val pngBytes = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                        val bos = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
+                        bmp.recycle()
+                        bos.toByteArray()
+                    }
+                    val savedName = RnaScreenRecorderManager.savePngBytesToDownloads(this@RnaHomeInterceptorService, pngBytes)
+                    if (savedName != null) {
+                        RnaScreenRecorderManager.showToast(this@RnaHomeInterceptorService, "Screenshot saved to Downloads/$savedName")
+                        return@launch
+                    }
+                }
+            }
+            // 2. Fallback to ADB screencap if connected (works on Android 6.0+ too)
+            if (RnaAdbEngine.isConnected) {
+                val pngBytes = RnaAdbEngine.captureScreenshotPng()
+                if (pngBytes != null && pngBytes.isNotEmpty()) {
+                    val savedName = RnaScreenRecorderManager.savePngBytesToDownloads(this@RnaHomeInterceptorService, pngBytes)
+                    if (savedName != null) {
+                        RnaScreenRecorderManager.showToast(this@RnaHomeInterceptorService, "Screenshot saved to Downloads/$savedName")
+                        return@launch
+                    }
+                }
+            }
+            // 3. System global screenshot fallback on Android 9–10
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            } else {
+                RnaScreenRecorderManager.showToast(this@RnaHomeInterceptorService, "Connect ADB Tools to take screenshots on Android 6-8")
+            }
+        }
+    }
+
+    private fun handleScreenRecordingRemapTrigger() {
+        if (RnaScreenRecorderManager.isRecordingNow) {
+            RnaScreenRecorderManager.stopRecording(this)
+            return
+        }
+        if (recordConfirmComposeView != null) {
+            dismissScreenRecordingConfirmPopup()
+            return
+        }
+        showScreenRecordingConfirmPopup()
+    }
+
+    private fun showScreenRecordingConfirmPopup() {
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager).also { windowManager = it } ?: return
+        if (recordConfirmComposeView != null) return
+
+        val initialShowTimer = RnaScreenRecorderManager.getDefaultShowTimerBadge(this)
+        val lifecycleOwner = ServiceComposeLifecycleOwner().apply {
+            onCreate()
+            onResume()
+        }
+        val composeView = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            lifecycleOwner.attachToView(this)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setContent {
+                MyApplicationTheme {
+                    RnaStartScreenRecordingPopup(
+                        initialShowTimer = initialShowTimer,
+                        onStart = { showTimer ->
+                            dismissScreenRecordingConfirmPopup()
+                            mainHandler.postDelayed({
+                                RnaScreenRecorderManager.startRecording(this@RnaHomeInterceptorService, showTimer)
+                            }, 160L)
+                        },
+                        onCancel = {
+                            dismissScreenRecordingConfirmPopup()
+                        }
+                    )
+                }
+            }
+        }
+
+        val preferredType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this)) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            preferredType,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        val added = try {
+            wm.addView(composeView, params)
+            true
+        } catch (_: Exception) {
+            try {
+                params.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                wm.addView(composeView, params)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        if (added) {
+            recordConfirmComposeView = composeView
+            recordConfirmLifecycleOwner = lifecycleOwner
+            composeView.requestFocus()
+        } else {
+            lifecycleOwner.onDestroy()
+        }
+    }
+
+    private fun dismissScreenRecordingConfirmPopup() {
+        val view = recordConfirmComposeView ?: return
+        recordConfirmLifecycleOwner?.onPause()
+        runCatching { windowManager?.removeView(view) }
+        recordConfirmLifecycleOwner?.onDestroy()
+        recordConfirmComposeView = null
+        recordConfirmLifecycleOwner = null
+    }
+
+    private fun showRecordingTimerOverlay() {
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager).also { windowManager = it } ?: return
+        if (recordTimerComposeView != null) {
+            recordTimerLifecycleOwner?.onResume()
+            return
+        }
+        val lifecycleOwner = ServiceComposeLifecycleOwner().apply {
+            onCreate()
+            onResume()
+        }
+        val composeView = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            lifecycleOwner.attachToView(this)
+            setContent {
+                val recState by RnaScreenRecorderManager.state.collectAsState()
+                if (recState.isRecording && recState.showTimerBadge) {
+                    RnaScreenRecordingTimerBadge(elapsedSeconds = recState.elapsedSeconds)
+                }
+            }
+        }
+        val preferredType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this)) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            preferredType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        val added = try {
+            wm.addView(composeView, params)
+            true
+        } catch (_: Exception) {
+            try {
+                params.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                wm.addView(composeView, params)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        if (added) {
+            recordTimerComposeView = composeView
+            recordTimerLifecycleOwner = lifecycleOwner
+        } else {
+            lifecycleOwner.onDestroy()
+        }
+    }
+
+    private fun removeRecordingTimerOverlay() {
+        val view = recordTimerComposeView ?: return
+        recordTimerLifecycleOwner?.onPause()
+        runCatching { windowManager?.removeView(view) }
+        recordTimerLifecycleOwner?.onDestroy()
+        recordTimerComposeView = null
+        recordTimerLifecycleOwner = null
+    }
+
     override fun onDestroy() {
         if (instance === this) {
             instance = null
@@ -1617,7 +2201,11 @@ class RnaHomeInterceptorService : AccessibilityService() {
         runCatching { unregisterReceiver(screenOnTriggerReceiver) }
         runCatching { unregisterReceiver(usbBootReceiver) }
         keyGestureStates.clear()
+        dismissUniversalMouseCursor()
+        dismissScreenRecordingConfirmPopup()
+        removeRecordingTimerOverlay()
         removeSystemAgentOverlayWindow()
+        serviceScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }

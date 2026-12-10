@@ -259,6 +259,9 @@ object RnaControllerNetworkBridge {
     const val UDP_PORT = 49211
     const val MAX_CONTROLLERS = 2
 
+    @Volatile private var activeBridgeRecordPid: String = ""
+    @Volatile private var activeBridgeRecordPath: String = ""
+
     // Distinct spoofed Android InputDevice IDs for Player 1 and Player 2 Xbox Wireless Controllers
     const val SPOOFED_XBOX_DEVICE_ID_SLOT_1 = 1001
     const val SPOOFED_XBOX_DEVICE_ID_SLOT_2 = 1002
@@ -982,6 +985,88 @@ object RnaControllerNetworkBridge {
                                 put("status", "OK")
                                 put("output", "Saved to TV Downloads/$safeName")
                             }.toString())
+                        }
+                    }
+                }
+
+                "ADB_BRIDGE_RECORD_START" -> {
+                    val ctx = appContextRef?.get()
+                    if (!RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
+                        writer.println(JSONObject().apply {
+                            put("status", "ERROR")
+                            put("error", "TV ADB Bridge is not connected.")
+                        }.toString())
+                    } else {
+                        val recPath = "/data/local/tmp/rna_bridge_rec.mp4"
+                        val startRes = kotlinx.coroutines.runBlocking {
+                            RnaAdbEngine.startRemoteScreenRecording(recPath)
+                        }
+                        if (startRes.success) {
+                            activeBridgeRecordPath = recPath
+                            activeBridgeRecordPid = startRes.output.trim()
+                            writer.println(JSONObject().apply {
+                                put("status", "OK")
+                                put("pid", activeBridgeRecordPid)
+                                put("path", recPath)
+                            }.toString())
+                        } else {
+                            writer.println(JSONObject().apply {
+                                put("status", "ERROR")
+                                put("error", startRes.error.ifBlank { "Could not start screenrecord on TV." })
+                            }.toString())
+                        }
+                    }
+                }
+
+                "ADB_BRIDGE_RECORD_STOP_AND_PULL" -> {
+                    val ctx = appContextRef?.get()
+                    val recPath = activeBridgeRecordPath.ifBlank { "/data/local/tmp/rna_bridge_rec.mp4" }
+                    val recPid = activeBridgeRecordPid
+                    activeBridgeRecordPid = ""
+                    if (ctx == null || !RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
+                        writer.println(JSONObject().apply {
+                            put("status", "ERROR")
+                            put("error", "TV ADB Bridge is not connected.")
+                        }.toString())
+                    } else {
+                        client.soTimeout = 180_000
+                        kotlinx.coroutines.runBlocking { RnaAdbEngine.stopRemoteScreenRecording(recPid) }
+                        val tmpDir = java.io.File(ctx.cacheDir, "adb_bridge_recordings").apply { mkdirs() }
+                        val tmpMp4 = java.io.File(tmpDir, "rna_tv_rec_${System.currentTimeMillis()}.mp4")
+                        val pullRes = kotlinx.coroutines.runBlocking {
+                            java.io.FileOutputStream(tmpMp4).use { fos ->
+                                RnaAdbEngine.pullStream(recPath, fos)
+                            }
+                        }
+                        kotlinx.coroutines.runBlocking { RnaAdbEngine.executeShell("rm -f \"$recPath\"") }
+                        if (!pullRes.success || !tmpMp4.exists() || tmpMp4.length() <= 0L) {
+                            runCatching { tmpMp4.delete() }
+                            writer.println(JSONObject().apply {
+                                put("status", "ERROR")
+                                put("error", pullRes.error.ifBlank { "Recording file was empty or unavailable." })
+                            }.toString())
+                        } else {
+                            val totalLen = tmpMp4.length()
+                            val fileName = "RNA_TV_Record_${System.currentTimeMillis()}.mp4"
+                            val rawOut = client.getOutputStream()
+                            val headerLine = JSONObject().apply {
+                                put("status", "READY")
+                                put("totalSize", totalLen)
+                                put("fileName", fileName)
+                            }.toString() + "\n"
+                            rawOut.write(headerLine.toByteArray(Charsets.UTF_8))
+                            rawOut.flush()
+
+                            java.io.FileInputStream(tmpMp4).use { fis ->
+                                val buf = ByteArray(32 * 1024)
+                                while (true) {
+                                    val n = fis.read(buf)
+                                    if (n <= 0) break
+                                    rawOut.write(buf, 0, n)
+                                }
+                            }
+                            rawOut.flush()
+                            runCatching { tmpMp4.delete() }
                         }
                     }
                 }
@@ -3086,6 +3171,79 @@ object RnaControllerNetworkBridge {
         }
     }
 
+    suspend fun startTvScreenRecordingViaBridge(tvIp: String): AdbCommandResult {
+        val resp = sendPhoneBridgeRequest(
+            tvIp = tvIp,
+            payload = JSONObject().put("type", "ADB_BRIDGE_RECORD_START"),
+            timeoutMs = 12_000
+        ) ?: return AdbCommandResult(false, "", "Could not reach TV ADB Bridge")
+        val ok = resp.optString("status") == "OK"
+        return AdbCommandResult(ok, resp.optString("pid"), resp.optString("error"))
+    }
+
+    suspend fun stopAndDownloadTvScreenRecordingViaBridge(
+        tvIp: String,
+        destFile: java.io.File,
+        onProgress: ((Float) -> Unit)? = null
+    ): AdbCommandResult = withContext(Dispatchers.IO) {
+        if (tvIp.isBlank()) return@withContext AdbCommandResult(false, "", "Invalid TV IP")
+        var sock: Socket? = null
+        try {
+            sock = Socket()
+            sock.connect(InetSocketAddress(tvIp.trim(), TCP_PORT), 5_000)
+            sock.soTimeout = 180_000
+            val out = sock.getOutputStream()
+            val header = JSONObject().put("type", "ADB_BRIDGE_RECORD_STOP_AND_PULL").toString() + "\n"
+            out.write(header.toByteArray(Charsets.UTF_8))
+            out.flush()
+
+            val rawIn = sock.getInputStream()
+            val lineBytes = java.io.ByteArrayOutputStream()
+            while (true) {
+                val b = rawIn.read()
+                if (b < 0 || b == '\n'.code) break
+                if (b != '\r'.code) lineBytes.write(b)
+            }
+            val headerLine = lineBytes.toString(Charsets.UTF_8.name()).trim()
+            if (headerLine.isBlank()) {
+                return@withContext AdbCommandResult(false, "", "TV did not respond with recording data")
+            }
+            val respJson = JSONObject(headerLine)
+            if (respJson.optString("status") != "READY") {
+                return@withContext AdbCommandResult(false, "", respJson.optString("error", "Screen recording failed on TV"))
+            }
+            val totalSize = respJson.optLong("totalSize", 0L)
+            if (totalSize <= 0L) {
+                return@withContext AdbCommandResult(false, "", "TV recording was empty")
+            }
+
+            var received = 0L
+            java.io.FileOutputStream(destFile).use { fos ->
+                val buf = ByteArray(32 * 1024)
+                while (received < totalSize) {
+                    val toRead = minOf(buf.size.toLong(), totalSize - received).toInt()
+                    val n = rawIn.read(buf, 0, toRead)
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                    received += n
+                    onProgress?.invoke((received.toFloat() / totalSize.toFloat()).coerceIn(0f, 1f))
+                }
+                fos.flush()
+            }
+            if (received < totalSize) {
+                runCatching { destFile.delete() }
+                return@withContext AdbCommandResult(false, "", "Incomplete recording transfer ($received / $totalSize bytes)")
+            }
+            onProgress?.invoke(1f)
+            AdbCommandResult(true, respJson.optString("fileName", destFile.name))
+        } catch (e: Exception) {
+            runCatching { destFile.delete() }
+            AdbCommandResult(false, "", e.message ?: "Failed to pull TV recording")
+        } finally {
+            runCatching { sock?.close() }
+        }
+    }
+
     fun sendVolumeSliderFromPhone(volumePercent: Int) {
         _phoneTvVolumePercent.value = volumePercent.coerceIn(0, 100)
         sendRemoteCommandFromPhone("SET_VOLUME", volumePercent.coerceIn(0, 100).toString())
@@ -3117,7 +3275,7 @@ object RnaControllerNetworkBridge {
         )
     }
 
-    fun sendGeminiApiKeyFromPhone(apiKey: String, modelId: String = "gemini-2.5-flash") {
+    fun sendGeminiApiKeyFromPhone(apiKey: String, modelId: String = "gemini-3.5-flash-lite") {
         val tvIp = activePhoneTvIp.ifBlank { "127.0.0.1" }
         val devId = activePhoneDeviceId.ifBlank { "rna_phone_local" }
         sendPhoneTcpControlPacket(

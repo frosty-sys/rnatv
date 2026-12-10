@@ -474,26 +474,27 @@ internal fun RnaHelpTvAppScreen(
                 onPrimaryAction = { onToggleUltraMode(!ultraModeEnabled) }
             ),
             HelpGuideItem(
-                title = "Close Unused Background Apps Automatically",
-                plainExplanation = "When Performance or Ultra mode is active, RNA TV gently closes idle background apps when you return Home so your TV stays fast and cool.",
+                title = "Auto-Kill Closed Apps (ADB)",
+                plainExplanation = "Uses ADB to force-stop unused background apps and the stock Android TV launcher so only RNA TV (or RNA TV + your active app) stays in RAM.",
                 icon = Icons.Default.CleaningServices,
                 accent = AmberAccent,
-                primaryActionLabel = if (autoKillBackgroundApps) "Auto-Clean ON" else "Off",
+                primaryActionLabel = if (autoKillBackgroundApps) "ADB Guard ON" else "Off",
                 isToggle = true,
                 isToggleOn = autoKillBackgroundApps,
                 onPrimaryAction = { onToggleAutoKillBackgroundApps(!autoKillBackgroundApps) },
-                secondaryActionLabel = if (isCleaningRam) "Cleaning..." else "Free TV RAM Now",
+                secondaryActionLabel = if (isCleaningRam) "Stopping..." else "Kill Unused Apps (ADB)",
                 onSecondaryAction = {
                     if (!isCleaningRam) {
                         isCleaningRam = true
                         scope.launch {
-                            val report = TvResourceOptimizer.killUnusedBackgroundApps(context, trimImageCaches = true)
+                            val report = TvResourceOptimizer.killUnusedAppsViaAdb(context, activeForegroundPackage = null, trimCaches = true)
                             isCleaningRam = false
-                            Toast.makeText(
-                                context,
-                                "Cleaned ${report.killedPackageCount} background apps • ${report.availableRamMb} MB RAM free",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            val msg = if (!report.adbConnected) {
+                                "Connect ADB Tools first"
+                            } else {
+                                "Stopped ${report.killedPackageCount} apps • ${report.availableRamMb} MB free"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                         }
                     }
                 }

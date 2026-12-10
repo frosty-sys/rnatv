@@ -53,6 +53,7 @@ import java.security.cert.X509Certificate
 const val RNA_ADB_PACKAGE_NAME = "com.rna.adb"
 const val RNA_ADB_UNIQUE_KEY = "rna_builtin_adb"
 const val KEY_ADB_APP_ENABLED = "rna_adb_app_enabled"
+const val KEY_ADB_FORCE_REPLACE_LAUNCHER = "rna_adb_force_replace_launcher"
 
 enum class AdbConnectionStatus {
     DISCONNECTED,
@@ -828,6 +829,173 @@ object RnaAdbEngine {
         }
     }
 
+    /**
+     * Pulls a remote file directly from the connected Android TV using the authentic ADB `sync:RECV` protocol.
+     * Handles chunk fragmentation across ADB WRTE packet boundaries cleanly.
+     */
+    suspend fun pullStream(
+        remotePath: String,
+        outputStream: OutputStream,
+        expectedBytes: Long = -1L,
+        onProgress: ((Float) -> Unit)? = null
+    ): AdbCommandResult = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            val inp = activeInput
+            val out = activeOutput
+            if (inp == null || out == null || !isConnected) {
+                return@withLock AdbCommandResult(false, "", "Not connected to ADB")
+            }
+
+            val localId = nextLocalStreamId.getAndIncrement()
+            var remoteId = 0
+
+            try {
+                val dest = "sync:\u0000".toByteArray(StandardCharsets.UTF_8)
+                writePacket(out, A_OPEN, localId, 0, dest)
+
+                while (true) {
+                    val pkt = readPacket(inp) ?: return@withLock AdbCommandResult(false, "", "ADB closed during sync open")
+                    if (pkt.command == A_OKAY && pkt.arg1 == localId) {
+                        remoteId = pkt.arg0
+                        break
+                    } else if (pkt.command == A_CLSE && pkt.arg1 == localId) {
+                        return@withLock AdbCommandResult(false, "", "ADB refused sync stream")
+                    }
+                }
+
+                // Send RECV header: "RECV" + le32(len) + path
+                val pathBytes = remotePath.toByteArray(StandardCharsets.UTF_8)
+                val recvHeader = ByteBuffer.allocate(8 + pathBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+                recvHeader.put("RECV".toByteArray(StandardCharsets.US_ASCII))
+                recvHeader.putInt(pathBytes.size)
+                recvHeader.put(pathBytes)
+                writeAdbStreamChunk(inp, out, localId, remoteId, recvHeader.array())
+
+                val pending = ByteArrayOutputStream()
+                var pendingOffset = 0
+                var pendingData = ByteArray(0)
+
+                fun ensureBytes(needed: Int): Boolean {
+                    while (pendingData.size - pendingOffset < needed) {
+                        // Compact remaining bytes before reading next WRTE packet
+                        val remaining = pendingData.size - pendingOffset
+                        pending.reset()
+                        if (remaining > 0) {
+                            pending.write(pendingData, pendingOffset, remaining)
+                        }
+                        pendingOffset = 0
+                        var gotChunk = false
+                        while (!gotChunk) {
+                            val pkt = readPacket(inp) ?: return false
+                            if (pkt.command == A_WRTE && pkt.arg1 == localId) {
+                                writePacket(out, A_OKAY, localId, remoteId, ByteArray(0))
+                                if (pkt.payload.isNotEmpty()) {
+                                    pending.write(pkt.payload)
+                                    gotChunk = true
+                                }
+                            } else if (pkt.command == A_CLSE && pkt.arg1 == localId) {
+                                pendingData = pending.toByteArray()
+                                return pendingData.size >= needed
+                            }
+                        }
+                        pendingData = pending.toByteArray()
+                    }
+                    return true
+                }
+
+                fun readExactBytes(count: Int): ByteArray? {
+                    if (count == 0) return ByteArray(0)
+                    if (!ensureBytes(count)) return null
+                    val slice = pendingData.copyOfRange(pendingOffset, pendingOffset + count)
+                    pendingOffset += count
+                    return slice
+                }
+
+                var receivedBytes = 0L
+                var done = false
+                var failMsg = ""
+
+                while (!done) {
+                    val hdr = readExactBytes(8) ?: run {
+                        failMsg = "Unexpected end of ADB sync stream"
+                        break
+                    }
+                    val tag = String(hdr, 0, 4, StandardCharsets.US_ASCII)
+                    val len = ByteBuffer.wrap(hdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                    when (tag) {
+                        "DATA" -> {
+                            if (len < 0 || len > 4 * 1024 * 1024) {
+                                failMsg = "Invalid sync DATA chunk size: $len"
+                                break
+                            }
+                            val chunk = readExactBytes(len) ?: run {
+                                failMsg = "Truncated sync DATA chunk"
+                                break
+                            }
+                            outputStream.write(chunk)
+                            receivedBytes += len
+                            if (expectedBytes > 0L) {
+                                onProgress?.invoke((receivedBytes.toFloat() / expectedBytes.toFloat()).coerceIn(0f, 0.99f))
+                            }
+                        }
+                        "DONE" -> {
+                            done = true
+                        }
+                        "FAIL" -> {
+                            val msgBytes = if (len in 1..4096) readExactBytes(len) else null
+                            failMsg = msgBytes?.toString(StandardCharsets.UTF_8) ?: "ADB sync RECV failed"
+                            break
+                        }
+                        else -> {
+                            failMsg = "Unexpected sync tag: $tag"
+                            break
+                        }
+                    }
+                }
+
+                outputStream.flush()
+                val quitBuf = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                quitBuf.put("QUIT".toByteArray(StandardCharsets.US_ASCII))
+                quitBuf.putInt(0)
+                runCatching { writePacket(out, A_WRTE, localId, remoteId, quitBuf.array()) }
+                runCatching { writePacket(out, A_CLSE, localId, remoteId, ByteArray(0)) }
+
+                onProgress?.invoke(1f)
+                if (done) {
+                    AdbCommandResult(true, "Pulled $receivedBytes bytes from $remotePath")
+                } else {
+                    AdbCommandResult(false, "", failMsg.ifBlank { "ADB file pull failed" })
+                }
+            } catch (e: Exception) {
+                AdbCommandResult(false, "", e.message ?: "ADB pull error")
+            }
+        }
+    }
+
+    suspend fun getRemoteFileSize(remotePath: String): Long {
+        val res = executeShell("stat -c %s \"$remotePath\" 2>/dev/null || wc -c < \"$remotePath\" 2>/dev/null")
+        return res.output.trim().lines().firstOrNull()?.trim()?.toLongOrNull() ?: -1L
+    }
+
+    suspend fun startRemoteScreenRecording(remotePath: String): AdbCommandResult {
+        val safePath = remotePath.replace("\"", "")
+        val cmd = "rm -f \"$safePath\" ; (screenrecord --bit-rate 4000000 \"$safePath\" >/dev/null 2>&1 &) ; sleep 0.35 ; pidof screenrecord || ps | grep screenrecord | head -n 1"
+        val res = executeShell(cmd, timeoutMs = 8_000L)
+        if (!res.success) return res
+        val pid = Regex("\\b\\d{2,7}\\b").find(res.output)?.value.orEmpty()
+        return AdbCommandResult(true, pid, "")
+    }
+
+    suspend fun stopRemoteScreenRecording(pid: String = ""): AdbCommandResult {
+        val killCmd = if (pid.isNotBlank() && pid.all { it.isDigit() }) {
+            "kill -2 $pid 2>/dev/null || killall -2 screenrecord 2>/dev/null || pkill -2 screenrecord 2>/dev/null"
+        } else {
+            "killall -2 screenrecord 2>/dev/null || pkill -2 screenrecord 2>/dev/null"
+        }
+        val res = executeShell("$killCmd ; sleep 1 ; echo STOPPED", timeoutMs = 10_000L)
+        return res
+    }
+
     // ══════════════════════════════════════════════════════════════════════════
     // HIGH-LEVEL ADB SYSTEM & APP HELPERS
     // ══════════════════════════════════════════════════════════════════════════
@@ -860,22 +1028,115 @@ object RnaAdbEngine {
     suspend fun launchPackage(packageName: String): AdbCommandResult =
         executeShell("monkey -p $packageName -c android.intent.category.LEANBACK_LAUNCHER 1 || monkey -p $packageName -c android.intent.category.LAUNCHER 1")
 
+    fun isForceReplaceLauncherEnabled(context: Context): Boolean =
+        context.getSharedPreferences(com.frostysys.RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ADB_FORCE_REPLACE_LAUNCHER, false)
+
+    fun setForceReplaceLauncherEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(com.frostysys.RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ADB_FORCE_REPLACE_LAUNCHER, enabled)
+            .apply()
+    }
+
+    fun detectInstalledStockLauncherPackages(context: Context): List<String> {
+        val pm = context.packageManager
+        val known = linkedSetOf(
+            "com.google.android.tvlauncher",
+            "com.google.android.apps.tv.launcherx",
+            "com.google.android.leanbacklauncher",
+            "com.google.android.tungsten.setupwraith",
+            "com.amazon.tv.launcher",
+            "com.android.tv.launcher",
+            "com.miui.tv.home",
+            "com.sony.dtv.osat.launcher",
+            "com.tcl.cyberui",
+            "com.hisense.tv.launcher"
+        )
+        val installed = linkedSetOf<String>()
+        runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            pm.queryIntentActivities(homeIntent, 0).forEach { ri ->
+                val pkg = ri.activityInfo?.packageName.orEmpty()
+                if (pkg.isNotBlank() && pkg != context.packageName && com.frostysys.RnaHomeInterceptorService.isStockTvLauncherPackage(pkg)) {
+                    installed.add(pkg)
+                }
+            }
+        }
+        known.forEach { pkg ->
+            val exists = runCatching { pm.getPackageInfo(pkg, 0) != null }.getOrDefault(false)
+            if (exists) installed.add(pkg)
+        }
+        return installed.toList()
+    }
+
+    suspend fun killStockLaunchersViaAdb(context: Context): AdbCommandResult {
+        if (!isConnected) return AdbCommandResult(false, "", "ADB not connected")
+        val targets = detectInstalledStockLauncherPackages(context)
+        if (targets.isEmpty()) return AdbCommandResult(true, "No stock launcher installed")
+        val cmd = targets.joinToString("; ") { "am force-stop $it 2>/dev/null" } + "; echo STOCK_KILLED"
+        val res = executeShell(cmd, timeoutMs = 8_000L)
+        return res.copy(success = res.success && res.output.contains("STOCK_KILLED"))
+    }
+
+    suspend fun forceReplaceStockLauncher(context: Context): AdbCommandResult {
+        if (!isConnected) return AdbCommandResult(false, "", "Connect ADB Tools first")
+        val targets = detectInstalledStockLauncherPackages(context)
+        val disablePart = targets.joinToString("; ") { pkg ->
+            "pm disable-user --user 0 $pkg 2>/dev/null; am force-stop $pkg 2>/dev/null"
+        }
+        val cmd = buildString {
+            append("cmd package set-home-activity com.frostysys.rnatv/com.frostysys.MainActivity 2>/dev/null; ")
+            append("cmd role add-role-holder android.app.role.HOME com.frostysys.rnatv 2>/dev/null; ")
+            if (disablePart.isNotBlank()) {
+                append(disablePart)
+                append("; ")
+            }
+            append("echo FORCE_REPLACED")
+        }
+        val res = executeShell(cmd, timeoutMs = 12_000L)
+        val ok = res.success && res.output.contains("FORCE_REPLACED")
+        if (ok) {
+            setForceReplaceLauncherEnabled(context, true)
+        }
+        return res.copy(
+            success = ok,
+            output = if (ok) "Replaced stock launcher (${targets.size} disabled)" else res.output,
+            error = if (ok) "" else res.error.ifBlank { "Could not replace stock launcher" }
+        )
+    }
+
+    suspend fun restoreStockTvHome(context: Context? = null): AdbCommandResult {
+        if (!isConnected) return AdbCommandResult(false, "", "Connect ADB Tools first")
+        val targets = if (context != null) {
+            detectInstalledStockLauncherPackages(context).ifEmpty {
+                listOf("com.google.android.tvlauncher", "com.google.android.apps.tv.launcherx", "com.google.android.leanbacklauncher")
+            }
+        } else {
+            listOf("com.google.android.tvlauncher", "com.google.android.apps.tv.launcherx", "com.google.android.leanbacklauncher")
+        }
+        val enablePart = targets.joinToString("; ") { pkg ->
+            "pm enable --user 0 $pkg 2>/dev/null || pm enable $pkg 2>/dev/null"
+        }
+        val cmd = "$enablePart; " +
+            "cmd package set-home-activity com.google.android.tvlauncher/.MainActivity 2>/dev/null || " +
+            "cmd package set-home-activity com.google.android.apps.tv.launcherx/.home.HomeActivity 2>/dev/null || " +
+            "cmd package set-home-activity com.google.android.leanbacklauncher/.MainActivity 2>/dev/null; " +
+            "echo STOCK_RESTORED"
+        val res = executeShell(cmd, timeoutMs = 12_000L)
+        val ok = res.success && res.output.contains("STOCK_RESTORED")
+        if (ok && context != null) {
+            setForceReplaceLauncherEnabled(context, false)
+        }
+        return res.copy(success = ok)
+    }
+
     suspend fun setRnaTvAsDefaultHome(): AdbCommandResult {
         val cmd = "cmd package set-home-activity com.frostysys.rnatv/com.frostysys.MainActivity && " +
             "cmd role add-role-holder android.app.role.HOME com.frostysys.rnatv 2>/dev/null; " +
             "echo HOME_UPDATED"
         val res = executeShell(cmd)
         return res.copy(success = res.success && res.output.contains("HOME_UPDATED"))
-    }
-
-    suspend fun restoreStockTvHome(): AdbCommandResult {
-        val cmd = "pm enable com.google.android.tvlauncher 2>/dev/null; " +
-            "pm enable com.google.android.leanbacklauncher 2>/dev/null; " +
-            "cmd package set-home-activity com.google.android.tvlauncher/.MainActivity 2>/dev/null || " +
-            "cmd package set-home-activity com.google.android.leanbacklauncher/.MainActivity 2>/dev/null; " +
-            "echo STOCK_RESTORED"
-        val res = executeShell(cmd)
-        return res.copy(success = res.success && res.output.contains("STOCK_RESTORED"))
     }
 
     suspend fun setAnimationScales(scale: Float): AdbCommandResult {

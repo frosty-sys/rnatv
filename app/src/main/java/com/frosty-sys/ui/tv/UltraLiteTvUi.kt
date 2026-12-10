@@ -41,6 +41,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
@@ -86,6 +87,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1645,8 +1647,8 @@ private fun UltraLiteSquareIcon(
         }
         app.packageName == RNA_ADB_PACKAGE_NAME -> {
             Image(
-                painter = painterResource(id = R.drawable.img_rna_adb_logo_1796824267675),
-                contentDescription = "RNA ADB",
+                painter = painterResource(id = R.drawable.ic_rna_adb_tools_logo),
+                contentDescription = "ADB Tools",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(clipShape)
             )
@@ -2123,8 +2125,38 @@ internal fun UltraLiteControlPanelDialog(
                                         isDefaultLauncherActive = next
                                         context.getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
                                             .edit().putBoolean(RnaHomeInterceptorService.KEY_INTERCEPT_HOME, next).apply()
+                                        if (next && RnaAdbEngine.isConnected) {
+                                            scope.launch { RnaAdbEngine.killStockLaunchersViaAdb(context) }
+                                        }
                                     },
                                     modifier = Modifier.fillMaxWidth().testTag("toggle_set_rna_default_launcher")
+                                )
+                            }
+                            item {
+                                val adbConnState by RnaAdbEngine.connectionState.collectAsState()
+                                val adbReady = adbConnState.status == AdbConnectionStatus.CONNECTED
+                                var forceReplace by remember { mutableStateOf(RnaAdbEngine.isForceReplaceLauncherEnabled(context)) }
+                                LiteToggleTile(
+                                    title = "Force Replace Stock Launcher (ADB)",
+                                    icon = Icons.Default.Android,
+                                    checked = forceReplace,
+                                    accent = EmeraldSuccess,
+                                    onToggle = { next ->
+                                        if (!adbReady) {
+                                            Toast.makeText(context, "Connect ADB Tools first", Toast.LENGTH_SHORT).show()
+                                            return@LiteToggleTile
+                                        }
+                                        scope.launch {
+                                            val res = if (next) RnaAdbEngine.forceReplaceStockLauncher(context) else RnaAdbEngine.restoreStockTvHome(context)
+                                            if (res.success) {
+                                                forceReplace = next
+                                                Toast.makeText(context, if (next) "Stock launcher disabled via ADB" else "Stock launcher restored", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, res.error.ifBlank { "ADB failed" }, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("toggle_adb_force_replace_launcher")
                                 )
                             }
                             item {
@@ -2409,28 +2441,38 @@ internal fun UltraLiteControlPanelDialog(
                                 var isCleaningRam by remember { mutableStateOf(false) }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     LiteToggleTile(
-                                        title = "Kill Unused Background Apps",
+                                        title = "Auto-Kill Closed Apps (ADB)",
                                         icon = Icons.Default.CleaningServices,
                                         checked = autoKillBackgroundApps,
                                         accent = AmberAccent,
-                                        onToggle = onToggleAutoKillBackgroundApps,
+                                        onToggle = { next ->
+                                            onToggleAutoKillBackgroundApps(next)
+                                            if (next && RnaAdbEngine.isConnected) {
+                                                scope.launch {
+                                                    TvResourceOptimizer.killUnusedAppsViaAdb(context, activeForegroundPackage = null, trimCaches = false)
+                                                }
+                                            } else if (next) {
+                                                Toast.makeText(context, "Connect ADB Tools first", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
                                         modifier = Modifier.weight(1f).testTag("toggle_auto_kill_bg_apps")
                                     )
                                     LiteFlatButton(
-                                        text = if (isCleaningRam) "Cleaning..." else "Free TV RAM Now",
+                                        text = if (isCleaningRam) "Stopping..." else "Kill Unused Apps (ADB)",
                                         icon = Icons.Default.Memory,
                                         accent = EmeraldSuccess,
                                         onClick = {
                                             if (!isCleaningRam) {
                                                 isCleaningRam = true
                                                 scope.launch {
-                                                    val report = TvResourceOptimizer.killUnusedBackgroundApps(context, trimImageCaches = true)
+                                                    val report = TvResourceOptimizer.killUnusedAppsViaAdb(context, activeForegroundPackage = null, trimCaches = true)
                                                     isCleaningRam = false
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Cleaned ${report.killedPackageCount} apps • ${report.availableRamMb} MB free",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                    val msg = if (!report.adbConnected) {
+                                                        "Connect ADB Tools first"
+                                                    } else {
+                                                        "Stopped ${report.killedPackageCount} apps • ${report.availableRamMb} MB free"
+                                                    }
+                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                                 }
                                             }
                                         },

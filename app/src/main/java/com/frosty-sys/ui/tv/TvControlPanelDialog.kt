@@ -73,6 +73,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -550,7 +551,6 @@ internal fun TvControlPanelDialogContent(
                                     }
                                     ControlToggleRow(
                                         title = "Set RNA. TV as Default Launcher",
-                                        subtitle = "Intercepts Home & stock Android TV launcher automatically with zero delay",
                                         icon = Icons.Default.Tv,
                                         iconTint = if (defaultLauncherEnabled) ControlEmerald else Color(0xFF9E9FAF),
                                         checked = defaultLauncherEnabled,
@@ -563,9 +563,41 @@ internal fun TvControlPanelDialogContent(
                                                     next
                                                 )
                                                 .apply()
+                                            if (next && RnaAdbEngine.isConnected) {
+                                                scope.launch { RnaAdbEngine.killStockLaunchersViaAdb(context) }
+                                            }
                                         },
                                         rowTestTag = "tv_settings_default_launcher_row",
                                         switchTestTag = "tv_settings_default_launcher_switch"
+                                    )
+                                }
+                                item {
+                                    val adbConnState by RnaAdbEngine.connectionState.collectAsState()
+                                    val adbReady = adbConnState.status == AdbConnectionStatus.CONNECTED
+                                    var forceReplace by remember { mutableStateOf(RnaAdbEngine.isForceReplaceLauncherEnabled(context)) }
+                                    ControlToggleRow(
+                                        title = "Force Replace Stock Launcher (ADB)",
+                                        icon = Icons.Default.Tv,
+                                        iconTint = if (forceReplace) ControlEmerald else Color(0xFF9E9FAF),
+                                        checked = forceReplace,
+                                        onToggle = {
+                                            if (!adbReady) {
+                                                Toast.makeText(context, "Connect ADB Tools first", Toast.LENGTH_SHORT).show()
+                                                return@ControlToggleRow
+                                            }
+                                            val next = !forceReplace
+                                            scope.launch {
+                                                val res = if (next) RnaAdbEngine.forceReplaceStockLauncher(context) else RnaAdbEngine.restoreStockTvHome(context)
+                                                if (res.success) {
+                                                    forceReplace = next
+                                                    Toast.makeText(context, if (next) "Stock launcher disabled via ADB" else "Stock launcher restored", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    Toast.makeText(context, res.error.ifBlank { "ADB failed" }, Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                        rowTestTag = "tv_settings_adb_force_launcher_row",
+                                        switchTestTag = "tv_settings_adb_force_launcher_switch"
                                     )
                                 }
                                 item {
@@ -1020,6 +1052,29 @@ internal fun TvControlPanelDialogContent(
                                         onToggle = { onToggleBrowserFastPerformanceMode(!browserFastPerformanceMode) },
                                         rowTestTag = "tv_settings_browser_performance_mode_row",
                                         switchTestTag = "tv_settings_browser_performance_mode_switch"
+                                    )
+                                }
+                                item {
+                                    var adbAutoKill by remember { mutableStateOf(TvResourceOptimizer.isAutoKillBackgroundEnabled(context)) }
+                                    ControlToggleRow(
+                                        title = "Auto-Kill Closed Apps (ADB)",
+                                        icon = Icons.Default.Speed,
+                                        iconTint = if (adbAutoKill) ControlEmerald else Color(0xFF9E9FAF),
+                                        checked = adbAutoKill,
+                                        onToggle = {
+                                            val next = !adbAutoKill
+                                            adbAutoKill = next
+                                            TvResourceOptimizer.setAutoKillBackgroundEnabled(context, next)
+                                            if (next && RnaAdbEngine.isConnected) {
+                                                scope.launch {
+                                                    TvResourceOptimizer.killUnusedAppsViaAdb(context, activeForegroundPackage = null, trimCaches = false)
+                                                }
+                                            } else if (next) {
+                                                Toast.makeText(context, "Connect ADB Tools first", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        rowTestTag = "tv_settings_adb_auto_kill_row",
+                                        switchTestTag = "tv_settings_adb_auto_kill_switch"
                                     )
                                 }
                                 item {

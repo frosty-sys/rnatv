@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,8 +55,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.InstallMobile
@@ -70,10 +70,12 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -117,14 +119,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.frostysys.ui.theme.BodyFontFamily
 import com.frostysys.ui.theme.DisplayFontFamily
 import com.frostysys.ui.theme.EmeraldSuccess
 import com.frostysys.ui.theme.MonoFontFamily
-import com.frostysys.ui.tv.AdbAiShellSuggestion
+import com.frostysys.ui.tv.AdbAgentMessage
+import com.frostysys.ui.tv.AdbAgentRole
 import com.frostysys.ui.tv.AdbCommandResult
 import com.frostysys.ui.tv.AdbConnectionStatus
 import com.frostysys.ui.tv.BridgeTvAppInfo
@@ -135,16 +138,28 @@ import com.frostysys.ui.tv.RnaAdbEngine
 import com.frostysys.ui.tv.RnaControllerNetworkBridge
 import com.frostysys.ui.tv.TvAdbBridgeStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 
-private enum class MobileAdbTab(val label: String, val icon: ImageVector) {
+private enum class MobileAdbWorkspaceTab(val label: String, val icon: ImageVector) {
     TOOLS("Tools", Icons.Default.Build),
-    APPS("Apps", Icons.Default.Apps),
-    SHELL("Shell & AI", Icons.Default.Terminal),
-    SYSTEM("System", Icons.Default.Tune)
+    SHELL_AI("Shell & AI", Icons.Default.Terminal),
+    SYSTEM("System", Icons.Default.Tune),
+    SETTINGS("Settings", Icons.Default.Settings)
+}
+
+private enum class MobileAdbToolWindow(val title: String, val icon: ImageVector) {
+    SEND_FILE("Send File", Icons.Default.CloudUpload),
+    INSTALL_APK("Install APK", Icons.Default.InstallMobile),
+    SCREENSHOT("Screenshot", Icons.Default.CameraAlt),
+    SCREEN_RECORD("Screen Record", Icons.Default.Videocam),
+    APP_MANAGER("App Manager", Icons.Default.Apps),
+    ADB_REMOTE("ADB Remote", Icons.Default.SettingsRemote)
 }
 
 @Composable
@@ -154,8 +169,6 @@ internal fun MobileAdbScreen(
     isTvCompanionConnected: Boolean,
     onClose: () -> Unit
 ) {
-    BackHandler(enabled = true) { onClose() }
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -164,9 +177,7 @@ internal fun MobileAdbScreen(
     var useAdbForRemote by remember { mutableStateOf(RnaAdbEngine.isMobileRemoteUsingAdb(context)) }
 
     var tvIpInput by remember(savedTvIp) {
-        mutableStateOf(
-            savedTvIp.ifBlank { RnaAdbEngine.getLastHost(context) }
-        )
+        mutableStateOf(savedTvIp.ifBlank { RnaAdbEngine.getLastHost(context) })
     }
     var adbPortInput by remember {
         mutableStateOf(RnaAdbEngine.getLastPort(context).takeIf { it in 1..65535 }?.toString() ?: "5555")
@@ -177,18 +188,33 @@ internal fun MobileAdbScreen(
     var isScanningMdns by remember { mutableStateOf(false) }
     var discoveredServices by remember { mutableStateOf<List<DiscoveredAdbService>>(emptyList()) }
     var showSetupGuide by remember { mutableStateOf(false) }
-    var activeTab by remember { mutableStateOf(MobileAdbTab.TOOLS) }
+    var manualDisconnected by remember { mutableStateOf(false) }
 
-    // Tools state
-    var isCapturingScreenshot by remember { mutableStateOf(false) }
-    var screenshotBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var screenshotBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    // Workspace navigation
+    var activeTab by remember { mutableStateOf(MobileAdbWorkspaceTab.TOOLS) }
+    var activeToolWindow by remember { mutableStateOf<MobileAdbToolWindow?>(null) }
+
+    // File / APK Transfer state
     var isTransferring by remember { mutableStateOf(false) }
     var transferLabel by remember { mutableStateOf("") }
     var transferProgress by remember { mutableFloatStateOf(0f) }
-    var quickRemoteText by remember { mutableStateOf("") }
+    var lastTransferResult by remember { mutableStateOf<String?>(null) }
 
-    // Apps state
+    // Screenshot state
+    var isCapturingScreenshot by remember { mutableStateOf(false) }
+    var screenshotBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var screenshotBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    // Screen Recording state
+    var isRecordingTv by remember { mutableStateOf(false) }
+    var isStoppingRecord by remember { mutableStateOf(false) }
+    var recordElapsedSec by remember { mutableIntStateOf(0) }
+    var recordDownloadProgress by remember { mutableFloatStateOf(0f) }
+    var directRecordPid by remember { mutableStateOf("") }
+    var directRecordRemotePath by remember { mutableStateOf("/data/local/tmp/rna_mobile_rec.mp4") }
+    var lastSavedVideoName by remember { mutableStateOf<String?>(null) }
+
+    // App Manager state
     var tvApps by remember { mutableStateOf<List<BridgeTvAppInfo>>(emptyList()) }
     var isLoadingApps by remember { mutableStateOf(false) }
     var appSearchQuery by remember { mutableStateOf("") }
@@ -196,14 +222,18 @@ internal fun MobileAdbScreen(
     var selectedApp by remember { mutableStateOf<BridgeTvAppInfo?>(null) }
     var isRunningAppAction by remember { mutableStateOf(false) }
 
-    // Shell & AI state
+    // Remote state
+    var quickRemoteText by remember { mutableStateOf("") }
+
+    // Shell & Conversational AI Agent state
+    var shellSubMode by remember { mutableIntStateOf(0) } // 0 = AI Agent, 1 = Raw Shell
+    var agentMessages by remember { mutableStateOf<List<AdbAgentMessage>>(emptyList()) }
+    var agentInput by remember { mutableStateOf("") }
+    var isAgentWorking by remember { mutableStateOf(false) }
+    var agentStatusText by remember { mutableStateOf("") }
     var shellInput by remember { mutableStateOf("") }
-    var shellOutput by remember { mutableStateOf("Ready. Select a quick command, type a shell command, or ask ADB AI.") }
+    var shellOutput by remember { mutableStateOf("") }
     var isRunningShell by remember { mutableStateOf(false) }
-    var showAiDialog by remember { mutableStateOf(false) }
-    var aiPrompt by remember { mutableStateOf("") }
-    var isAskingAi by remember { mutableStateOf(false) }
-    var aiSuggestion by remember { mutableStateOf<AdbAiShellSuggestion?>(null) }
 
     // System state
     var isRunningSystemCmd by remember { mutableStateOf(false) }
@@ -216,7 +246,7 @@ internal fun MobileAdbScreen(
         MobileAdbInteractionMode.DIRECT_PHONE -> false
         MobileAdbInteractionMode.AUTO -> bridgeReady || !directConnected
     }
-    val hasActiveTransport = if (useBridgeActive) bridgeReady else directConnected
+    val hasActiveTransport = !manualDisconnected && (if (useBridgeActive) bridgeReady else directConnected)
     val activeTransportLabel = when {
         useBridgeActive && bridgeReady -> "TV BRIDGE"
         !useBridgeActive && directConnected -> "DIRECT ADB"
@@ -225,22 +255,43 @@ internal fun MobileAdbScreen(
         else -> "OFFLINE"
     }
 
-    fun refreshBridgeStatus() {
+    BackHandler(enabled = true) {
+        when {
+            activeToolWindow != null -> activeToolWindow = null
+            else -> onClose()
+        }
+    }
+
+    LaunchedEffect(isRecordingTv) {
+        if (isRecordingTv) {
+            recordElapsedSec = 0
+            while (isRecordingTv) {
+                delay(1000L)
+                recordElapsedSec += 1
+            }
+        }
+    }
+
+    fun refreshBridgeStatus(autoEnterWorkspace: Boolean = true) {
         val ip = tvIpInput.trim()
         if (ip.isBlank()) {
-            bridgeStatus = TvAdbBridgeStatus(reachable = false, message = "Pair your TV first or enter its IP")
+            bridgeStatus = TvAdbBridgeStatus(reachable = false, message = "Enter TV IP")
             return
         }
         scope.launch {
             isRefreshingBridge = true
-            bridgeStatus = RnaControllerNetworkBridge.queryTvAdbBridgeStatus(ip)
+            val res = RnaControllerNetworkBridge.queryTvAdbBridgeStatus(ip)
+            bridgeStatus = res
+            if (autoEnterWorkspace && res.reachable && res.bridgeAllowed && res.tvAdbConnected) {
+                manualDisconnected = false
+            }
             isRefreshingBridge = false
         }
     }
 
     LaunchedEffect(tvIpInput, isTvCompanionConnected) {
-        if (tvIpInput.isNotBlank()) {
-            refreshBridgeStatus()
+        if (tvIpInput.isNotBlank() && !manualDisconnected) {
+            refreshBridgeStatus(autoEnterWorkspace = true)
         }
     }
 
@@ -248,7 +299,7 @@ internal fun MobileAdbScreen(
         val ip = tvIpInput.trim()
         return when (interactionMode) {
             MobileAdbInteractionMode.TV_BRIDGE -> {
-                if (ip.isBlank()) AdbCommandResult(false, "", "Enter TV IP or pair your TV first")
+                if (ip.isBlank()) AdbCommandResult(false, "", "Enter TV IP first")
                 else RnaControllerNetworkBridge.executeTvAdbBridgeShell(ip, command)
             }
             MobileAdbInteractionMode.DIRECT_PHONE -> {
@@ -262,7 +313,7 @@ internal fun MobileAdbScreen(
                 } else if (ip.isNotBlank()) {
                     RnaControllerNetworkBridge.executeTvAdbBridgeShell(ip, command)
                 } else {
-                    AdbCommandResult(false, "", "Connect TV Bridge or Direct Phone ADB first")
+                    AdbCommandResult(false, "", "Not connected")
                 }
             }
         }
@@ -279,23 +330,16 @@ internal fun MobileAdbScreen(
                     val allRes = RnaAdbEngine.executeShell("pm list packages", timeoutMs = 15_000L)
                     val userRes = RnaAdbEngine.executeShell("pm list packages -3", timeoutMs = 10_000L)
                     val disabledRes = RnaAdbEngine.executeShell("pm list packages -d", timeoutMs = 10_000L)
-                    val userSet = userRes.output.lines()
-                        .map { it.removePrefix("package:").trim() }
-                        .filter { it.isNotBlank() }
-                        .toSet()
-                    val disabledSet = disabledRes.output.lines()
-                        .map { it.removePrefix("package:").trim() }
-                        .filter { it.isNotBlank() }
-                        .toSet()
+                    val userSet = userRes.output.lines().map { it.removePrefix("package:").trim() }.filter { it.isNotBlank() }.toSet()
+                    val disabledSet = disabledRes.output.lines().map { it.removePrefix("package:").trim() }.filter { it.isNotBlank() }.toSet()
                     allRes.output.lines()
                         .map { it.removePrefix("package:").trim() }
                         .filter { it.isNotBlank() }
                         .distinct()
                         .map { pkg ->
-                            val shortName = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
                             BridgeTvAppInfo(
                                 packageName = pkg,
-                                label = shortName,
+                                label = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() },
                                 versionName = "",
                                 versionCode = 0L,
                                 isSystem = pkg !in userSet,
@@ -304,33 +348,9 @@ internal fun MobileAdbScreen(
                         }
                         .sortedBy { it.label.lowercase() }
                 }
-            } else {
-                emptyList()
-            }
+            } else emptyList()
             tvApps = loaded
             isLoadingApps = false
-            if (loaded.isEmpty()) {
-                Toast.makeText(context, "Connect TV Bridge or Direct ADB to load TV apps", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    fun executeShellCommandUi(command: String) {
-        val clean = command.trim()
-        if (clean.isBlank()) return
-        scope.launch {
-            isRunningShell = true
-            val res = runAdbShellRouted(clean)
-            val block = buildString {
-                append("$ ").append(clean).append('\n')
-                if (res.output.isNotBlank()) append(res.output.trim()).append('\n')
-                if (res.error.isNotBlank()) append("[ERR] ").append(res.error.trim()).append('\n')
-                if (res.output.isBlank() && res.error.isBlank()) {
-                    append(if (res.success) "(OK)" else "(Failed)").append('\n')
-                }
-            }
-            shellOutput = block + "\n" + shellOutput.take(4000)
-            isRunningShell = false
         }
     }
 
@@ -346,10 +366,11 @@ internal fun MobileAdbScreen(
             isTransferring = true
             transferLabel = if (autoInstallApk) "Installing $fileName..." else "Sending $fileName..."
             transferProgress = 0.05f
+            lastTransferResult = null
 
             val res = withContext(Dispatchers.IO) {
                 val inputStream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
-                    ?: return@withContext AdbCommandResult(false, "", "Failed to open file stream")
+                    ?: return@withContext AdbCommandResult(false, "", "Failed to open file")
                 inputStream.use { stream ->
                     val ip = tvIpInput.trim()
                     if (useBridgeActive && ip.isNotBlank() && bridgeStatus.reachable) {
@@ -379,7 +400,7 @@ internal fun MobileAdbScreen(
                             )
                         }
                     } else {
-                        AdbCommandResult(false, "", "Connect TV Bridge or Direct ADB first")
+                        AdbCommandResult(false, "", "Not connected")
                     }
                 }
             }
@@ -390,6 +411,7 @@ internal fun MobileAdbScreen(
             } else {
                 res.error.ifBlank { "Transfer failed" }
             }
+            lastTransferResult = msg
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
     }
@@ -406,1320 +428,825 @@ internal fun MobileAdbScreen(
         if (uri != null) handlePickedUriTransfer(uri, autoInstallApk = true)
     }
 
-    Scaffold(
-        containerColor = palette.canvas,
-        topBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding(),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 560.dp)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("mobile_adb_back_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = palette.textPrimary
-                            )
-                        }
-                        Text(
-                            text = "ADB Settings",
-                            color = palette.textPrimary,
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 21.sp,
-                            letterSpacing = (-0.4).sp
+    fun startTvScreenRecording() {
+        scope.launch {
+            lastSavedVideoName = null
+            val ip = tvIpInput.trim()
+            val res = if (useBridgeActive && ip.isNotBlank() && bridgeStatus.reachable) {
+                RnaControllerNetworkBridge.startTvScreenRecordingViaBridge(ip)
+            } else if (directConnected) {
+                val path = "/data/local/tmp/rna_mobile_rec_${System.currentTimeMillis()}.mp4"
+                directRecordRemotePath = path
+                RnaAdbEngine.startRemoteScreenRecording(path).also { r ->
+                    if (r.success) directRecordPid = r.output.trim()
+                }
+            } else {
+                AdbCommandResult(false, "", "Not connected")
+            }
+            if (res.success) {
+                isRecordingTv = true
+            } else {
+                Toast.makeText(context, res.error.ifBlank { "Failed to start recording" }, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun stopAndSaveTvScreenRecording() {
+        scope.launch {
+            isRecordingTv = false
+            isStoppingRecord = true
+            recordDownloadProgress = 0.05f
+            val ip = tvIpInput.trim()
+            val tmpFile = File(context.cacheDir, "rna_tv_record_${System.currentTimeMillis()}.mp4")
+            val pullRes = withContext(Dispatchers.IO) {
+                if (useBridgeActive && ip.isNotBlank() && bridgeStatus.reachable) {
+                    RnaControllerNetworkBridge.stopAndDownloadTvScreenRecordingViaBridge(
+                        tvIp = ip,
+                        destFile = tmpFile,
+                        onProgress = { p -> recordDownloadProgress = p }
+                    )
+                } else if (directConnected) {
+                    RnaAdbEngine.stopRemoteScreenRecording(directRecordPid)
+                    directRecordPid = ""
+                    val remoteSize = RnaAdbEngine.getRemoteFileSize(directRecordRemotePath)
+                    val res = FileOutputStream(tmpFile).use { fos ->
+                        RnaAdbEngine.pullStream(
+                            remotePath = directRecordRemotePath,
+                            outputStream = fos,
+                            expectedBytes = remoteSize,
+                            onProgress = { p -> recordDownloadProgress = p }
                         )
                     }
+                    RnaAdbEngine.executeShell("rm -f \"$directRecordRemotePath\"")
+                    res
+                } else {
+                    AdbCommandResult(false, "", "Not connected")
+                }
+            }
 
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = palette.surface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasActiveTransport) EmeraldSuccess.copy(alpha = 0.55f) else palette.border
-                        )
+            if (pullRes.success && tmpFile.exists() && tmpFile.length() > 0L) {
+                val savedName = saveMp4ToPhoneMovies(context, tmpFile)
+                runCatching { tmpFile.delete() }
+                if (savedName != null) {
+                    lastSavedVideoName = savedName
+                    Toast.makeText(context, "Saved to Movies/RNA_TV/$savedName", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(context, "Could not save video to Movies", Toast.LENGTH_LONG).show()
+                }
+            } else {
+                runCatching { tmpFile.delete() }
+                Toast.makeText(context, pullRes.error.ifBlank { "Failed to download recording" }, Toast.LENGTH_LONG).show()
+            }
+            isStoppingRecord = false
+            recordDownloadProgress = 0f
+        }
+    }
+
+    fun sendAgentMessage(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isBlank() || isAgentWorking) return
+        agentInput = ""
+        val historyBefore = agentMessages
+        isAgentWorking = true
+        agentStatusText = "Thinking..."
+        scope.launch {
+            RnaAdbAiAssistant.runAgentTurn(
+                context = context,
+                existingHistory = historyBefore,
+                userPrompt = clean,
+                shellExecutor = { cmd -> runAdbShellRouted(cmd) },
+                onMessageAppended = { msg -> agentMessages = agentMessages + msg },
+                onStatusChanged = { status -> agentStatusText = status }
+            )
+            isAgentWorking = false
+            agentStatusText = ""
+        }
+    }
+
+    fun executeShellCommandUi(command: String) {
+        val clean = command.trim()
+        if (clean.isBlank()) return
+        scope.launch {
+            isRunningShell = true
+            val res = runAdbShellRouted(clean)
+            val block = buildString {
+                append("$ ").append(clean).append('\n')
+                if (res.output.isNotBlank()) append(res.output.trim()).append('\n')
+                if (res.error.isNotBlank()) append("[ERR] ").append(res.error.trim()).append('\n')
+                if (res.output.isBlank() && res.error.isBlank()) {
+                    append(if (res.success) "(OK)" else "(Failed)").append('\n')
+                }
+            }
+            shellOutput = block + "\n" + shellOutput.take(4000)
+            isRunningShell = false
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // STAGE 1: CONNECTION UI (Shown first until connected)
+    // ══════════════════════════════════════════════════════════════════════════
+    if (!hasActiveTransport) {
+        Scaffold(
+            containerColor = palette.canvas,
+            topBar = {
+                Box(
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier.size(44.dp).testTag("mobile_adb_back_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
+                            }
+                            Text(
+                                text = "ADB Tools",
+                                color = palette.textPrimary,
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 21.sp,
+                                letterSpacing = (-0.4).sp
+                            )
+                        }
+                        IconButton(
+                            onClick = { showSetupGuide = !showSetupGuide },
+                            modifier = Modifier.size(44.dp).testTag("mobile_adb_guide_btn")
+                        ) {
+                            Icon(Icons.Default.HelpOutline, contentDescription = "Setup Guide", tint = palette.textSecondary)
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 560.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Hero connection header
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (hasActiveTransport) EmeraldSuccess else palette.textMuted)
-                            )
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Android,
+                                    contentDescription = "ADB",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
                             Text(
-                                text = activeTransportLabel,
-                                color = if (hasActiveTransport) EmeraldSuccess else palette.textSecondary,
-                                fontFamily = MonoFontFamily,
+                                text = "Connect to Android TV",
+                                color = palette.textPrimary,
+                                fontFamily = DisplayFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
-                                letterSpacing = 0.9.sp
+                                fontSize = 20.sp
+                            )
+
+                            // Mode selector pills
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    MobileAdbInteractionMode.AUTO to "Auto",
+                                    MobileAdbInteractionMode.TV_BRIDGE to "TV Bridge",
+                                    MobileAdbInteractionMode.DIRECT_PHONE to "Direct ADB"
+                                ).forEach { (mode, label) ->
+                                    val selected = interactionMode == mode
+                                    Surface(
+                                        onClick = {
+                                            interactionMode = mode
+                                            RnaAdbEngine.setMobileInteractionMode(context, mode)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.surfaceElevated,
+                                        border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
+                                        modifier = Modifier.weight(1f).height(42.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = label,
+                                                color = if (selected) palette.accent else palette.textPrimary,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 13.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // IP + Port row
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = tvIpInput,
+                                    onValueChange = { tvIpInput = it },
+                                    singleLine = true,
+                                    label = { Text("TV IP Address", fontSize = 12.sp) },
+                                    placeholder = { Text("192.168.1.50", fontSize = 13.sp) },
+                                    modifier = Modifier.weight(1.65f).testTag("mobile_adb_ip_input"),
+                                    colors = adbTextFieldColors(palette)
+                                )
+                                if (interactionMode != MobileAdbInteractionMode.TV_BRIDGE) {
+                                    OutlinedTextField(
+                                        value = adbPortInput,
+                                        onValueChange = { adbPortInput = it.filter { ch -> ch.isDigit() }.take(5) },
+                                        singleLine = true,
+                                        label = { Text("Port", fontSize = 12.sp) },
+                                        placeholder = { Text("5555", fontSize = 13.sp) },
+                                        modifier = Modifier.weight(0.85f).testTag("mobile_adb_port_input"),
+                                        colors = adbTextFieldColors(palette)
+                                    )
+                                }
+                            }
+
+                            // Primary Connect Actions
+                            if (interactionMode == MobileAdbInteractionMode.TV_BRIDGE) {
+                                Button(
+                                    onClick = {
+                                        manualDisconnected = false
+                                        refreshBridgeStatus(autoEnterWorkspace = true)
+                                    },
+                                    enabled = !isRefreshingBridge && tvIpInput.isNotBlank(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("mobile_adb_connect_bridge_btn")
+                                ) {
+                                    if (isRefreshingBridge) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.onAccent)
+                                    } else {
+                                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Connect via TV Bridge", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            manualDisconnected = false
+                                            val host = tvIpInput.trim()
+                                            val port = adbPortInput.toIntOrNull() ?: 5555
+                                            if (host.isBlank()) {
+                                                Toast.makeText(context, "Enter TV IP", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                scope.launch {
+                                                    if (interactionMode == MobileAdbInteractionMode.AUTO) {
+                                                        isRefreshingBridge = true
+                                                        val b = RnaControllerNetworkBridge.queryTvAdbBridgeStatus(host)
+                                                        bridgeStatus = b
+                                                        isRefreshingBridge = false
+                                                        if (b.reachable && b.bridgeAllowed && b.tvAdbConnected) return@launch
+                                                    }
+                                                    RnaAdbEngine.connect(context, host, port, isLocalTv = false)
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                        modifier = Modifier.weight(1.4f).height(50.dp).testTag("mobile_adb_connect_direct_btn")
+                                    ) {
+                                        if (directState.status == AdbConnectionStatus.DISCOVERING || isRefreshingBridge) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.onAccent)
+                                        } else {
+                                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Connect", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                isScanningMdns = true
+                                                discoveredServices = RnaAdbEngine.discoverWirelessAdbServices(context, 4_000L)
+                                                isScanningMdns = false
+                                            }
+                                        },
+                                        enabled = !isScanningMdns,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, palette.border),
+                                        modifier = Modifier.weight(0.9f).height(50.dp).testTag("mobile_adb_scan_btn")
+                                    ) {
+                                        if (isScanningMdns) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                                        } else {
+                                            Icon(Icons.Default.WifiFind, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Scan", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+
+                            // Status feedback line
+                            val statusFeedback = when {
+                                directState.status == AdbConnectionStatus.AWAITING_AUTHORIZATION -> "Approve USB Debugging prompt on TV"
+                                directState.status == AdbConnectionStatus.ERROR && directState.statusMessage.isNotBlank() -> directState.statusMessage
+                                bridgeStatus.reachable && !bridgeStatus.tvAdbConnected -> "TV Bridge reachable — connect ADB Tools on TV first"
+                                bridgeStatus.message.isNotBlank() && !bridgeStatus.reachable -> bridgeStatus.message
+                                else -> ""
+                            }
+                            if (statusFeedback.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.surfaceElevated,
+                                    border = BorderStroke(1.dp, palette.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = statusFeedback,
+                                        color = palette.textSecondary,
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Discovered mDNS services
+                    if (discoveredServices.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.surface,
+                            border = BorderStroke(1.dp, palette.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Discovered Devices", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                discoveredServices.forEach { svc ->
+                                    Surface(
+                                        onClick = {
+                                            tvIpInput = svc.host
+                                            adbPortInput = svc.port.toString()
+                                            manualDisconnected = false
+                                            scope.launch {
+                                                RnaAdbEngine.connect(context, svc.host, svc.port, isLocalTv = false)
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = palette.surfaceElevated,
+                                        border = BorderStroke(1.dp, palette.border),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Text(svc.serviceName, color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                                Text("${svc.host}:${svc.port}", color = palette.accent, fontFamily = MonoFontFamily, fontSize = 11.sp)
+                                            }
+                                            Icon(Icons.Default.Link, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (showSetupGuide) {
+                        AdbSetupGuideCard(palette = palette)
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // STAGE 2A: DEDICATED TOOL SUB-WINDOW (Opens when tapping a tool in Tools tab)
+    // ══════════════════════════════════════════════════════════════════════════
+    val openTool = activeToolWindow
+    if (openTool != null) {
+        Scaffold(
+            containerColor = palette.canvas,
+            topBar = {
+                Box(
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = { activeToolWindow = null },
+                                modifier = Modifier.size(44.dp).testTag("mobile_adb_tool_back_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
+                            }
+                            Text(
+                                text = openTool.title,
+                                color = palette.textPrimary,
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 20.sp
+                            )
+                        }
+                        if (openTool == MobileAdbToolWindow.APP_MANAGER) {
+                            IconButton(
+                                onClick = { loadTvApps() },
+                                modifier = Modifier.size(44.dp).testTag("mobile_adb_apps_refresh_btn")
+                            ) {
+                                if (isLoadingApps) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
+                                } else {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh Apps", tint = palette.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(modifier = Modifier.fillMaxSize().widthIn(max = 560.dp)) {
+                    when (openTool) {
+                        MobileAdbToolWindow.SEND_FILE -> {
+                            MobileFileTransferWindow(
+                                palette = palette,
+                                isApk = false,
+                                isTransferring = isTransferring,
+                                transferLabel = transferLabel,
+                                transferProgress = transferProgress,
+                                lastResult = lastTransferResult,
+                                onPick = { sendFileLauncher.launch(arrayOf("*/*")) }
+                            )
+                        }
+                        MobileAdbToolWindow.INSTALL_APK -> {
+                            MobileFileTransferWindow(
+                                palette = palette,
+                                isApk = true,
+                                isTransferring = isTransferring,
+                                transferLabel = transferLabel,
+                                transferProgress = transferProgress,
+                                lastResult = lastTransferResult,
+                                onPick = { installApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
+                            )
+                        }
+                        MobileAdbToolWindow.SCREENSHOT -> {
+                            MobileScreenshotWindow(
+                                palette = palette,
+                                isCapturing = isCapturingScreenshot,
+                                bitmap = screenshotBitmap,
+                                hasBytes = screenshotBytes != null,
+                                onCapture = {
+                                    scope.launch {
+                                        isCapturingScreenshot = true
+                                        val ip = tvIpInput.trim()
+                                        val bytes = if (useBridgeActive && ip.isNotBlank() && bridgeStatus.reachable) {
+                                            RnaControllerNetworkBridge.captureTvScreenshotViaBridge(ip)
+                                        } else if (directConnected) {
+                                            RnaAdbEngine.captureScreenshotPng()
+                                        } else null
+                                        isCapturingScreenshot = false
+                                        if (bytes != null && bytes.isNotEmpty()) {
+                                            screenshotBytes = bytes
+                                            screenshotBitmap = withContext(Dispatchers.Default) {
+                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                            }
+                                        } else {
+                                            Toast.makeText(context, "Could not capture TV screenshot", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                onSave = {
+                                    val png = screenshotBytes ?: return@MobileScreenshotWindow
+                                    scope.launch {
+                                        val ok = savePngToPhoneGallery(context, png)
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "Saved to Pictures/RNA_TV" else "Failed to save screenshot",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            )
+                        }
+                        MobileAdbToolWindow.SCREEN_RECORD -> {
+                            MobileScreenRecordWindow(
+                                palette = palette,
+                                isRecording = isRecordingTv,
+                                isStopping = isStoppingRecord,
+                                elapsedSec = recordElapsedSec,
+                                downloadProgress = recordDownloadProgress,
+                                lastSavedName = lastSavedVideoName,
+                                onStart = { startTvScreenRecording() },
+                                onStop = { stopAndSaveTvScreenRecording() }
+                            )
+                        }
+                        MobileAdbToolWindow.APP_MANAGER -> {
+                            LaunchedEffect(Unit) {
+                                if (tvApps.isEmpty() && !isLoadingApps) loadTvApps()
+                            }
+                            MobileAppsManagerWindow(
+                                palette = palette,
+                                apps = tvApps,
+                                isLoading = isLoadingApps,
+                                searchQuery = appSearchQuery,
+                                onSearchChange = { appSearchQuery = it },
+                                filterIndex = appFilterIndex,
+                                onFilterChange = { appFilterIndex = it },
+                                onSelectApp = { selectedApp = it }
+                            )
+                        }
+                        MobileAdbToolWindow.ADB_REMOTE -> {
+                            MobileAdbRemoteWindow(
+                                palette = palette,
+                                quickText = quickRemoteText,
+                                onQuickTextChange = { quickRemoteText = it },
+                                onKey = { keyCode ->
+                                    scope.launch {
+                                        if (directConnected && !useBridgeActive) {
+                                            RnaAdbEngine.sendKeyEvent(keyCode)
+                                        } else {
+                                            runAdbShellRouted("input keyevent $keyCode")
+                                        }
+                                    }
+                                },
+                                onSendText = { txt ->
+                                    if (txt.isNotBlank()) {
+                                        scope.launch {
+                                            val escaped = txt.replace(" ", "%s").replace("\"", "\\\"")
+                                            runAdbShellRouted("input text \"$escaped\"")
+                                            quickRemoteText = ""
+                                        }
+                                    }
+                                }
                             )
                         }
                     }
                 }
             }
         }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 560.dp)
-                    .padding(horizontal = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Mode Selector Pills (Auto / TV Bridge / Direct)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+    } else {
+        // ══════════════════════════════════════════════════════════════════════
+        // STAGE 2B: CONNECTED 4-TAB WORKSPACE
+        // ══════════════════════════════════════════════════════════════════════
+        Scaffold(
+            containerColor = palette.canvas,
+            topBar = {
+                Box(
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    val modes = listOf(
-                        MobileAdbInteractionMode.AUTO to "Auto",
-                        MobileAdbInteractionMode.TV_BRIDGE to "TV Bridge",
-                        MobileAdbInteractionMode.DIRECT_PHONE to "Direct ADB"
-                    )
-                    modes.forEach { (mode, shortLabel) ->
-                        val selected = interactionMode == mode
-                        Surface(
-                            onClick = {
-                                interactionMode = mode
-                                RnaAdbEngine.setMobileInteractionMode(context, mode)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) palette.accent else palette.surface,
-                            border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 42.dp)
-                                .testTag("mobile_adb_mode_${mode.id.lowercase()}")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier.size(44.dp).testTag("mobile_adb_back_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
+                            }
+                            Text(
+                                text = "ADB Tools",
+                                color = palette.textPrimary,
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 21.sp,
+                                letterSpacing = (-0.4).sp
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = palette.surface,
+                            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.55f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(EmeraldSuccess)
+                                )
                                 Text(
-                                    text = shortLabel,
-                                    color = if (selected) palette.onAccent else palette.textSecondary,
-                                    fontFamily = BodyFontFamily,
+                                    text = activeTransportLabel,
+                                    color = EmeraldSuccess,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                    maxLines = 1
+                                    letterSpacing = 0.5.sp
                                 )
                             }
                         }
                     }
                 }
-
-                // Connection Status & Controls Card
+            },
+            bottomBar = {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
                     color = palette.surface,
                     border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Box(
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+                        contentAlignment = Alignment.Center
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (useBridgeActive) {
-                                        if (bridgeReady) "RNA TV Bridge Connected" else "RNA TV Bridge"
-                                    } else {
-                                        if (directConnected) "Direct ADB (${directState.host}:${directState.port})" else "Direct Phone ADB"
-                                    },
-                                    color = palette.textPrimary,
-                                    fontFamily = BodyFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    text = if (useBridgeActive) {
-                                        when {
-                                            bridgeReady -> "${bridgeStatus.tvModel.ifBlank { tvIpInput }} · Android ${bridgeStatus.tvAndroidVersion}"
-                                            bridgeStatus.reachable && !bridgeStatus.tvAdbConnected -> "Open ADB app on TV & tap Connect"
-                                            else -> bridgeStatus.message.ifBlank { "Tap Refresh to check TV bridge" }
-                                        }
-                                    } else {
-                                        directState.statusMessage
-                                    },
-                                    color = palette.textSecondary,
-                                    fontFamily = BodyFontFamily,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Surface(
-                                onClick = { showSetupGuide = !showSetupGuide },
-                                shape = RoundedCornerShape(10.dp),
-                                color = palette.surfaceElevated,
-                                modifier = Modifier.testTag("mobile_adb_guide_toggle")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.HelpOutline,
-                                        contentDescription = "Setup Guide",
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = "Guide",
-                                        color = palette.textPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Icon(
-                                        imageVector = if (showSetupGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = null,
-                                        tint = palette.textSecondary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        if (showSetupGuide) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = palette.surfaceElevated,
-                                border = BorderStroke(1.dp, palette.border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "RNA TV Bridge (Easiest)",
-                                        color = palette.accent,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.5.sp
-                                    )
-                                    Text(
-                                        text = "1. Open the ADB app on your TV and connect once.\n2. Pair your phone with RNA. TV.\n3. Phone automatically routes all ADB tools through TV.",
-                                        color = palette.textSecondary,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 16.sp
-                                    )
-                                    HorizontalDivider(color = palette.border, modifier = Modifier.padding(vertical = 2.dp))
-                                    Text(
-                                        text = "Direct Phone ADB",
-                                        color = EmeraldSuccess,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.5.sp
-                                    )
-                                    Text(
-                                        text = "• Android 11+ TV: Enable Wireless Debugging on TV, tap Scan or enter TV IP & Port, then tap Connect and approve the TV prompt.\n• Android 6–10 TV: Enable USB Debugging (port 5555), enter TV IP, and tap Connect.",
-                                        color = palette.textSecondary,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 16.sp
-                                    )
-                                }
-                            }
-                        }
-
-                        // Endpoint row + actions
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = tvIpInput,
-                                onValueChange = { tvIpInput = it },
-                                singleLine = true,
-                                placeholder = { Text("TV IP (e.g. 192.168.1.5)", color = palette.textMuted, fontSize = 12.sp) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = palette.textPrimary,
-                                    unfocusedTextColor = palette.textPrimary,
-                                    focusedBorderColor = palette.accent,
-                                    unfocusedBorderColor = palette.borderStrong,
-                                    cursorColor = palette.accent
-                                ),
-                                textStyle = androidx.compose.ui.text.TextStyle(
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 13.sp
-                                ),
-                                modifier = Modifier
-                                    .weight(1.4f)
-                                    .testTag("mobile_adb_ip_input")
-                            )
-
-                            if (interactionMode != MobileAdbInteractionMode.TV_BRIDGE) {
-                                OutlinedTextField(
-                                    value = adbPortInput,
-                                    onValueChange = { adbPortInput = it.filter(Char::isDigit).take(5) },
-                                    singleLine = true,
-                                    placeholder = { Text("5555", color = palette.textMuted, fontSize = 12.sp) },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = palette.textPrimary,
-                                        unfocusedTextColor = palette.textPrimary,
-                                        focusedBorderColor = palette.accent,
-                                        unfocusedBorderColor = palette.borderStrong,
-                                        cursorColor = palette.accent
-                                    ),
-                                    textStyle = androidx.compose.ui.text.TextStyle(
-                                        fontFamily = MonoFontFamily,
-                                        fontSize = 13.sp
-                                    ),
-                                    modifier = Modifier
-                                        .weight(0.75f)
-                                        .testTag("mobile_adb_port_input")
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (interactionMode != MobileAdbInteractionMode.DIRECT_PHONE) {
-                                OutlinedButton(
-                                    onClick = { refreshBridgeStatus() },
-                                    enabled = !isRefreshingBridge,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, palette.borderStrong),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("mobile_adb_refresh_bridge_btn")
-                                ) {
-                                    if (isRefreshingBridge) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 2.dp,
-                                            color = palette.accent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    } else {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Check Bridge", color = palette.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-
-                            if (interactionMode != MobileAdbInteractionMode.TV_BRIDGE) {
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            isScanningMdns = true
-                                            val found = RnaAdbEngine.discoverWirelessAdbServices(context, timeoutMs = 2_800L)
-                                                .filter { !it.isPairingService }
-                                            discoveredServices = found
-                                            isScanningMdns = false
-                                            if (found.isNotEmpty()) {
-                                                tvIpInput = found.first().host
-                                                adbPortInput = found.first().port.toString()
-                                                Toast.makeText(context, "Found ${found.first().host}:${found.first().port}", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                Toast.makeText(context, "No Wireless ADB broadcast found", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    },
-                                    enabled = !isScanningMdns,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, palette.borderStrong),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                    modifier = Modifier.testTag("mobile_adb_scan_btn")
-                                ) {
-                                    if (isScanningMdns) {
-                                        CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(16.dp))
-                                    } else {
-                                        Icon(Icons.Default.WifiFind, contentDescription = "Scan", tint = palette.accent, modifier = Modifier.size(16.dp))
-                                    }
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Scan", color = palette.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                }
-
-                                Button(
-                                    onClick = {
-                                        if (directConnected) {
-                                            RnaAdbEngine.disconnect()
-                                        } else {
-                                            val host = tvIpInput.trim()
-                                            val port = adbPortInput.toIntOrNull() ?: 5555
-                                            scope.launch {
-                                                val res = RnaAdbEngine.connect(context, host, port, isLocalTv = false)
-                                                Toast.makeText(
-                                                    context,
-                                                    if (res.success) "Connected to $host:$port" else res.error.ifBlank { "Connection failed" },
-                                                    Toast.LENGTH_LONG
-                                                ).show()
-                                            }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (directConnected) palette.danger else palette.accent,
-                                        contentColor = if (directConnected) Color.White else palette.onAccent
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("mobile_adb_connect_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = if (directConnected) Icons.Default.LinkOff else Icons.Default.Link,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = if (directConnected) "Disconnect" else "Connect",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-
-                        if (discoveredServices.isNotEmpty() && interactionMode != MobileAdbInteractionMode.TV_BRIDGE) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                discoveredServices.forEach { svc ->
-                                    Surface(
-                                        onClick = {
-                                            tvIpInput = svc.host
-                                            adbPortInput = svc.port.toString()
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = palette.surfaceElevated,
-                                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.4f))
-                                    ) {
-                                        Text(
-                                            text = "${svc.host}:${svc.port}",
-                                            color = palette.accent,
-                                            fontFamily = MonoFontFamily,
-                                            fontSize = 11.5.sp,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Feature Tabs Bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    MobileAdbTab.entries.forEach { tab ->
-                        val selected = activeTab == tab
-                        Surface(
-                            onClick = {
-                                activeTab = tab
-                                if (tab == MobileAdbTab.APPS && tvApps.isEmpty() && hasActiveTransport) {
-                                    loadTvApps()
-                                }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) palette.surfaceElevated else palette.surface,
-                            border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 44.dp)
-                                .testTag("mobile_adb_tab_${tab.name.lowercase()}")
+                                .fillMaxWidth()
+                                .widthIn(max = 560.dp)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    tint = if (selected) palette.accent else palette.textSecondary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = tab.label,
-                                    color = if (selected) palette.textPrimary else palette.textSecondary,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 11.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Active Tab Content
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (activeTab) {
-                        MobileAdbTab.TOOLS -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (isTransferring) {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = palette.surface,
-                                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = transferLabel,
-                                                color = palette.textPrimary,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 13.sp
-                                            )
-                                            LinearProgressIndicator(
-                                                progress = { transferProgress.coerceIn(0f, 1f) },
-                                                color = palette.accent,
-                                                trackColor = palette.surfaceElevated,
-                                                strokeCap = StrokeCap.Round,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(7.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Quick Action Grid: Send File, Install APK, Screenshot
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    MobileAdbActionCard(
-                                        palette = palette,
-                                        title = "Send File",
-                                        icon = Icons.Default.CloudUpload,
-                                        accent = palette.accent,
-                                        enabled = !isTransferring,
-                                        testTag = "mobile_adb_send_file_btn",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { sendFileLauncher.launch(arrayOf("*/*")) }
-                                    )
-                                    MobileAdbActionCard(
-                                        palette = palette,
-                                        title = "Install APK",
-                                        icon = Icons.Default.InstallMobile,
-                                        accent = EmeraldSuccess,
-                                        enabled = !isTransferring,
-                                        testTag = "mobile_adb_install_apk_btn",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            installApkLauncher.launch(
-                                                arrayOf("application/vnd.android.package-archive", "*/*")
-                                            )
-                                        }
-                                    )
-                                    MobileAdbActionCard(
-                                        palette = palette,
-                                        title = if (isCapturingScreenshot) "Capturing..." else "Screenshot",
-                                        icon = Icons.Default.CameraAlt,
-                                        accent = Color(0xFFA78BFA),
-                                        enabled = !isCapturingScreenshot,
-                                        testTag = "mobile_adb_screenshot_btn",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            scope.launch {
-                                                isCapturingScreenshot = true
-                                                val ip = tvIpInput.trim()
-                                                val bytes = if (useBridgeActive && ip.isNotBlank() && bridgeStatus.reachable) {
-                                                    RnaControllerNetworkBridge.captureTvScreenshotViaBridge(ip)
-                                                } else if (directConnected) {
-                                                    RnaAdbEngine.captureScreenshotPng()
-                                                } else null
-                                                isCapturingScreenshot = false
-                                                if (bytes != null && bytes.isNotEmpty()) {
-                                                    screenshotBytes = bytes
-                                                    screenshotBitmap = withContext(Dispatchers.Default) {
-                                                        runCatching {
-                                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                                                        }.getOrNull()
-                                                    }
-                                                } else {
-                                                    Toast.makeText(context, "Screenshot failed — check ADB connection", Toast.LENGTH_SHORT).show()
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-
-                                // Screenshot Preview Card
-                                screenshotBitmap?.let { bmp ->
-                                    Surface(
-                                        shape = RoundedCornerShape(18.dp),
-                                        color = palette.surface,
-                                        border = BorderStroke(1.dp, palette.border),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = "TV Screenshot",
-                                                    color = palette.textPrimary,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.sp
-                                                )
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Button(
-                                                        onClick = {
-                                                            val bytes = screenshotBytes ?: return@Button
-                                                            scope.launch {
-                                                                val saved = savePngToPhoneGallery(context, bytes)
-                                                                Toast.makeText(
-                                                                    context,
-                                                                    if (saved) "Saved to Pictures/RNA_TV" else "Save failed",
-                                                                    Toast.LENGTH_SHORT
-                                                                ).show()
-                                                            }
-                                                        },
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        colors = ButtonDefaults.buttonColors(
-                                                            containerColor = EmeraldSuccess,
-                                                            contentColor = Color(0xFF041019)
-                                                        ),
-                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                        modifier = Modifier.testTag("mobile_adb_save_screenshot_btn")
-                                                    ) {
-                                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                                        Spacer(Modifier.width(5.dp))
-                                                        Text("Save", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                    }
-                                                    IconButton(
-                                                        onClick = {
-                                                            screenshotBytes = null
-                                                            screenshotBitmap = null
-                                                        },
-                                                        modifier = Modifier.size(36.dp)
-                                                    ) {
-                                                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = palette.textSecondary)
-                                                    }
-                                                }
-                                            }
-                                            Image(
-                                                bitmap = bmp,
-                                                contentDescription = "Captured TV screenshot",
-                                                contentScale = ContentScale.Fit,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .aspectRatio(16f / 9f)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(Color.Black)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // ADB TV Remote Mode Toggle + Quick ADB Remote Pad
+                            MobileAdbWorkspaceTab.entries.forEach { tab ->
+                                val selected = activeTab == tab
                                 Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = palette.surface,
-                                    border = BorderStroke(1.dp, palette.border),
-                                    modifier = Modifier.fillMaxWidth()
+                                    onClick = { activeTab = tab },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) palette.accent.copy(alpha = 0.14f) else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 50.dp)
+                                        .testTag("mobile_adb_tab_${tab.name.lowercase()}")
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 6.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.SettingsRemote,
-                                                    contentDescription = null,
-                                                    tint = palette.accent,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Text(
-                                                    text = "Use ADB for TV Remote",
-                                                    color = palette.textPrimary,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.sp
-                                                )
-                                            }
-                                            Switch(
-                                                checked = useAdbForRemote,
-                                                onCheckedChange = { next ->
-                                                    useAdbForRemote = next
-                                                    RnaAdbEngine.setMobileRemoteUsingAdb(context, next)
-                                                },
-                                                colors = SwitchDefaults.colors(
-                                                    checkedThumbColor = palette.onAccent,
-                                                    checkedTrackColor = palette.accent
-                                                ),
-                                                modifier = Modifier.testTag("mobile_adb_remote_toggle")
-                                            )
-                                        }
-
-                                        // Quick ADB D-Pad & Media Keys
-                                        fun sendAdbKey(keyCode: Int) {
-                                            scope.launch {
-                                                runAdbShellRouted("input keyevent $keyCode")
-                                            }
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceEvenly,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            // D-Pad cluster
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                RemoteMiniKey(palette, Icons.Default.KeyboardArrowUp, "Up") {
-                                                    sendAdbKey(KeyEvent.KEYCODE_DPAD_UP)
-                                                }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    RemoteMiniKey(palette, Icons.Default.KeyboardArrowLeft, "Left") {
-                                                        sendAdbKey(KeyEvent.KEYCODE_DPAD_LEFT)
-                                                    }
-                                                    Surface(
-                                                        onClick = { sendAdbKey(KeyEvent.KEYCODE_DPAD_CENTER) },
-                                                        shape = CircleShape,
-                                                        color = palette.accent,
-                                                        modifier = Modifier.size(48.dp)
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Text("OK", color = palette.onAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                                        }
-                                                    }
-                                                    RemoteMiniKey(palette, Icons.Default.KeyboardArrowRight, "Right") {
-                                                        sendAdbKey(KeyEvent.KEYCODE_DPAD_RIGHT)
-                                                    }
-                                                }
-                                                RemoteMiniKey(palette, Icons.Default.KeyboardArrowDown, "Down") {
-                                                    sendAdbKey(KeyEvent.KEYCODE_DPAD_DOWN)
-                                                }
-                                            }
-
-                                            // Nav + Volume cluster
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    RemoteMiniKey(palette, Icons.AutoMirrored.Filled.ArrowBack, "Back") {
-                                                        sendAdbKey(KeyEvent.KEYCODE_BACK)
-                                                    }
-                                                    RemoteMiniKey(palette, Icons.Default.Home, "Home") {
-                                                        sendAdbKey(KeyEvent.KEYCODE_HOME)
-                                                    }
-                                                    RemoteMiniKey(palette, Icons.Default.PowerSettingsNew, "Power", tint = palette.danger) {
-                                                        sendAdbKey(KeyEvent.KEYCODE_POWER)
-                                                    }
-                                                }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    RemoteMiniKey(palette, Icons.Default.VolumeDown, "Vol -") {
-                                                        sendAdbKey(KeyEvent.KEYCODE_VOLUME_DOWN)
-                                                    }
-                                                    RemoteMiniKey(palette, Icons.Default.VolumeOff, "Mute") {
-                                                        sendAdbKey(KeyEvent.KEYCODE_VOLUME_MUTE)
-                                                    }
-                                                    RemoteMiniKey(palette, Icons.Default.VolumeUp, "Vol +") {
-                                                        sendAdbKey(KeyEvent.KEYCODE_VOLUME_UP)
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Send Text via ADB
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            OutlinedTextField(
-                                                value = quickRemoteText,
-                                                onValueChange = { quickRemoteText = it },
-                                                singleLine = true,
-                                                placeholder = { Text("Type text onto TV via ADB...", color = palette.textMuted, fontSize = 12.5.sp) },
-                                                colors = OutlinedTextFieldDefaults.colors(
-                                                    focusedTextColor = palette.textPrimary,
-                                                    unfocusedTextColor = palette.textPrimary,
-                                                    focusedBorderColor = palette.accent,
-                                                    unfocusedBorderColor = palette.borderStrong
-                                                ),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Button(
-                                                onClick = {
-                                                    val txt = quickRemoteText
-                                                    if (txt.isNotBlank()) {
-                                                        quickRemoteText = ""
-                                                        val escaped = txt
-                                                            .replace("\\", "\\\\")
-                                                            .replace(" ", "%s")
-                                                            .replace("\"", "\\\"")
-                                                            .replace("'", "\\'")
-                                                            .replace("&", "\\&")
-                                                            .replace(";", "\\;")
-                                                        scope.launch { runAdbShellRouted("input text \"$escaped\"") }
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = palette.accent,
-                                                    contentColor = palette.onAccent
-                                                ),
-                                                modifier = Modifier.height(52.dp)
-                                            ) {
-                                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send text", modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                            }
-                        }
-
-                        MobileAdbTab.APPS -> {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = appSearchQuery,
-                                        onValueChange = { appSearchQuery = it },
-                                        singleLine = true,
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
-                                        },
-                                        placeholder = { Text("Search TV apps...", color = palette.textMuted, fontSize = 13.sp) },
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedTextColor = palette.textPrimary,
-                                            unfocusedTextColor = palette.textPrimary,
-                                            focusedBorderColor = palette.accent,
-                                            unfocusedBorderColor = palette.borderStrong
-                                        ),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Surface(
-                                        onClick = { loadTvApps() },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = palette.surfaceElevated,
-                                        border = BorderStroke(1.dp, palette.border),
-                                        modifier = Modifier.size(52.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            if (isLoadingApps) {
-                                                CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(20.dp))
-                                            } else {
-                                                Icon(Icons.Default.Refresh, contentDescription = "Refresh apps", tint = palette.accent)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf("All", "User", "System", "Disabled").forEachIndexed { idx, label ->
-                                        val selected = appFilterIndex == idx
-                                        Surface(
-                                            onClick = { appFilterIndex = idx },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (selected) palette.accent else palette.surface,
-                                            border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
-                                                Text(
-                                                    text = label,
-                                                    color = if (selected) palette.onAccent else palette.textSecondary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 12.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                val filtered = remember(tvApps, appSearchQuery, appFilterIndex) {
-                                    val q = appSearchQuery.trim().lowercase()
-                                    tvApps.filter { app ->
-                                        val matchFilter = when (appFilterIndex) {
-                                            1 -> !app.isSystem
-                                            2 -> app.isSystem
-                                            3 -> !app.isEnabled
-                                            else -> true
-                                        }
-                                        val matchQuery = q.isEmpty() ||
-                                            app.label.lowercase().contains(q) ||
-                                            app.packageName.lowercase().contains(q)
-                                        matchFilter && matchQuery
-                                    }
-                                }
-
-                                if (filtered.isEmpty() && !isLoadingApps) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Button(
-                                            onClick = { loadTvApps() },
-                                            shape = RoundedCornerShape(14.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = palette.accent,
-                                                contentColor = palette.onAccent
-                                            )
-                                        ) {
-                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Load TV Apps", fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                } else {
-                                    LazyColumn(
-                                        modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        contentPadding = PaddingValues(bottom = 16.dp)
-                                    ) {
-                                        items(filtered, key = { it.packageName }) { app ->
-                                            Surface(
-                                                onClick = { selectedApp = app },
-                                                shape = RoundedCornerShape(16.dp),
-                                                color = palette.surface,
-                                                border = BorderStroke(1.dp, palette.border),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(38.dp)
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .background(palette.surfaceElevated),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Android,
-                                                                contentDescription = null,
-                                                                tint = if (app.isEnabled) palette.accent else palette.textMuted,
-                                                                modifier = Modifier.size(20.dp)
-                                                            )
-                                                        }
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = app.label,
-                                                                color = palette.textPrimary,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                fontSize = 14.sp,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                            Text(
-                                                                text = app.packageName,
-                                                                color = palette.textMuted,
-                                                                fontFamily = MonoFontFamily,
-                                                                fontSize = 11.sp,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (!app.isEnabled) palette.danger.copy(alpha = 0.16f) else palette.surfaceElevated
-                                                    ) {
-                                                        Text(
-                                                            text = when {
-                                                                !app.isEnabled -> "DISABLED"
-                                                                app.isSystem -> "SYS"
-                                                                else -> "USER"
-                                                            },
-                                                            color = if (!app.isEnabled) palette.danger else palette.textSecondary,
-                                                            fontFamily = MonoFontFamily,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 10.sp,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        MobileAdbTab.SHELL -> {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                // Quick Presets Row
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    RnaAdbAiAssistant.quickPresets.forEach { preset ->
-                                        Surface(
-                                            onClick = {
-                                                shellInput = preset.command
-                                                executeShellCommandUi(preset.command)
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = palette.surface,
-                                            border = BorderStroke(1.dp, palette.border)
-                                        ) {
-                                            Text(
-                                                text = preset.title,
-                                                color = palette.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Command Input + Run + Ask ADB AI
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = shellInput,
-                                        onValueChange = { shellInput = it },
-                                        singleLine = true,
-                                        placeholder = { Text("pm list packages, wm density...", color = palette.textMuted, fontSize = 12.5.sp) },
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedTextColor = palette.textPrimary,
-                                            unfocusedTextColor = palette.textPrimary,
-                                            focusedBorderColor = palette.accent,
-                                            unfocusedBorderColor = palette.borderStrong
-                                        ),
-                                        textStyle = androidx.compose.ui.text.TextStyle(
-                                            fontFamily = MonoFontFamily,
-                                            fontSize = 13.sp
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("mobile_adb_shell_input")
-                                    )
-                                    Button(
-                                        onClick = { executeShellCommandUi(shellInput) },
-                                        enabled = !isRunningShell && shellInput.isNotBlank(),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = palette.accent,
-                                            contentColor = palette.onAccent
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 14.dp),
-                                        modifier = Modifier
-                                            .height(52.dp)
-                                            .testTag("mobile_adb_shell_run_btn")
-                                    ) {
-                                        if (isRunningShell) {
-                                            CircularProgressIndicator(strokeWidth = 2.dp, color = palette.onAccent, modifier = Modifier.size(18.dp))
-                                        } else {
-                                            Icon(Icons.Default.PlayArrow, contentDescription = "Run", modifier = Modifier.size(20.dp))
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = { showAiDialog = true },
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF7C3AED),
-                                            contentColor = Color.White
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("mobile_adb_ask_ai_btn")
-                                    ) {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Ask ADB AI", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { shellOutput = "" },
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, palette.borderStrong)
-                                    ) {
-                                        Text("Clear", color = palette.textSecondary, fontSize = 13.sp)
-                                    }
-                                }
-
-                                // Monospace Terminal Output
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = Color(0xFF060911),
-                                    border = BorderStroke(1.dp, palette.border),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(12.dp)
-                                    ) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = if (selected) palette.accent else palette.textSecondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(Modifier.height(2.dp))
                                         Text(
-                                            text = shellOutput.ifBlank { "$ _" },
-                                            color = Color(0xFF86EFAC),
-                                            fontFamily = MonoFontFamily,
-                                            fontSize = 12.sp,
-                                            lineHeight = 17.sp
+                                            text = tab.label,
+                                            color = if (selected) palette.accent else palette.textSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
                                         )
                                     }
                                 }
-                                Spacer(Modifier.height(6.dp))
                             }
                         }
-
-                        MobileAdbTab.SYSTEM -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                fun runSysAction(label: String, cmd: String) {
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(modifier = Modifier.fillMaxSize().widthIn(max = 560.dp)) {
+                    when (activeTab) {
+                        MobileAdbWorkspaceTab.TOOLS -> {
+                            MobileToolsGridTab(
+                                palette = palette,
+                                isRecordingTv = isRecordingTv,
+                                recordElapsedSec = recordElapsedSec,
+                                onOpenTool = { tool ->
+                                    activeToolWindow = tool
+                                    if (tool == MobileAdbToolWindow.APP_MANAGER && tvApps.isEmpty()) {
+                                        loadTvApps()
+                                    }
+                                }
+                            )
+                        }
+                        MobileAdbWorkspaceTab.SHELL_AI -> {
+                            MobileShellAndAiTab(
+                                palette = palette,
+                                subMode = shellSubMode,
+                                onSubModeChange = { shellSubMode = it },
+                                agentMessages = agentMessages,
+                                agentInput = agentInput,
+                                onAgentInputChange = { agentInput = it },
+                                isAgentWorking = isAgentWorking,
+                                agentStatusText = agentStatusText,
+                                onSendAgent = { sendAgentMessage(it) },
+                                onNewChat = { agentMessages = emptyList() },
+                                shellInput = shellInput,
+                                onShellInputChange = { shellInput = it },
+                                shellOutput = shellOutput,
+                                isRunningShell = isRunningShell,
+                                onRunShell = { executeShellCommandUi(it) }
+                            )
+                        }
+                        MobileAdbWorkspaceTab.SYSTEM -> {
+                            MobileSystemTab(
+                                palette = palette,
+                                isRunning = isRunningSystemCmd,
+                                onRunCmd = { label, cmd ->
                                     scope.launch {
                                         isRunningSystemCmd = true
                                         val res = runAdbShellRouted(cmd)
                                         isRunningSystemCmd = false
                                         Toast.makeText(
                                             context,
-                                            if (res.success) "$label applied" else res.error.ifBlank { "Action failed" },
+                                            if (res.success) "$label applied" else res.error.ifBlank { "Command failed" },
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
+                                },
+                                onRequestReboot = { showRebootConfirm = true }
+                            )
+                        }
+                        MobileAdbWorkspaceTab.SETTINGS -> {
+                            MobileSettingsTab(
+                                palette = palette,
+                                tvIp = tvIpInput,
+                                activeTransportLabel = activeTransportLabel,
+                                tvModel = bridgeStatus.tvModel.ifBlank { directState.deviceBanner },
+                                interactionMode = interactionMode,
+                                onSelectMode = { mode ->
+                                    interactionMode = mode
+                                    RnaAdbEngine.setMobileInteractionMode(context, mode)
+                                },
+                                useAdbForRemote = useAdbForRemote,
+                                onToggleAdbRemote = { enabled ->
+                                    useAdbForRemote = enabled
+                                    RnaAdbEngine.setMobileRemoteUsingAdb(context, enabled)
+                                },
+                                showSetupGuide = showSetupGuide,
+                                onToggleGuide = { showSetupGuide = !showSetupGuide },
+                                onDisconnect = {
+                                    manualDisconnected = true
+                                    activeToolWindow = null
+                                    scope.launch { RnaAdbEngine.disconnect() }
                                 }
-
-                                // Default Home Launcher
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = palette.surface,
-                                    border = BorderStroke(1.dp, palette.border),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text("Default TV Home App", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            Button(
-                                                onClick = {
-                                                    runSysAction(
-                                                        "RNA. TV Default Home",
-                                                        "cmd package set-home-activity com.frostysys.rnatv/com.frostysys.MainActivity && cmd role add-role-holder android.app.role.HOME com.frostysys.rnatv 2>/dev/null; echo OK"
-                                                    )
-                                                },
-                                                enabled = !isRunningSystemCmd,
-                                                shape = RoundedCornerShape(12.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("Set RNA. TV", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    runSysAction(
-                                                        "Stock TV Home",
-                                                        "pm enable com.google.android.tvlauncher 2>/dev/null; pm enable com.google.android.leanbacklauncher 2>/dev/null; cmd package set-home-activity com.google.android.tvlauncher/.MainActivity 2>/dev/null || cmd package set-home-activity com.google.android.leanbacklauncher/.MainActivity 2>/dev/null; echo OK"
-                                                    )
-                                                },
-                                                enabled = !isRunningSystemCmd,
-                                                shape = RoundedCornerShape(12.dp),
-                                                border = BorderStroke(1.dp, palette.borderStrong),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("Restore Stock", color = palette.textPrimary, fontSize = 12.5.sp)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Animation Speeds
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = palette.surface,
-                                    border = BorderStroke(1.dp, palette.border),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text("TV Animation Speed", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            listOf("Off (0x)" to "0.0", "Fast (0.5x)" to "0.5", "Normal (1x)" to "1.0").forEach { (lbl, scale) ->
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        runSysAction(
-                                                            "Animations $lbl",
-                                                            "settings put global window_animation_scale $scale && settings put global transition_animation_scale $scale && settings put global animator_duration_scale $scale && echo OK"
-                                                        )
-                                                    },
-                                                    enabled = !isRunningSystemCmd,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    border = BorderStroke(1.dp, palette.borderStrong),
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    Text(lbl, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Display DPI
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = palette.surface,
-                                    border = BorderStroke(1.dp, palette.border),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text("TV Display Density (DPI)", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            listOf("240" to "wm density 240", "320" to "wm density 320", "Reset" to "wm density reset").forEach { (lbl, cmd) ->
-                                                OutlinedButton(
-                                                    onClick = { runSysAction("DPI $lbl", cmd) },
-                                                    enabled = !isRunningSystemCmd,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    border = BorderStroke(1.dp, palette.borderStrong),
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    Text(lbl, color = palette.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Maintenance
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = palette.surface,
-                                    border = BorderStroke(1.dp, palette.border),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text("Maintenance", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            OutlinedButton(
-                                                onClick = { runSysAction("Cache Trim", "pm trim-caches 999999999999 && echo OK") },
-                                                enabled = !isRunningSystemCmd,
-                                                shape = RoundedCornerShape(12.dp),
-                                                border = BorderStroke(1.dp, palette.borderStrong),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(Icons.Default.CleaningServices, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Trim Caches", color = palette.textPrimary, fontSize = 12.5.sp)
-                                            }
-                                            Button(
-                                                onClick = { showRebootConfirm = true },
-                                                enabled = !isRunningSystemCmd,
-                                                shape = RoundedCornerShape(12.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Reboot TV", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                            }
+                            )
                         }
                     }
                 }
@@ -1727,177 +1254,93 @@ internal fun MobileAdbScreen(
         }
     }
 
-    // TV App Action Dialog
-    selectedApp?.let { app ->
+    // App Action Dialog (from App Manager sub-window)
+    val appToManage = selectedApp
+    if (appToManage != null) {
         AlertDialog(
             onDismissRequest = { if (!isRunningAppAction) selectedApp = null },
             containerColor = palette.surface,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
-            shape = RoundedCornerShape(22.dp),
             title = {
                 Column {
-                    Text(app.label, fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                    Text(app.packageName, fontFamily = MonoFontFamily, fontSize = 11.5.sp, color = palette.textMuted)
+                    Text(appToManage.label, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(appToManage.packageName, fontFamily = MonoFontFamily, fontSize = 11.sp, color = palette.accent)
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    fun performAction(actionKey: String, directBlock: suspend () -> AdbCommandResult, successToast: String) {
+                    fun runAppOp(action: String, fallbackShell: String) {
                         scope.launch {
                             isRunningAppAction = true
                             val ip = tvIpInput.trim()
                             val res = if (useBridgeActive && ip.isNotBlank() && bridgeStatus.reachable) {
-                                RnaControllerNetworkBridge.performTvAppActionViaBridge(ip, app.packageName, actionKey, app.isSystem)
+                                RnaControllerNetworkBridge.performTvAppActionViaBridge(ip, appToManage.packageName, action, appToManage.isSystem)
                             } else {
-                                directBlock()
+                                runAdbShellRouted(fallbackShell)
                             }
                             isRunningAppAction = false
                             selectedApp = null
                             Toast.makeText(
                                 context,
-                                if (res.success) successToast else res.error.ifBlank { "Action failed" },
+                                if (res.success) "Done" else res.error.ifBlank { "Action failed" },
                                 Toast.LENGTH_SHORT
                             ).show()
-                            if (res.success && (actionKey == "DISABLE" || actionKey == "ENABLE" || actionKey == "UNINSTALL")) {
-                                loadTvApps()
-                            }
+                            loadTvApps()
                         }
                     }
 
-                    MobileAppActionDialogRow(palette, "Launch on TV", Icons.Default.PlayArrow, EmeraldSuccess, !isRunningAppAction) {
-                        performAction("LAUNCH", { RnaAdbEngine.launchPackage(app.packageName) }, "Launched ${app.label}")
-                    }
-                    MobileAppActionDialogRow(
-                        palette,
-                        if (app.isEnabled) "Disable App" else "Enable App",
-                        Icons.Default.StopCircle,
-                        Color(0xFFFBBF24),
-                        !isRunningAppAction
+                    AdbDialogActionRow(
+                        palette = palette,
+                        icon = Icons.Default.PlayArrow,
+                        label = "Launch App",
+                        tint = EmeraldSuccess
                     ) {
-                        if (app.isEnabled) {
-                            performAction("DISABLE", { RnaAdbEngine.disablePackage(app.packageName) }, "Disabled ${app.label}")
-                        } else {
-                            performAction("ENABLE", { RnaAdbEngine.enablePackage(app.packageName) }, "Enabled ${app.label}")
+                        runAppOp("LAUNCH", "monkey -p ${appToManage.packageName} -c android.intent.category.LEANBACK_LAUNCHER 1 || monkey -p ${appToManage.packageName} 1")
+                    }
+
+                    if (appToManage.isEnabled) {
+                        AdbDialogActionRow(
+                            palette = palette,
+                            icon = Icons.Default.StopCircle,
+                            label = "Disable App",
+                            tint = Color(0xFFF59E0B)
+                        ) {
+                            runAppOp("DISABLE", "pm disable-user --user 0 ${appToManage.packageName}")
+                        }
+                    } else {
+                        AdbDialogActionRow(
+                            palette = palette,
+                            icon = Icons.Default.PlayArrow,
+                            label = "Enable App",
+                            tint = EmeraldSuccess
+                        ) {
+                            runAppOp("ENABLE", "pm enable --user 0 ${appToManage.packageName}")
                         }
                     }
-                    MobileAppActionDialogRow(palette, "Force Stop", Icons.Default.Close, palette.accent, !isRunningAppAction) {
-                        performAction("FORCE_STOP", { RnaAdbEngine.forceStopPackage(app.packageName) }, "Force stopped ${app.label}")
+
+                    AdbDialogActionRow(
+                        palette = palette,
+                        icon = Icons.Default.Close,
+                        label = "Force Stop",
+                        tint = palette.accent
+                    ) {
+                        runAppOp("FORCE_STOP", "am force-stop ${appToManage.packageName}")
                     }
-                    MobileAppActionDialogRow(palette, "Uninstall", Icons.Default.Delete, palette.danger, !isRunningAppAction) {
-                        performAction("UNINSTALL", { RnaAdbEngine.uninstallPackage(app.packageName, app.isSystem) }, "Uninstalled ${app.label}")
+
+                    AdbDialogActionRow(
+                        palette = palette,
+                        icon = Icons.Default.Delete,
+                        label = if (appToManage.isSystem) "Uninstall for User 0" else "Uninstall App",
+                        tint = palette.danger
+                    ) {
+                        val cmd = if (appToManage.isSystem) "pm uninstall -k --user 0 ${appToManage.packageName}" else "pm uninstall ${appToManage.packageName}"
+                        runAppOp("UNINSTALL", cmd)
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { selectedApp = null }, enabled = !isRunningAppAction) {
-                    Text("Close", color = palette.textSecondary)
-                }
-            }
-        )
-    }
-
-    // ADB AI Dialog
-    if (showAiDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!isAskingAi) showAiDialog = false },
-            containerColor = palette.surface,
-            titleContentColor = palette.textPrimary,
-            textContentColor = palette.textSecondary,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color(0xFFA78BFA))
-                    Text("ADB Shell AI", fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = aiPrompt,
-                        onValueChange = { aiPrompt = it },
-                        placeholder = { Text("e.g. disable bloatware, set 0.5x animations, show Wi-Fi IP...", color = palette.textMuted, fontSize = 12.5.sp) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = palette.textPrimary,
-                            unfocusedTextColor = palette.textPrimary,
-                            focusedBorderColor = Color(0xFFA78BFA),
-                            unfocusedBorderColor = palette.borderStrong
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                isAskingAi = true
-                                aiSuggestion = RnaAdbAiAssistant.generateAdbCommands(context, aiPrompt)
-                                isAskingAi = false
-                            }
-                        },
-                        enabled = !isAskingAi && aiPrompt.isNotBlank(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED), contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (isAskingAi) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Thinking...")
-                        } else {
-                            Text("Generate Command", fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    aiSuggestion?.let { s ->
-                        if (!s.error.isNullOrBlank()) {
-                            Text(s.error, color = palette.danger, fontSize = 12.5.sp)
-                        } else {
-                            if (s.explanation.isNotBlank()) {
-                                Text(s.explanation, color = palette.textPrimary, fontSize = 13.sp)
-                            }
-                            s.commands.forEach { cmd ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFF060911),
-                                    border = BorderStroke(1.dp, palette.border),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = cmd,
-                                            color = Color(0xFF86EFAC),
-                                            fontFamily = MonoFontFamily,
-                                            fontSize = 11.5.sp,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Button(
-                                            onClick = {
-                                                shellInput = cmd
-                                                showAiDialog = false
-                                                executeShellCommandUi(cmd)
-                                            },
-                                            shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = Color(0xFF041019)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Text("Run", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAiDialog = false }, enabled = !isAskingAi) {
+                TextButton(onClick = { if (!isRunningAppAction) selectedApp = null }) {
                     Text("Close", color = palette.textSecondary)
                 }
             }
@@ -1910,7 +1353,6 @@ internal fun MobileAdbScreen(
             containerColor = palette.surface,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
-            shape = RoundedCornerShape(20.dp),
             title = { Text("Reboot TV?", fontWeight = FontWeight.Bold) },
             text = { Text("Your Android TV will restart immediately.") },
             confirmButton = {
@@ -1918,11 +1360,10 @@ internal fun MobileAdbScreen(
                     onClick = {
                         showRebootConfirm = false
                         scope.launch { runAdbShellRouted("reboot") }
-                        Toast.makeText(context, "Reboot command sent", Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White)
                 ) {
-                    Text("Reboot", fontWeight = FontWeight.Bold)
+                    Text("Reboot")
                 }
             },
             dismissButton = {
@@ -1934,99 +1375,1256 @@ internal fun MobileAdbScreen(
     }
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// TAB 1: TOOLS GRID (Opens dedicated sub-windows)
+// ══════════════════════════════════════════════════════════════════════════════
+
 @Composable
-private fun MobileAdbActionCard(
+private fun MobileToolsGridTab(
     palette: MobilePalette,
-    title: String,
-    icon: ImageVector,
-    accent: Color,
-    enabled: Boolean,
-    testTag: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    isRecordingTv: Boolean,
+    recordElapsedSec: Int,
+    onOpenTool: (MobileAdbToolWindow) -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(18.dp),
-        color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
-        modifier = modifier
-            .heightIn(min = 92.dp)
-            .testTag(testTag)
+    val rows = remember { MobileAdbToolWindow.entries.chunked(2) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
+        if (isRecordingTv) {
+            Surface(
+                onClick = { onOpenTool(MobileAdbToolWindow.SCREEN_RECORD) },
+                shape = RoundedCornerShape(16.dp),
+                color = palette.danger.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(imageVector = icon, contentDescription = title, tint = accent, modifier = Modifier.size(20.dp))
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.FiberManualRecord, contentDescription = null, tint = palette.danger, modifier = Modifier.size(14.dp))
+                        Text("Recording TV", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    Text(
+                        text = formatTimerMmSs(recordElapsedSec),
+                        color = palette.danger,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
             }
-            Text(
-                text = title,
-                color = palette.textPrimary,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        }
+
+        rows.forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                pair.forEach { tool ->
+                    val isLiveRec = tool == MobileAdbToolWindow.SCREEN_RECORD && isRecordingTv
+                    val iconTint = when (tool) {
+                        MobileAdbToolWindow.SCREEN_RECORD -> if (isLiveRec) palette.danger else Color(0xFFEF4444)
+                        MobileAdbToolWindow.INSTALL_APK -> EmeraldSuccess
+                        MobileAdbToolWindow.SCREENSHOT -> Color(0xFF38BDF8)
+                        MobileAdbToolWindow.APP_MANAGER -> Color(0xFFA78BFA)
+                        MobileAdbToolWindow.ADB_REMOTE -> Color(0xFFF59E0B)
+                        MobileAdbToolWindow.SEND_FILE -> palette.accent
+                    }
+                    Surface(
+                        onClick = { onOpenTool(tool) },
+                        shape = RoundedCornerShape(20.dp),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, if (isLiveRec) palette.danger else palette.border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(124.dp)
+                            .testTag("mobile_adb_tool_${tool.name.lowercase()}")
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(16.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(iconTint.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = tool.icon,
+                                    contentDescription = tool.title,
+                                    tint = iconTint,
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isLiveRec) "Recording ${formatTimerMmSs(recordElapsedSec)}" else tool.title,
+                                color = if (isLiveRec) palette.danger else palette.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// DEDICATED TOOL SUB-WINDOWS
+// ══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun MobileFileTransferWindow(
+    palette: MobilePalette,
+    isApk: Boolean,
+    isTransferring: Boolean,
+    transferLabel: String,
+    transferProgress: Float,
+    lastResult: String?,
+    onPick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(16.dp))
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background((if (isApk) EmeraldSuccess else palette.accent).copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isApk) Icons.Default.InstallMobile else Icons.Default.CloudUpload,
+                contentDescription = null,
+                tint = if (isApk) EmeraldSuccess else palette.accent,
+                modifier = Modifier.size(34.dp)
             )
+        }
+        Text(
+            text = if (isApk) "Install APK on TV" else "Send File to TV Downloads",
+            color = palette.textPrimary,
+            fontFamily = DisplayFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 19.sp
+        )
+
+        if (isTransferring) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(transferLabel, color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    LinearProgressIndicator(
+                        progress = { transferProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)),
+                        color = if (isApk) EmeraldSuccess else palette.accent,
+                        trackColor = palette.surfaceElevated,
+                        strokeCap = StrokeCap.Round
+                    )
+                    Text("${(transferProgress * 100).toInt()}%", color = palette.textSecondary, fontFamily = MonoFontFamily, fontSize = 12.sp)
+                }
+            }
+        } else {
+            Button(
+                onClick = onPick,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isApk) EmeraldSuccess else palette.accent,
+                    contentColor = Color(0xFF041019)
+                ),
+                modifier = Modifier.fillMaxWidth().height(54.dp).testTag(if (isApk) "mobile_adb_pick_apk_btn" else "mobile_adb_pick_file_btn")
+            ) {
+                Icon(if (isApk) Icons.Default.InstallMobile else Icons.Default.CloudUpload, contentDescription = null)
+                Spacer(Modifier.width(10.dp))
+                Text(if (isApk) "Select APK File" else "Select File", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+        }
+
+        if (!lastResult.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = lastResult,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun RemoteMiniKey(
+private fun MobileScreenshotWindow(
     palette: MobilePalette,
-    icon: ImageVector,
-    contentDescription: String,
-    tint: Color = palette.textPrimary,
-    onClick: () -> Unit
+    isCapturing: Boolean,
+    bitmap: ImageBitmap?,
+    hasBytes: Boolean,
+    onCapture: () -> Unit,
+    onSave: () -> Unit
 ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                when {
+                    isCapturing -> CircularProgressIndicator(color = palette.accent)
+                    bitmap != null -> Image(
+                        bitmap = bitmap,
+                        contentDescription = "TV Screenshot",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    else -> Icon(Icons.Default.CameraAlt, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(42.dp))
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = onCapture,
+                enabled = !isCapturing,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                modifier = Modifier.weight(1f).height(52.dp).testTag("mobile_adb_capture_shot_btn")
+            ) {
+                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Capture", fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = onSave,
+                enabled = hasBytes && !isCapturing,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.weight(1f).height(52.dp).testTag("mobile_adb_save_shot_btn")
+            ) {
+                Icon(Icons.Default.Download, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Save", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileScreenRecordWindow(
+    palette: MobilePalette,
+    isRecording: Boolean,
+    isStopping: Boolean,
+    elapsedSec: Int,
+    downloadProgress: Float,
+    lastSavedName: String?,
+    onStart: () -> Unit,
+    onStop: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(20.dp))
+
+        Box(
+            modifier = Modifier
+                .size(86.dp)
+                .clip(CircleShape)
+                .background(if (isRecording) palette.danger.copy(alpha = 0.18f) else palette.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isRecording) Icons.Default.FiberManualRecord else Icons.Default.Videocam,
+                contentDescription = "Screen Record",
+                tint = if (isRecording) palette.danger else palette.accent,
+                modifier = Modifier.size(40.dp)
+            )
+        }
+
+        if (isRecording) {
+            Text(
+                text = formatTimerMmSs(elapsedSec),
+                color = palette.danger,
+                fontFamily = MonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 36.sp
+            )
+        } else {
+            Text(
+                text = if (isStopping) "Saving recording to phone..." else "TV Screen Recording",
+                color = palette.textPrimary,
+                fontFamily = DisplayFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp
+            )
+        }
+
+        if (isStopping) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Transferring MP4 to Phone...", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    LinearProgressIndicator(
+                        progress = { downloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)),
+                        color = palette.accent,
+                        trackColor = palette.surfaceElevated,
+                        strokeCap = StrokeCap.Round
+                    )
+                    Text("${(downloadProgress * 100).toInt()}%", color = palette.textSecondary, fontFamily = MonoFontFamily, fontSize = 12.sp)
+                }
+            }
+        } else if (isRecording) {
+            Button(
+                onClick = onStop,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White),
+                modifier = Modifier.fillMaxWidth().height(54.dp).testTag("mobile_adb_stop_record_btn")
+            ) {
+                Icon(Icons.Default.StopCircle, contentDescription = null)
+                Spacer(Modifier.width(10.dp))
+                Text("Stop & Save to Phone", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+        } else {
+            Button(
+                onClick = onStart,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White),
+                modifier = Modifier.fillMaxWidth().height(54.dp).testTag("mobile_adb_start_record_btn")
+            ) {
+                Icon(Icons.Default.FiberManualRecord, contentDescription = null)
+                Spacer(Modifier.width(10.dp))
+                Text("Start Recording", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+        }
+
+        if (!lastSavedName.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = EmeraldSuccess.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Saved: Movies/RNA_TV/$lastSavedName",
+                    color = EmeraldSuccess,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileAppsManagerWindow(
+    palette: MobilePalette,
+    apps: List<BridgeTvAppInfo>,
+    isLoading: Boolean,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    filterIndex: Int,
+    onFilterChange: (Int) -> Unit,
+    onSelectApp: (BridgeTvAppInfo) -> Unit
+) {
+    val filtered = remember(apps, searchQuery, filterIndex) {
+        val q = searchQuery.trim().lowercase()
+        apps.filter { app ->
+            val matchFilter = when (filterIndex) {
+                1 -> !app.isSystem
+                2 -> app.isSystem
+                3 -> !app.isEnabled
+                else -> true
+            }
+            val matchQuery = q.isBlank() || app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q)
+            matchFilter && matchQuery
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchChange,
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = palette.textSecondary) },
+            placeholder = { Text("Search apps...", fontSize = 13.sp) },
+            modifier = Modifier.fillMaxWidth().testTag("mobile_adb_apps_search"),
+            colors = adbTextFieldColors(palette)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("All", "User", "System", "Disabled").forEachIndexed { idx, label ->
+                val selected = filterIndex == idx
+                Surface(
+                    onClick = { onFilterChange(idx) },
+                    shape = RoundedCornerShape(50),
+                    color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.surface,
+                    border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                        Text(
+                            text = label,
+                            color = if (selected) palette.accent else palette.textSecondary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isLoading && apps.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = palette.accent)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)
+            ) {
+                items(filtered, key = { it.packageName }) { app ->
+                    Surface(
+                        onClick = { onSelectApp(app) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = app.label,
+                                    color = palette.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = app.packageName,
+                                    color = palette.textSecondary,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!app.isEnabled) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "DISABLED",
+                                        color = Color(0xFFF59E0B),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileAdbRemoteWindow(
+    palette: MobilePalette,
+    quickText: String,
+    onQuickTextChange: (String) -> Unit,
+    onKey: (Int) -> Unit,
+    onSendText: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        // D-Pad cluster
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            RemoteCircleBtn(palette, Icons.Default.KeyboardArrowUp, "Up") { onKey(KeyEvent.KEYCODE_DPAD_UP) }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RemoteCircleBtn(palette, Icons.Default.KeyboardArrowLeft, "Left") { onKey(KeyEvent.KEYCODE_DPAD_LEFT) }
+                Surface(
+                    onClick = { onKey(KeyEvent.KEYCODE_DPAD_CENTER) },
+                    shape = CircleShape,
+                    color = palette.accent,
+                    modifier = Modifier.size(68.dp).testTag("mobile_adb_remote_ok")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("OK", color = palette.onAccent, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                }
+                RemoteCircleBtn(palette, Icons.Default.KeyboardArrowRight, "Right") { onKey(KeyEvent.KEYCODE_DPAD_RIGHT) }
+            }
+            RemoteCircleBtn(palette, Icons.Default.KeyboardArrowDown, "Down") { onKey(KeyEvent.KEYCODE_DPAD_DOWN) }
+        }
+
+        // System nav row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            RemotePillBtn(palette, Icons.AutoMirrored.Filled.ArrowBack, "Back") { onKey(KeyEvent.KEYCODE_BACK) }
+            RemotePillBtn(palette, Icons.Default.Home, "Home") { onKey(KeyEvent.KEYCODE_HOME) }
+            RemotePillBtn(palette, Icons.Default.PowerSettingsNew, "Power", tint = palette.danger) { onKey(KeyEvent.KEYCODE_POWER) }
+        }
+
+        // Volume row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            RemotePillBtn(palette, Icons.Default.VolumeDown, "Vol -") { onKey(KeyEvent.KEYCODE_VOLUME_DOWN) }
+            RemotePillBtn(palette, Icons.Default.VolumeOff, "Mute") { onKey(KeyEvent.KEYCODE_VOLUME_MUTE) }
+            RemotePillBtn(palette, Icons.Default.VolumeUp, "Vol +") { onKey(KeyEvent.KEYCODE_VOLUME_UP) }
+        }
+
+        // Text input
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = quickText,
+                onValueChange = onQuickTextChange,
+                singleLine = true,
+                placeholder = { Text("Type text on TV...", fontSize = 13.sp) },
+                modifier = Modifier.weight(1f),
+                colors = adbTextFieldColors(palette)
+            )
+            Surface(
+                onClick = { onSendText(quickText) },
+                shape = RoundedCornerShape(14.dp),
+                color = palette.accent,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = palette.onAccent)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteCircleBtn(palette: MobilePalette, icon: ImageVector, label: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
+        modifier = Modifier.size(58.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = label, tint = palette.textPrimary, modifier = Modifier.size(26.dp))
+        }
+    }
+}
+
+@Composable
+private fun RemotePillBtn(palette: MobilePalette, icon: ImageVector, label: String, tint: Color = palette.textPrimary, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = palette.surfaceElevated,
+        color = palette.surface,
         border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier.size(48.dp)
+        modifier = Modifier.height(48.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(imageVector = icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(22.dp))
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+            Text(label, color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// TAB 2: SHELL & CONVERSATIONAL AI AGENT
+// ══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun MobileShellAndAiTab(
+    palette: MobilePalette,
+    subMode: Int,
+    onSubModeChange: (Int) -> Unit,
+    agentMessages: List<AdbAgentMessage>,
+    agentInput: String,
+    onAgentInputChange: (String) -> Unit,
+    isAgentWorking: Boolean,
+    agentStatusText: String,
+    onSendAgent: (String) -> Unit,
+    onNewChat: () -> Unit,
+    shellInput: String,
+    onShellInputChange: (String) -> Unit,
+    shellOutput: String,
+    isRunningShell: Boolean,
+    onRunShell: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Segmented toggle: AI Agent vs Raw Shell
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = { onSubModeChange(0) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (subMode == 0) palette.accent.copy(alpha = 0.16f) else palette.surface,
+                border = BorderStroke(1.dp, if (subMode == 0) palette.accent else palette.border),
+                modifier = Modifier.weight(1f).height(42.dp).testTag("mobile_adb_submode_ai")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = if (subMode == 0) palette.accent else palette.textSecondary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("AI Agent", color = if (subMode == 0) palette.accent else palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+            Surface(
+                onClick = { onSubModeChange(1) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (subMode == 1) palette.accent.copy(alpha = 0.16f) else palette.surface,
+                border = BorderStroke(1.dp, if (subMode == 1) palette.accent else palette.border),
+                modifier = Modifier.weight(1f).height(42.dp).testTag("mobile_adb_submode_shell")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Default.Terminal, contentDescription = null, tint = if (subMode == 1) palette.accent else palette.textSecondary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Shell", color = if (subMode == 1) palette.accent else palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+            if (subMode == 0 && agentMessages.isNotEmpty()) {
+                IconButton(
+                    onClick = onNewChat,
+                    modifier = Modifier.size(42.dp).testTag("mobile_adb_agent_new_chat")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "New Chat", tint = palette.textSecondary)
+                }
+            }
+        }
+
+        if (subMode == 0) {
+            // Conversational ADB Agent
+            val listState = rememberLazyListState()
+            LaunchedEffect(agentMessages.size, isAgentWorking) {
+                if (agentMessages.isNotEmpty()) {
+                    listState.animateScrollToItem(agentMessages.lastIndex)
+                }
+            }
+
+            if (agentMessages.isEmpty()) {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Spacer(Modifier.height(6.dp))
+                    RnaAdbAiAssistant.agentStarterPrompts.forEach { starter ->
+                        Surface(
+                            onClick = { onSendAgent(starter) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.surface,
+                            border = BorderStroke(1.dp, palette.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                Text(starter, color = palette.textPrimary, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    items(agentMessages, key = { it.id }) { msg ->
+                        when (msg.role) {
+                            AdbAgentRole.USER -> {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
+                                        color = palette.accent.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.4f)),
+                                        modifier = Modifier.widthIn(max = 310.dp)
+                                    ) {
+                                        Text(
+                                            text = msg.text,
+                                            color = palette.textPrimary,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            AdbAgentRole.TOOL_EXEC -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF0A101B),
+                                    border = BorderStroke(1.dp, if (!msg.isError) EmeraldSuccess.copy(alpha = 0.45f) else palette.danger.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(11.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "$ ${msg.command}",
+                                            color = if (!msg.isError) EmeraldSuccess else palette.danger,
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (msg.commandOutput.isNotBlank()) {
+                                            Text(
+                                                text = msg.commandOutput.take(900),
+                                                color = Color(0xFFCBD5E1),
+                                                fontFamily = MonoFontFamily,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            AdbAgentRole.ASSISTANT -> {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp),
+                                    color = palette.surface,
+                                    border = BorderStroke(1.dp, palette.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = msg.text,
+                                        color = palette.textPrimary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (isAgentWorking) {
+                        item {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                                Text(agentStatusText.ifBlank { "Working..." }, color = palette.accent, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Agent prompt input bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = agentInput,
+                    onValueChange = onAgentInputChange,
+                    singleLine = true,
+                    placeholder = { Text("Describe what to run or modify...", fontSize = 13.sp) },
+                    modifier = Modifier.weight(1f).testTag("mobile_adb_agent_input"),
+                    colors = adbTextFieldColors(palette)
+                )
+                Surface(
+                    onClick = { onSendAgent(agentInput) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (agentInput.isNotBlank() && !isAgentWorking) palette.accent else palette.surfaceElevated,
+                    modifier = Modifier.size(52.dp).testTag("mobile_adb_agent_send_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send",
+                            tint = if (agentInput.isNotBlank() && !isAgentWorking) palette.onAccent else palette.textMuted
+                        )
+                    }
+                }
+            }
+        } else {
+            // Raw Shell
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "Model" to "getprop ro.product.model",
+                    "Storage" to "df -h /data",
+                    "RAM" to "free -m",
+                    "IP" to "ip route"
+                ).forEach { (label, cmd) ->
+                    Surface(
+                        onClick = { onRunShell(cmd) },
+                        shape = RoundedCornerShape(50),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                            Text(label, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF070C15),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                Text(
+                    text = shellOutput.ifBlank { "$ _" },
+                    color = EmeraldSuccess,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = shellInput,
+                    onValueChange = onShellInputChange,
+                    singleLine = true,
+                    placeholder = { Text("Enter shell command...", fontSize = 13.sp) },
+                    modifier = Modifier.weight(1f).testTag("mobile_adb_shell_input"),
+                    colors = adbTextFieldColors(palette)
+                )
+                Surface(
+                    onClick = {
+                        val c = shellInput.trim()
+                        if (c.isNotBlank() && !isRunningShell) {
+                            onShellInputChange("")
+                            onRunShell(c)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.accent,
+                    modifier = Modifier.size(52.dp).testTag("mobile_adb_shell_run_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isRunningShell) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.onAccent)
+                        } else {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Run", tint = palette.onAccent)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// TAB 3: SYSTEM TWEAKS
+// ══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun MobileSystemTab(
+    palette: MobilePalette,
+    isRunning: Boolean,
+    onRunCmd: (String, String) -> Unit,
+    onRequestReboot: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SystemControlCard(palette = palette, title = "Default Home Launcher") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { onRunCmd("RNA. TV Home", "cmd package set-home-activity com.frostysys.rnatv/com.frostysys.MainActivity") },
+                    enabled = !isRunning,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                    modifier = Modifier.weight(1f).height(44.dp)
+                ) {
+                    Text("Set RNA. TV", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                OutlinedButton(
+                    onClick = { onRunCmd("Stock Home", "pm enable com.google.android.tvlauncher || pm enable com.google.android.apps.tv.launcherx") },
+                    enabled = !isRunning,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.weight(1f).height(44.dp)
+                ) {
+                    Text("Restore Stock", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            }
+        }
+
+        SystemControlCard(palette = palette, title = "Animation Speed") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf("0x" to "0", "0.5x" to "0.5", "1x" to "1").forEach { (label, scale) ->
+                    OutlinedButton(
+                        onClick = {
+                            onRunCmd(
+                                "Animations $label",
+                                "settings put global window_animation_scale $scale && settings put global transition_animation_scale $scale && settings put global animator_duration_scale $scale"
+                            )
+                        },
+                        enabled = !isRunning,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.weight(1f).height(44.dp)
+                    ) {
+                        Text(label, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
+        SystemControlCard(palette = palette, title = "Display Density (DPI)") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf("240" to "wm density 240", "320" to "wm density 320", "Reset" to "wm density reset").forEach { (label, cmd) ->
+                    OutlinedButton(
+                        onClick = { onRunCmd("DPI $label", cmd) },
+                        enabled = !isRunning,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.weight(1f).height(44.dp)
+                    ) {
+                        Text(label, color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onRunCmd("Trim Caches", "pm trim-caches 999999999999") },
+                enabled = !isRunning,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.weight(1f).height(50.dp)
+            ) {
+                Icon(Icons.Default.CleaningServices, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Trim Cache", color = palette.textPrimary, fontWeight = FontWeight.SemiBold)
+            }
+            Button(
+                onClick = onRequestReboot,
+                enabled = !isRunning,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White),
+                modifier = Modifier.weight(1f).height(50.dp)
+            ) {
+                Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Reboot TV", fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
 
 @Composable
-private fun MobileAppActionDialogRow(
+private fun SystemControlCard(
     palette: MobilePalette,
-    label: String,
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(title, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            content()
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// TAB 4: SETTINGS TAB
+// ══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun MobileSettingsTab(
+    palette: MobilePalette,
+    tvIp: String,
+    activeTransportLabel: String,
+    tvModel: String,
+    interactionMode: MobileAdbInteractionMode,
+    onSelectMode: (MobileAdbInteractionMode) -> Unit,
+    useAdbForRemote: Boolean,
+    onToggleAdbRemote: (Boolean) -> Unit,
+    showSetupGuide: Boolean,
+    onToggleGuide: () -> Unit,
+    onDisconnect: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Active Connection", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                    text = listOfNotNull(
+                        activeTransportLabel,
+                        tvIp.ifBlank { null },
+                        tvModel.ifBlank { null }
+                    ).joinToString(" • "),
+                    color = palette.accent,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        SystemControlCard(palette = palette, title = "Default Connection Method") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(
+                    MobileAdbInteractionMode.AUTO to "Auto",
+                    MobileAdbInteractionMode.TV_BRIDGE to "TV Bridge",
+                    MobileAdbInteractionMode.DIRECT_PHONE to "Direct ADB"
+                ).forEach { (mode, label) ->
+                    val selected = interactionMode == mode
+                    Surface(
+                        onClick = { onSelectMode(mode) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.surfaceElevated,
+                        border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
+                        modifier = Modifier.weight(1f).height(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                color = if (selected) palette.accent else palette.textPrimary,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Use ADB for TV Remote", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Switch(
+                    checked = useAdbForRemote,
+                    onCheckedChange = onToggleAdbRemote,
+                    colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent)
+                )
+            }
+        }
+
+        OutlinedButton(
+            onClick = onToggleGuide,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) {
+            Icon(Icons.Default.HelpOutline, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (showSetupGuide) "Hide Setup Guide" else "Setup Guide", color = palette.textPrimary, fontWeight = FontWeight.SemiBold)
+        }
+
+        if (showSetupGuide) {
+            AdbSetupGuideCard(palette = palette)
+        }
+
+        HorizontalDivider(color = palette.border)
+
+        Button(
+            onClick = onDisconnect,
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White),
+            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("mobile_adb_disconnect_btn")
+        ) {
+            Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Disconnect", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun AdbSetupGuideCard(palette: MobilePalette) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Setup Steps", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text("1. On TV: Settings → Device Preferences → About → click Build 7 times.", color = palette.textSecondary, fontSize = 12.sp)
+            Text("2. Open Developer Options → enable USB Debugging (and Wireless Debugging on Android 11+).", color = palette.textSecondary, fontSize = 12.sp)
+            Text("3. Connect ADB Tools on TV for TV Bridge, or connect directly via IP:Port.", color = palette.textSecondary, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun AdbDialogActionRow(
+    palette: MobilePalette,
     icon: ImageVector,
+    label: String,
     tint: Color,
-    enabled: Boolean,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         color = palette.surfaceElevated,
         border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -2034,6 +2632,23 @@ private fun MobileAppActionDialogRow(
             Text(label, color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         }
     }
+}
+
+@Composable
+private fun adbTextFieldColors(palette: MobilePalette) = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = palette.textPrimary,
+    unfocusedTextColor = palette.textPrimary,
+    focusedBorderColor = palette.accent,
+    unfocusedBorderColor = palette.border,
+    cursorColor = palette.accent,
+    focusedLabelColor = palette.accent,
+    unfocusedLabelColor = palette.textSecondary
+)
+
+private fun formatTimerMmSs(totalSeconds: Int): String {
+    val m = totalSeconds / 60
+    val s = totalSeconds % 60
+    return String.format(Locale.US, "%02d:%02d", m, s)
 }
 
 private fun queryUriMeta(context: Context, uri: Uri): Pair<String, Long> {
@@ -2089,5 +2704,40 @@ private suspend fun savePngToPhoneGallery(context: Context, pngBytes: ByteArray)
         }
     } catch (_: Exception) {
         false
+    }
+}
+
+private suspend fun saveMp4ToPhoneMovies(context: Context, sourceMp4: File): String? = withContext(Dispatchers.IO) {
+    val fileName = "RNA_TV_${System.currentTimeMillis()}.mp4"
+    try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/RNA_TV")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext null
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(sourceMp4).use { fis -> fis.copyTo(out, 32 * 1024) }
+                out.flush()
+            } ?: return@withContext null
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            fileName
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "RNA_TV")
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = File(dir, fileName)
+            FileInputStream(sourceMp4).use { fis ->
+                FileOutputStream(outFile).use { fos -> fis.copyTo(fos, 32 * 1024) }
+            }
+            fileName
+        }
+    } catch (_: Exception) {
+        null
     }
 }

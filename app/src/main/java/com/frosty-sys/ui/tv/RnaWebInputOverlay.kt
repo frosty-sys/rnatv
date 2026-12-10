@@ -159,93 +159,12 @@ fun RnaWebInputOverlay(
                     .fillMaxSize()
                     .testTag("rna_virtual_mouse_canvas")
             ) {
-                when (cursorDesign) {
-                    RnaCursorDesign.CLASSIC_ARROW -> {
-                        val path = Path().apply {
-                            moveTo(cursorX, cursorY)
-                            lineTo(cursorX + 24f, cursorY + 18f)
-                            lineTo(cursorX + 12f, cursorY + 19f)
-                            lineTo(cursorX + 17f, cursorY + 31f)
-                            lineTo(cursorX + 10f, cursorY + 33f)
-                            lineTo(cursorX + 5f, cursorY + 21f)
-                            lineTo(cursorX, cursorY + 26f)
-                            close()
-                        }
-                        drawPath(
-                            path = path,
-                            color = Color(0xFF0A0C14),
-                            style = Stroke(width = 5f)
-                        )
-                        drawPath(
-                            path = path,
-                            color = if (isCursorPressed) CyanPrimary else Color.White
-                        )
-                        drawCircle(
-                            color = CyanPrimary.copy(alpha = if (isCursorPressed) 0.55f else 0.28f),
-                            radius = if (isCursorPressed) 22f else 9f,
-                            center = Offset(cursorX + 3f, cursorY + 3f)
-                        )
-                    }
-
-                    RnaCursorDesign.CYBER_RING -> {
-                        val outerRadius = if (isCursorPressed) 16f else 20f
-                        drawCircle(
-                            color = Color(0xCC0D101A),
-                            radius = outerRadius + 2f,
-                            center = Offset(cursorX, cursorY),
-                            style = Stroke(width = 5f)
-                        )
-                        drawCircle(
-                            color = CyanPrimary,
-                            radius = outerRadius,
-                            center = Offset(cursorX, cursorY),
-                            style = Stroke(width = 3f)
-                        )
-                        drawCircle(
-                            color = if (isCursorPressed) EmeraldSuccess else Color.White,
-                            radius = if (isCursorPressed) 6f else 4f,
-                            center = Offset(cursorX, cursorY)
-                        )
-                    }
-
-                    RnaCursorDesign.NEON_CROSSHAIR -> {
-                        val arm = 18f
-                        val gap = 5f
-                        val c = if (isCursorPressed) EmeraldSuccess else CyanPrimary
-                        // Dark shadow backing
-                        drawLine(Color.Black, Offset(cursorX - arm, cursorY), Offset(cursorX - gap, cursorY), strokeWidth = 5f)
-                        drawLine(Color.Black, Offset(cursorX + gap, cursorY), Offset(cursorX + arm, cursorY), strokeWidth = 5f)
-                        drawLine(Color.Black, Offset(cursorX, cursorY - arm), Offset(cursorX, cursorY - gap), strokeWidth = 5f)
-                        drawLine(Color.Black, Offset(cursorX, cursorY + gap), Offset(cursorX, cursorY + arm), strokeWidth = 5f)
-                        // Foreground crosshair
-                        drawLine(c, Offset(cursorX - arm, cursorY), Offset(cursorX - gap, cursorY), strokeWidth = 2.6f)
-                        drawLine(c, Offset(cursorX + gap, cursorY), Offset(cursorX + arm, cursorY), strokeWidth = 2.6f)
-                        drawLine(c, Offset(cursorX, cursorY - arm), Offset(cursorX, cursorY - gap), strokeWidth = 2.6f)
-                        drawLine(c, Offset(cursorX, cursorY + gap), Offset(cursorX, cursorY + arm), strokeWidth = 2.6f)
-                        drawCircle(Color.White, radius = 3f, center = Offset(cursorX, cursorY))
-                    }
-
-                    RnaCursorDesign.MINIMAL_ORB -> {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color.White,
-                                    CyanPrimary.copy(alpha = 0.85f),
-                                    VioletSecondary.copy(alpha = 0.0f)
-                                ),
-                                center = Offset(cursorX, cursorY),
-                                radius = if (isCursorPressed) 26f else 18f
-                            ),
-                            radius = if (isCursorPressed) 26f else 18f,
-                            center = Offset(cursorX, cursorY)
-                        )
-                        drawCircle(
-                            color = Color.White,
-                            radius = 5f,
-                            center = Offset(cursorX, cursorY)
-                        )
-                    }
-                }
+                drawRnaCursorDesign(
+                    cursorDesign = cursorDesign,
+                    cursorX = cursorX,
+                    cursorY = cursorY,
+                    isCursorPressed = isCursorPressed
+                )
             }
         }
 
@@ -567,3 +486,97 @@ fun RnaWebInputOverlay(
         }
     }
 }
+
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRnaCursorDesign(
+    cursorDesign: RnaCursorDesign,
+    cursorX: Float,
+    cursorY: Float,
+    isCursorPressed: Boolean
+) {
+    when (cursorDesign) {
+        RnaCursorDesign.CLASSIC_ARROW -> {
+            val path = Path().apply {
+                moveTo(cursorX, cursorY)
+                lineTo(cursorX + 24f, cursorY + 18f)
+                lineTo(cursorX + 12f, cursorY + 19f)
+                lineTo(cursorX + 17f, cursorY + 31f)
+                lineTo(cursorX + 10f, cursorY + 33f)
+                lineTo(cursorX + 5f, cursorY + 21f)
+                lineTo(cursorX, cursorY + 26f)
+                close()
+            }
+            drawPath(
+                path = path,
+                color = Color(0xFF0A0C14),
+                style = Stroke(width = 5f)
+            )
+            drawPath(
+                path = path,
+                color = if (isCursorPressed) CyanPrimary else Color.White
+            )
+            drawCircle(
+                color = CyanPrimary.copy(alpha = if (isCursorPressed) 0.55f else 0.28f),
+                radius = if (isCursorPressed) 22f else 9f,
+                center = Offset(cursorX + 3f, cursorY + 3f)
+            )
+        }
+
+        RnaCursorDesign.CYBER_RING -> {
+            val outerRadius = if (isCursorPressed) 16f else 20f
+            drawCircle(
+                color = Color(0xCC0D101A),
+                radius = outerRadius + 2f,
+                center = Offset(cursorX, cursorY),
+                style = Stroke(width = 5f)
+            )
+            drawCircle(
+                color = CyanPrimary,
+                radius = outerRadius,
+                center = Offset(cursorX, cursorY),
+                style = Stroke(width = 3f)
+            )
+            drawCircle(
+                color = if (isCursorPressed) EmeraldSuccess else Color.White,
+                radius = if (isCursorPressed) 6f else 4f,
+                center = Offset(cursorX, cursorY)
+            )
+        }
+
+        RnaCursorDesign.NEON_CROSSHAIR -> {
+            val arm = 18f
+            val gap = 5f
+            val c = if (isCursorPressed) EmeraldSuccess else CyanPrimary
+            drawLine(Color.Black, Offset(cursorX - arm, cursorY), Offset(cursorX - gap, cursorY), strokeWidth = 5f)
+            drawLine(Color.Black, Offset(cursorX + gap, cursorY), Offset(cursorX + arm, cursorY), strokeWidth = 5f)
+            drawLine(Color.Black, Offset(cursorX, cursorY - arm), Offset(cursorX, cursorY - gap), strokeWidth = 5f)
+            drawLine(Color.Black, Offset(cursorX, cursorY + gap), Offset(cursorX, cursorY + arm), strokeWidth = 5f)
+            drawLine(c, Offset(cursorX - arm, cursorY), Offset(cursorX - gap, cursorY), strokeWidth = 2.6f)
+            drawLine(c, Offset(cursorX + gap, cursorY), Offset(cursorX + arm, cursorY), strokeWidth = 2.6f)
+            drawLine(c, Offset(cursorX, cursorY - arm), Offset(cursorX, cursorY - gap), strokeWidth = 2.6f)
+            drawLine(c, Offset(cursorX, cursorY + gap), Offset(cursorX, cursorY + arm), strokeWidth = 2.6f)
+            drawCircle(Color.White, radius = 3f, center = Offset(cursorX, cursorY))
+        }
+
+        RnaCursorDesign.MINIMAL_ORB -> {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White,
+                        CyanPrimary.copy(alpha = 0.85f),
+                        VioletSecondary.copy(alpha = 0.0f)
+                    ),
+                    center = Offset(cursorX, cursorY),
+                    radius = if (isCursorPressed) 26f else 18f
+                ),
+                radius = if (isCursorPressed) 26f else 18f,
+                center = Offset(cursorX, cursorY)
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 5f,
+                center = Offset(cursorX, cursorY)
+            )
+        }
+    }
+}
+

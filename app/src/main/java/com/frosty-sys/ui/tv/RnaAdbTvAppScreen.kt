@@ -109,6 +109,9 @@ internal fun RnaAdbTvAppScreen(
     var manualPortText by remember { mutableStateOf(RnaAdbEngine.getLastPort(context).toString()) }
     var autoConnectAttempted by remember { mutableStateOf(false) }
 
+    val navConnectFocusRequester = remember { FocusRequester() }
+    val navAppsFocusRequester = remember { FocusRequester() }
+
     LaunchedEffect(Unit) {
         RnaAdbEngine.syncPreferences(context)
         debugState = RnaAdbEngine.inspectDeviceDebugState(context)
@@ -119,6 +122,18 @@ internal fun RnaAdbTvAppScreen(
             val res = RnaAdbEngine.autoConnectLocalTv(context)
             if (res.success) {
                 showConnectGuide = false
+            }
+        }
+    }
+
+    // Guarantee D-Pad focus lands cleanly inside ADB Tools on open AND right after auto-connect!
+    LaunchedEffect(showConnectGuide) {
+        delay(90L)
+        runCatching {
+            if (showConnectGuide) {
+                navConnectFocusRequester.requestFocus()
+            } else {
+                navAppsFocusRequester.requestFocus()
             }
         }
     }
@@ -165,8 +180,8 @@ internal fun RnaAdbTvAppScreen(
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_rna_adb_logo_1796824267675),
-                    contentDescription = "RNA ADB",
+                    painter = painterResource(id = R.drawable.ic_rna_adb_tools_logo),
+                    contentDescription = "ADB Tools",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(44.dp)
@@ -174,7 +189,7 @@ internal fun RnaAdbTvAppScreen(
                 )
                 Column {
                     Text(
-                        text = "RNA. ADB",
+                        text = "ADB Tools",
                         color = Color.White,
                         fontFamily = DisplayFontFamily,
                         fontSize = 18.sp,
@@ -218,7 +233,8 @@ internal fun RnaAdbTvAppScreen(
                 icon = if (adbState.status == AdbConnectionStatus.CONNECTED) Icons.Default.Wifi else Icons.Default.Link,
                 selected = showConnectGuide,
                 accent = if (adbState.status == AdbConnectionStatus.CONNECTED) EmeraldSuccess else AmberAccent,
-                testTag = "adb_nav_connect_btn"
+                testTag = "adb_nav_connect_btn",
+                modifier = Modifier.focusRequester(navConnectFocusRequester)
             ) {
                 showConnectGuide = !showConnectGuide
             }
@@ -231,7 +247,8 @@ internal fun RnaAdbTvAppScreen(
                 icon = Icons.Default.Apps,
                 selected = !showConnectGuide && selectedTab == 0,
                 accent = CyanPrimary,
-                testTag = "adb_nav_apps_tab"
+                testTag = "adb_nav_apps_tab",
+                modifier = Modifier.focusRequester(navAppsFocusRequester)
             ) {
                 showConnectGuide = false
                 selectedTab = 0
@@ -472,15 +489,14 @@ private fun AdbSetupAndConnectPane(
                         onClick = onDisconnect
                     )
                 } else {
-                    Box(modifier = Modifier.focusRequester(firstFocus)) {
-                        AdbActionChip(
-                            label = "Connect Now",
-                            icon = Icons.Default.Bolt,
-                            accent = EmeraldSuccess,
-                            testTag = "adb_connect_now_btn",
-                            onClick = onAutoConnect
-                        )
-                    }
+                    AdbActionChip(
+                        label = "Connect Now",
+                        icon = Icons.Default.Bolt,
+                        accent = EmeraldSuccess,
+                        testTag = "adb_connect_now_btn",
+                        modifier = Modifier.focusRequester(firstFocus),
+                        onClick = onAutoConnect
+                    )
                 }
             }
         }
@@ -1078,47 +1094,85 @@ private fun AdbTvShellTab(
             listOf(
                 ShellLogEntry(
                     id = 1L,
-                    command = "Welcome to RNA ADB Shell",
-                    output = "Run any ADB shell / sh / bash command directly, pick a preset, or tap Ask ADB AI to turn plain English into exact ADB commands."
+                    command = "ADB Shell Ready",
+                    output = "Run any ADB shell or bash command, or switch to AI Agent to chat and automate scripts."
                 )
             )
         )
     }
-    var showAiPromptDialog by remember { mutableStateOf(false) }
-    var aiRequestText by remember { mutableStateOf("") }
-    var isAskingAi by remember { mutableStateOf(false) }
-    var aiSuggestion by remember { mutableStateOf<AdbAiShellSuggestion?>(null) }
+
+    var shellSubMode by remember { mutableIntStateOf(0) } // 0: AI Agent Chat, 1: Raw Shell
+    var agentMessages by remember {
+        mutableStateOf(
+            listOf(
+                AdbAgentMessage(
+                    role = AdbAgentRole.ASSISTANT,
+                    text = "Describe what you want to do on your TV. I can run commands, write and modify scripts, inspect outputs, and iterate with you."
+                )
+            )
+        )
+    }
+    var agentInput by remember { mutableStateOf("") }
+    var isAgentWorking by remember { mutableStateOf(false) }
+    var agentStatusText by remember { mutableStateOf("") }
+
+    suspend fun runShellRaw(cmd: String): AdbCommandResult {
+        return if (adbConnected) {
+            RnaAdbEngine.executeShell(cmd)
+        } else {
+            withContext(Dispatchers.IO) {
+                try {
+                    val proc = ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start()
+                    val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+                    proc.waitFor()
+                    AdbCommandResult(proc.exitValue() == 0, out.ifBlank { "(exit ${proc.exitValue()}, no output)" })
+                } catch (e: Exception) {
+                    AdbCommandResult(false, "", e.message ?: "Shell error")
+                }
+            }
+        }
+    }
 
     fun executeCommand(rawCmd: String, fromAi: Boolean = false) {
         val clean = rawCmd.trim()
         if (clean.isEmpty()) return
         isRunning = true
         scope.launch {
-            val res = if (adbConnected) {
-                RnaAdbEngine.executeShell(clean)
-            } else {
-                // Allow local unprivileged bash/sh commands even before ADB connects!
-                withContext(Dispatchers.IO) {
-                    try {
-                        val proc = ProcessBuilder("sh", "-c", clean).redirectErrorStream(true).start()
-                        val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
-                        proc.waitFor()
-                        AdbCommandResult(true, out.ifBlank { "(exit ${proc.exitValue()}, no output)" })
-                    } catch (e: Exception) {
-                        AdbCommandResult(false, "", e.message ?: "Shell error")
-                    }
-                }
-            }
+            val res = runShellRaw(clean)
             logs = listOf(
                 ShellLogEntry(
                     id = System.nanoTime(),
                     command = clean,
-                    output = if (res.success) res.output.ifBlank { "(completed with no output)" } else res.error,
+                    output = if (res.success) res.output.ifBlank { "(OK)" } else res.error.ifBlank { res.output },
                     isAiGenerated = fromAi,
                     isError = !res.success
                 )
             ) + logs.take(40)
             isRunning = false
+        }
+    }
+
+    fun sendAgentMessage(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty() || isAgentWorking) return
+        agentInput = ""
+        isAgentWorking = true
+        agentStatusText = "Thinking..."
+        scope.launch {
+            RnaAdbAiAssistant.runAgentTurn(
+                context = context,
+                existingHistory = agentMessages,
+                userPrompt = clean,
+                shellExecutor = { cmd -> runShellRaw(cmd) },
+                onMessageAppended = { appended ->
+                    agentMessages = agentMessages + appended
+                },
+                onStatusChanged = { st ->
+                    agentStatusText = st
+                }
+            )
+            isAgentWorking = false
+            agentStatusText = ""
         }
     }
 
@@ -1131,26 +1185,27 @@ private fun AdbTvShellTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = "ADB Shell & Bash Terminal",
-                    color = Color.White,
-                    fontFamily = DisplayFontFamily,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-                Text(
-                    text = if (adbConnected) {
-                        "Privileged ADB shell active • Full pm, am, wm, settings, dumpsys & bash access"
-                    } else {
-                        "Local sh/bash mode • Connect ADB for privileged pm/settings/input commands"
-                    },
-                    color = if (adbConnected) EmeraldSuccess else Color(0xFF94A3B8),
-                    fontSize = 12.sp
-                )
-            }
+            Text(
+                text = if (shellSubMode == 0) "ADB AI Agent" else "ADB Shell Terminal",
+                color = Color.White,
+                fontFamily = DisplayFontFamily,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AdbFilterPill(
+                    label = "AI Agent Chat",
+                    selected = shellSubMode == 0,
+                    testTag = "adb_mode_ai_agent_btn",
+                    onClick = { shellSubMode = 0 }
+                )
+                AdbFilterPill(
+                    label = "Raw Shell",
+                    selected = shellSubMode == 1,
+                    testTag = "adb_mode_raw_shell_btn",
+                    onClick = { shellSubMode = 1 }
+                )
                 if (!adbConnected) {
                     AdbActionChip(
                         label = "Connect ADB",
@@ -1160,253 +1215,297 @@ private fun AdbTvShellTab(
                         onClick = onOpenConnectGuide
                     )
                 }
-                AdbActionChip(
-                    label = "Ask ADB AI",
-                    icon = Icons.Default.AutoAwesome,
-                    accent = VioletSecondary,
-                    testTag = "adb_shell_ask_ai_btn",
-                    onClick = {
-                        aiSuggestion = null
-                        showAiPromptDialog = true
-                    }
-                )
-            }
-        }
-
-        // Command Input Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = commandText,
-                onValueChange = { commandText = it },
-                placeholder = { Text("Enter ADB / bash command (e.g. wm density 320, pm list packages -3)...", fontSize = 12.5.sp) },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("adb_shell_command_input"),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = CyanPrimary,
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
-                )
-            )
-            AdbActionChip(
-                label = if (isRunning) "Running..." else "Run",
-                icon = Icons.Default.PlayArrow,
-                accent = CyanPrimary,
-                testTag = "adb_shell_run_btn",
-                onClick = {
-                    val cmd = commandText
-                    commandText = ""
-                    executeCommand(cmd)
-                }
-            )
-            AdbActionChip(
-                label = "Clear",
-                icon = Icons.Default.ClearAll,
-                accent = Color(0xFF64748B),
-                testTag = "adb_shell_clear_btn",
-                onClick = { logs = emptyList() }
-            )
-        }
-
-        // Quick Shell Presets
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(RnaAdbAiAssistant.quickPresets, key = { it.title }) { preset ->
-                AdbFilterPill(
-                    label = preset.title,
-                    selected = false,
-                    testTag = "adb_preset_${preset.title.lowercase().replace(" ", "_")}",
-                    onClick = { executeCommand(preset.command) }
-                )
-            }
-        }
-
-        // Terminal Console Output
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = Color(0xFF04070E),
-            border = BorderStroke(1.dp, Color(0x3338BDF8)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(logs, key = { it.id }) { entry ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = if (entry.isAiGenerated) "AI $" else "$",
-                                color = if (entry.isAiGenerated) VioletSecondary else CyanPrimary,
-                                fontFamily = MonoFontFamily,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp
-                            )
-                            Text(
-                                text = entry.command,
-                                color = Color.White,
-                                fontFamily = MonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
-                        Text(
-                            text = entry.output,
-                            color = if (entry.isError) Color(0xFFF87171) else Color(0xFF86EFAC),
-                            fontFamily = MonoFontFamily,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        )
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
-                    }
-                }
-            }
-        }
-    }
-
-    // Dedicated ADB AI Prompt Dialog
-    if (showAiPromptDialog) {
-        Dialog(
-            onDismissRequest = { if (!isAskingAi) showAiPromptDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            EnableSystemKeyboardInDialog()
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xFF0C1222),
-                border = BorderStroke(1.5.dp, VioletSecondary.copy(alpha = 0.7f)),
-                modifier = Modifier
-                    .widthIn(min = 340.dp, max = 600.dp)
-                    .fillMaxWidth(0.9f)
-            ) {
-                Column(
-                    modifier = Modifier.padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = VioletSecondary, modifier = Modifier.size(24.dp))
-                        Column {
-                            Text("RNA ADB Shell AI", color = Color.White, fontFamily = DisplayFontFamily, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("Describe what you want to do — AI writes the exact ADB shell command", color = Color(0xFF94A3B8), fontSize = 12.sp)
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = aiRequestText,
-                        onValueChange = { aiRequestText = it },
-                        placeholder = { Text("e.g. Turn off all TV animations, check free storage, or disable YouTube") },
-                        maxLines = 3,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("adb_ai_prompt_input"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = VioletSecondary,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        )
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AdbActionChip(
-                            label = if (isAskingAi) "Generating..." else "Generate Command",
-                            icon = Icons.Default.AutoAwesome,
-                            accent = VioletSecondary,
-                            testTag = "adb_ai_generate_btn"
-                        ) {
-                            if (aiRequestText.isNotBlank() && !isAskingAi) {
-                                isAskingAi = true
-                                scope.launch {
-                                    aiSuggestion = RnaAdbAiAssistant.generateAdbCommands(context, aiRequestText)
-                                    isAskingAi = false
-                                }
+                if (shellSubMode == 0) {
+                    AdbActionChip(
+                        label = "New Chat",
+                        icon = Icons.Default.Refresh,
+                        accent = Color(0xFF64748B),
+                        testTag = "adb_agent_new_chat_btn",
+                        onClick = {
+                            if (!isAgentWorking) {
+                                agentMessages = listOf(
+                                    AdbAgentMessage(
+                                        role = AdbAgentRole.ASSISTANT,
+                                        text = "New ADB Agent session ready. Tell me what to inspect, script, or change."
+                                    )
+                                )
                             }
                         }
-                        AdbActionChip(
-                            label = "Close",
-                            icon = Icons.Default.Close,
-                            accent = Color(0xFF475569),
-                            testTag = "adb_ai_close_btn"
-                        ) { showAiPromptDialog = false }
-                    }
+                    )
+                }
+            }
+        }
 
-                    aiSuggestion?.let { sug ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xFF131B2E),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (!sug.error.isNullOrBlank()) {
-                                    Text(sug.error, color = Color(0xFFF87171), fontSize = 12.5.sp)
-                                } else {
-                                    Text(sug.explanation, color = Color.White, fontSize = 13.sp)
-                                    if (sug.modelUsed.isNotBlank()) {
-                                        Text("Model: ${sug.modelUsed}", color = Color(0xFF94A3B8), fontFamily = MonoFontFamily, fontSize = 10.5.sp)
+        if (shellSubMode == 0) {
+            // Conversational Agentic ADB AI Mode
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(RnaAdbAiAssistant.agentStarterPrompts, key = { it }) { starter ->
+                    AdbFilterPill(
+                        label = starter,
+                        selected = false,
+                        testTag = "adb_agent_starter_${starter.hashCode()}",
+                        onClick = { sendAgentMessage(starter) }
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF04070E),
+                border = BorderStroke(1.dp, VioletSecondary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(agentMessages, key = { it.id }) { msg ->
+                        when (msg.role) {
+                            AdbAgentRole.USER -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = CyanPrimary.copy(alpha = 0.22f),
+                                        border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.55f)),
+                                        modifier = Modifier.widthIn(max = 560.dp)
+                                    ) {
+                                        Text(
+                                            text = msg.text,
+                                            color = Color.White,
+                                            fontSize = 13.5.sp,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        )
                                     }
-                                    sug.commands.forEachIndexed { i, cmd ->
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = Color(0xFF04070E),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
+                                }
+                            }
+                            AdbAgentRole.TOOL_EXEC -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF0B1222),
+                                    border = BorderStroke(1.dp, if (msg.isError) Color(0xFFF87171).copy(alpha = 0.5f) else EmeraldSuccess.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (msg.text.isNotBlank()) {
                                             Text(
-                                                text = "$ $cmd",
-                                                color = Color(0xFF86EFAC),
+                                                text = msg.text,
+                                                color = Color(0xFFCBD5E1),
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                        Text(
+                                            text = "$ ${msg.command}",
+                                            color = CyanPrimary,
+                                            fontFamily = MonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                        Text(
+                                            text = msg.commandOutput,
+                                            color = if (msg.isError) Color(0xFFF87171) else Color(0xFF86EFAC),
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 16.sp
+                                        )
+                                    }
+                                }
+                            }
+                            AdbAgentRole.ASSISTANT -> {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = AdbCardBg,
+                                    border = BorderStroke(1.dp, if (msg.isError) Color(0xFFF87171).copy(alpha = 0.5f) else VioletSecondary.copy(alpha = 0.4f)),
+                                    modifier = Modifier.widthIn(max = 640.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = msg.text,
+                                            color = if (msg.isError) Color(0xFFF87171) else Color.White,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 19.sp
+                                        )
+                                        if (msg.modelUsed.isNotBlank()) {
+                                            Text(
+                                                text = msg.modelUsed,
+                                                color = Color(0xFF64748B),
                                                 fontFamily = MonoFontFamily,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.padding(10.dp)
+                                                fontSize = 10.sp
                                             )
                                         }
                                     }
-                                    if (sug.commands.isNotEmpty()) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            AdbActionChip(
-                                                label = "Run ${if (sug.commands.size > 1) "All (${sug.commands.size})" else "Command"}",
-                                                icon = Icons.Default.PlayArrow,
-                                                accent = EmeraldSuccess,
-                                                testTag = "adb_ai_run_generated_btn"
-                                            ) {
-                                                val combined = sug.commands.joinToString(" && ")
-                                                showAiPromptDialog = false
-                                                aiRequestText = ""
-                                                executeCommand(combined, fromAi = true)
-                                            }
-                                            AdbActionChip(
-                                                label = "Edit in Shell",
-                                                icon = Icons.Default.Edit,
-                                                accent = CyanPrimary,
-                                                testTag = "adb_ai_copy_to_shell_btn"
-                                            ) {
-                                                commandText = sug.commands.joinToString(" && ")
-                                                showAiPromptDialog = false
-                                            }
-                                        }
-                                    }
                                 }
                             }
+                        }
+                    }
+
+                    if (isAgentWorking && agentStatusText.isNotBlank()) {
+                        item(key = "agent_working_status") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = VioletSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = agentStatusText,
+                                    color = VioletSecondary,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Conversational Chat Input Bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = agentInput,
+                    onValueChange = { agentInput = it },
+                    placeholder = { Text("Tell ADB Agent what to script, inspect, or modify...", fontSize = 12.5.sp) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("adb_agent_chat_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VioletSecondary,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+                AdbActionChip(
+                    label = if (isAgentWorking) "Working..." else "Send",
+                    icon = Icons.Default.AutoAwesome,
+                    accent = VioletSecondary,
+                    testTag = "adb_agent_send_btn",
+                    onClick = { sendAgentMessage(agentInput) }
+                )
+            }
+        } else {
+            // Raw Shell Terminal Mode
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = commandText,
+                    onValueChange = { commandText = it },
+                    placeholder = { Text("Enter ADB / bash command (e.g. wm density 320, pm list packages -3)...", fontSize = 12.5.sp) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("adb_shell_command_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CyanPrimary,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+                AdbActionChip(
+                    label = if (isRunning) "Running..." else "Run",
+                    icon = Icons.Default.PlayArrow,
+                    accent = CyanPrimary,
+                    testTag = "adb_shell_run_btn",
+                    onClick = {
+                        val cmd = commandText
+                        commandText = ""
+                        executeCommand(cmd)
+                    }
+                )
+                AdbActionChip(
+                    label = "Clear",
+                    icon = Icons.Default.ClearAll,
+                    accent = Color(0xFF64748B),
+                    testTag = "adb_shell_clear_btn",
+                    onClick = { logs = emptyList() }
+                )
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(RnaAdbAiAssistant.quickPresets, key = { it.title }) { preset ->
+                    AdbFilterPill(
+                        label = preset.title,
+                        selected = false,
+                        testTag = "adb_preset_${preset.title.lowercase().replace(" ", "_")}",
+                        onClick = { executeCommand(preset.command) }
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF04070E),
+                border = BorderStroke(1.dp, Color(0x3338BDF8)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(logs, key = { it.id }) { entry ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (entry.isAiGenerated) "AI $" else "$",
+                                    color = if (entry.isAiGenerated) VioletSecondary else CyanPrimary,
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = entry.command,
+                                    color = Color.White,
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            Text(
+                                text = entry.output,
+                                color = if (entry.isError) Color(0xFFF87171) else Color(0xFF86EFAC),
+                                fontFamily = MonoFontFamily,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                         }
                     }
                 }
@@ -1457,29 +1556,145 @@ private fun AdbTvNormalSettingsTab(
             fontWeight = FontWeight.ExtraBold
         )
 
-        // Default System Home App Card
+        // Default System Home App Card (with optional Force Replace Stock Launcher)
+        var forceReplaceLauncher by remember { mutableStateOf(RnaAdbEngine.isForceReplaceLauncherEnabled(context)) }
+        var isApplyingForceLauncher by remember { mutableStateOf(false) }
         AdbSettingSectionCard(
-            title = "System Default Home App (Launcher)",
-            description = "Use ADB to set RNA. TV as Android TV's true system default Home launcher without Accessibility interception, or restore stock TV Home.",
+            title = "System Default Home App",
+            description = "Force-replace the stock Android TV launcher via ADB alongside Accessibility interception.",
             icon = Icons.Default.Home,
             accent = CyanPrimary
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AdbActionChip(
-                    label = "Set RNA. TV as Default Home",
-                    icon = Icons.Default.CheckCircle,
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AdbAdvancedToggleRow(
+                    title = "Force Replace Stock Launcher (ADB)",
+                    description = "Disables stock Android TV launcher & sets RNA. TV as system Home",
+                    icon = Icons.Default.Android,
+                    checked = forceReplaceLauncher,
                     accent = EmeraldSuccess,
-                    testTag = "adb_set_default_home_btn"
-                ) {
-                    requireAdbAndRun("Default Home App") { RnaAdbEngine.setRnaTvAsDefaultHome() }
+                    testTag = "adb_force_replace_launcher_toggle",
+                    onToggle = { next ->
+                        if (isApplyingForceLauncher) return@AdbAdvancedToggleRow
+                        if (!adbConnected) {
+                            Toast.makeText(context, "Connect ADB first", Toast.LENGTH_SHORT).show()
+                            onOpenConnectGuide()
+                            return@AdbAdvancedToggleRow
+                        }
+                        isApplyingForceLauncher = true
+                        scope.launch {
+                            val res = if (next) {
+                                RnaAdbEngine.forceReplaceStockLauncher(context)
+                            } else {
+                                RnaAdbEngine.restoreStockTvHome(context)
+                            }
+                            isApplyingForceLauncher = false
+                            if (res.success) {
+                                forceReplaceLauncher = next
+                                Toast.makeText(
+                                    context,
+                                    if (next) "Stock launcher disabled & replaced with RNA. TV" else "Stock launcher restored",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                Toast.makeText(context, res.error.ifBlank { "Failed to update stock launcher" }, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AdbActionChip(
+                        label = "Set RNA. TV Default Home",
+                        icon = Icons.Default.CheckCircle,
+                        accent = EmeraldSuccess,
+                        testTag = "adb_set_default_home_btn"
+                    ) {
+                        requireAdbAndRun("Default Home App") { RnaAdbEngine.setRnaTvAsDefaultHome() }
+                    }
+                    AdbActionChip(
+                        label = "Restore Stock Home",
+                        icon = Icons.Default.Restore,
+                        accent = Color(0xFF64748B),
+                        testTag = "adb_restore_stock_home_btn"
+                    ) {
+                        requireAdbAndRun("Restore Stock Home") {
+                            RnaAdbEngine.restoreStockTvHome(context).also { r ->
+                                if (r.success) forceReplaceLauncher = false
+                            }
+                        }
+                    }
                 }
-                AdbActionChip(
-                    label = "Restore Stock Home",
-                    icon = Icons.Default.Restore,
-                    accent = Color(0xFF64748B),
-                    testTag = "adb_restore_stock_home_btn"
-                ) {
-                    requireAdbAndRun("Restore Stock Home") { RnaAdbEngine.restoreStockTvHome() }
+            }
+        }
+
+        // Real ADB RAM & Closed-App Killer (synced with Control Panel)
+        var autoKillClosedApps by remember { mutableStateOf(TvResourceOptimizer.isAutoKillBackgroundEnabled(context)) }
+        var isKillingApps by remember { mutableStateOf(false) }
+        AdbSettingSectionCard(
+            title = "RAM & Closed-App Killer (ADB)",
+            description = "Keeps only RNA. TV (or RNA. TV + your active app) running and kills closed apps & stock launcher.",
+            icon = Icons.Default.Memory,
+            accent = EmeraldSuccess
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AdbAdvancedToggleRow(
+                    title = "Auto-Kill Closed Apps (ADB)",
+                    description = "Synced with Control Panel",
+                    icon = Icons.Default.CleaningServices,
+                    checked = autoKillClosedApps,
+                    accent = EmeraldSuccess,
+                    testTag = "adb_auto_kill_closed_apps_toggle",
+                    onToggle = { next ->
+                        autoKillClosedApps = next
+                        TvResourceOptimizer.setAutoKillBackgroundEnabled(context, next)
+                        if (next && adbConnected) {
+                            scope.launch {
+                                val report = TvResourceOptimizer.killUnusedAppsViaAdb(context, activeForegroundPackage = null, trimCaches = false)
+                                if (report.adbConnected) {
+                                    Toast.makeText(context, "Stopped ${report.killedPackageCount} apps • ${report.availableRamMb} MB free", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AdbActionChip(
+                        label = if (isKillingApps) "Stopping Apps..." else "Kill Unused Apps Now",
+                        icon = Icons.Default.Memory,
+                        accent = EmeraldSuccess,
+                        testTag = "adb_kill_unused_apps_now_btn"
+                    ) {
+                        if (!adbConnected) {
+                            Toast.makeText(context, "Connect ADB first", Toast.LENGTH_SHORT).show()
+                            onOpenConnectGuide()
+                            return@AdbActionChip
+                        }
+                        if (!isKillingApps) {
+                            isKillingApps = true
+                            scope.launch {
+                                val report = TvResourceOptimizer.killUnusedAppsViaAdb(
+                                    context = context,
+                                    activeForegroundPackage = null,
+                                    trimCaches = true
+                                )
+                                isKillingApps = false
+                                val stockTxt = if (report.stockLauncherKilled) " + stock launcher" else ""
+                                Toast.makeText(
+                                    context,
+                                    if (report.adbConnected) "Stopped ${report.killedPackageCount} apps$stockTxt • ${report.availableRamMb} MB free"
+                                    else report.error.ifBlank { "ADB cleanup failed" },
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                    AdbActionChip(
+                        label = "Kill Stock Launcher",
+                        icon = Icons.Default.StopCircle,
+                        accent = AmberAccent,
+                        testTag = "adb_kill_stock_launcher_btn"
+                    ) {
+                        requireAdbAndRun("Kill Stock Launcher") { RnaAdbEngine.killStockLaunchersViaAdb(context) }
+                    }
                 }
             }
         }
@@ -1707,6 +1922,7 @@ private fun AdbNavRailButton(
     selected: Boolean,
     accent: Color,
     testTag: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val src = remember { MutableInteractionSource() }
@@ -1726,12 +1942,11 @@ private fun AdbNavRailButton(
                 else -> Color.Transparent
             }
         ),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .focusable(interactionSource = src)
             .testTag(testTag)
     ) {
         Row(
@@ -1766,6 +1981,7 @@ private fun AdbActionChip(
     icon: ImageVector,
     accent: Color,
     testTag: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val src = remember { MutableInteractionSource() }
@@ -1774,11 +1990,10 @@ private fun AdbActionChip(
         shape = RoundedCornerShape(12.dp),
         color = if (focused) Color.White else accent.copy(alpha = 0.22f),
         border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Color.White else accent.copy(alpha = 0.65f)),
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .focusable(interactionSource = src)
             .testTag(testTag)
     ) {
         Row(

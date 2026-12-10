@@ -102,6 +102,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowOutward
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -1245,15 +1246,21 @@ fun GoogleTvLauncherScreen(
         }
     }
 
-    // Automatically free unused background TV app processes when Performance or Ultra Mode is active
-    LaunchedEffect(isLauncherActivityResumed, tvTab, performanceModeEnabled, ultraModeEnabled, autoKillBackgroundApps) {
-        if (isLauncherActivityResumed &&
-            tvTab == 0 &&
-            (performanceModeEnabled || ultraModeEnabled) &&
-            autoKillBackgroundApps
-        ) {
-            delay(1_200L)
-            TvResourceOptimizer.runAutoSweepIfEligible(context)
+    // Real ADB RAM Guard & Stock Launcher Killer when RNA. TV resumes
+    LaunchedEffect(isLauncherActivityResumed, tvTab, autoKillBackgroundApps) {
+        if (isLauncherActivityResumed && tvTab == 0 && RnaAdbEngine.isConnected) {
+            delay(900L)
+            if (autoKillBackgroundApps) {
+                TvResourceOptimizer.runAutoSweepIfEligible(context, activeForegroundPackage = null)
+            } else {
+                val interceptHome = context.getSharedPreferences(
+                    com.frostysys.RnaHomeInterceptorService.PREFS_NAME,
+                    Context.MODE_PRIVATE
+                ).getBoolean(com.frostysys.RnaHomeInterceptorService.KEY_INTERCEPT_HOME, true)
+                if (interceptHome) {
+                    RnaAdbEngine.killStockLaunchersViaAdb(context)
+                }
+            }
         }
     }
 
@@ -1485,7 +1492,7 @@ fun GoogleTvLauncherScreen(
             list.add(
                 UnifiedLauncherApp(
                     uniqueKey = RNA_ADB_UNIQUE_KEY,
-                    title = customAdb?.customTitle?.takeIf { it.isNotBlank() } ?: "ADB",
+                    title = customAdb?.customTitle?.takeIf { it.isNotBlank() } ?: "ADB Tools",
                     packageName = RNA_ADB_PACKAGE_NAME,
                     isRnaWebApp = false,
                     rnaApp = null,
@@ -1709,7 +1716,14 @@ fun GoogleTvLauncherScreen(
         }
         if (app.packageName == RNA_ADB_PACKAGE_NAME) {
             onRecordAppLaunched(app.packageName, null)
-            showAdbAppScreen = true
+            try {
+                val intent = Intent(context, com.frostysys.RnaAdbToolsActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                showAdbAppScreen = true
+            }
             return
         }
         onRecordAppLaunched(app.packageName, app.rnaApp?.id)
@@ -6432,8 +6446,8 @@ private fun AppSquareOrCircleIconContent(
         }
         app.packageName == RNA_ADB_PACKAGE_NAME -> {
             Image(
-                painter = painterResource(id = R.drawable.img_rna_adb_logo_1796824267675),
-                contentDescription = "RNA ADB",
+                painter = painterResource(id = R.drawable.ic_rna_adb_tools_logo),
+                contentDescription = "ADB Tools",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
@@ -8055,14 +8069,66 @@ private fun TvPowerHubDialog(
                                                     if (next && !com.frostysys.RnaHomeInterceptorService.isAccessibilityServiceEnabled(context)) {
                                                         Toast.makeText(
                                                             context,
-                                                            "Enable RNA. TV in Settings > Device Preferences > Accessibility so RNA. TV automatically intercepts the stock launcher",
+                                                            "Enable RNA. TV in Accessibility so it intercepts the stock launcher",
                                                             Toast.LENGTH_LONG
                                                         ).show()
+                                                    } else if (next && RnaAdbEngine.isConnected) {
+                                                        scope.launch { RnaAdbEngine.killStockLaunchersViaAdb(context) }
                                                     }
                                                 },
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .testTag("toggle_set_rna_default_launcher")
+                                            )
+                                        }
+
+                                        item {
+                                            val adbConnState by RnaAdbEngine.connectionState.collectAsState()
+                                            val adbReady = adbConnState.status == AdbConnectionStatus.CONNECTED
+                                            var forceReplaceLauncher by remember {
+                                                mutableStateOf(RnaAdbEngine.isForceReplaceLauncherEnabled(context))
+                                            }
+                                            var isApplyingLauncherAdb by remember { mutableStateOf(false) }
+                                            ExpressiveToggleTile(
+                                                title = "Force Replace Stock Launcher (ADB)",
+                                                badge = when {
+                                                    isApplyingLauncherAdb -> "Applying..."
+                                                    forceReplaceLauncher -> "ADB Active"
+                                                    adbReady -> "ADB Ready"
+                                                    else -> "ADB Required"
+                                                },
+                                                icon = Icons.Default.Android,
+                                                checked = forceReplaceLauncher,
+                                                accentColor = EmeraldSuccess,
+                                                onCheckedChange = { next ->
+                                                    if (isApplyingLauncherAdb) return@ExpressiveToggleTile
+                                                    if (!adbReady) {
+                                                        Toast.makeText(context, "Connect ADB Tools first", Toast.LENGTH_SHORT).show()
+                                                        return@ExpressiveToggleTile
+                                                    }
+                                                    isApplyingLauncherAdb = true
+                                                    scope.launch {
+                                                        val res = if (next) {
+                                                            RnaAdbEngine.forceReplaceStockLauncher(context)
+                                                        } else {
+                                                            RnaAdbEngine.restoreStockTvHome(context)
+                                                        }
+                                                        isApplyingLauncherAdb = false
+                                                        if (res.success) {
+                                                            forceReplaceLauncher = next
+                                                            Toast.makeText(
+                                                                context,
+                                                                if (next) "Stock launcher disabled via ADB" else "Stock launcher restored",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        } else {
+                                                            Toast.makeText(context, res.error.ifBlank { "ADB launcher update failed" }, Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("toggle_adb_force_replace_launcher")
                                             )
                                         }
 
@@ -8869,13 +8935,28 @@ private fun TvPowerHubDialog(
                                         }
 
                                         item {
+                                            val adbConnState by RnaAdbEngine.connectionState.collectAsState()
+                                            val adbReady = adbConnState.status == AdbConnectionStatus.CONNECTED
                                             ExpressiveToggleTile(
-                                                title = "Auto-Kill Unused Background Apps",
-                                                badge = if (autoKillBackgroundApps) "Active in Perf / Ultra" else "Off",
+                                                title = "Auto-Kill Closed Apps (ADB)",
+                                                badge = when {
+                                                    autoKillBackgroundApps && adbReady -> "Only Open App + RNA"
+                                                    autoKillBackgroundApps -> "Connect ADB"
+                                                    else -> "Off"
+                                                },
                                                 icon = Icons.Default.CleaningServices,
                                                 checked = autoKillBackgroundApps,
                                                 accentColor = EmeraldSuccess,
-                                                onCheckedChange = onToggleAutoKillBackgroundApps,
+                                                onCheckedChange = { next ->
+                                                    onToggleAutoKillBackgroundApps(next)
+                                                    if (next && adbReady) {
+                                                        scope.launch {
+                                                            TvResourceOptimizer.killUnusedAppsViaAdb(context, activeForegroundPackage = null, trimCaches = false)
+                                                        }
+                                                    } else if (next) {
+                                                        Toast.makeText(context, "Connect ADB Tools to enforce closed-app killing", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                },
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .testTag("toggle_auto_kill_bg_apps")
@@ -8883,24 +8964,31 @@ private fun TvPowerHubDialog(
                                         }
 
                                         item {
+                                            val adbConnState by RnaAdbEngine.connectionState.collectAsState()
+                                            val adbReady = adbConnState.status == AdbConnectionStatus.CONNECTED
                                             var isFreeingRam by remember { mutableStateOf(false) }
                                             ExpressiveFunctionCard(
-                                                title = if (isFreeingRam) "Freeing Unused TV RAM..." else "Free Unused TV RAM Now",
-                                                badge = "Kill Background Apps",
+                                                title = if (isFreeingRam) "Stopping Closed Apps..." else "Kill Unused Apps & Free RAM (ADB)",
+                                                badge = if (adbReady) "Real ADB Force-Stop" else "ADB Required",
                                                 icon = Icons.Default.Memory,
                                                 accentColor = EmeraldSuccess,
                                                 onClick = {
                                                     if (!isFreeingRam) {
                                                         isFreeingRam = true
                                                         scope.launch {
-                                                            val report = TvResourceOptimizer.killUnusedBackgroundApps(context)
+                                                            val report = TvResourceOptimizer.killUnusedAppsViaAdb(
+                                                                context = context,
+                                                                activeForegroundPackage = null,
+                                                                trimCaches = true
+                                                            )
                                                             isFreeingRam = false
-                                                            val msg = if (report.killedPackageCount > 0) {
-                                                                "Cleaned ${report.killedPackageCount} background apps • ${report.availableRamMb} MB RAM free"
+                                                            val msg = if (!report.adbConnected) {
+                                                                "Connect ADB Tools first"
                                                             } else {
-                                                                "TV memory caches trimmed • ${report.availableRamMb} MB RAM free"
+                                                                val stockTxt = if (report.stockLauncherKilled) " + stock launcher" else ""
+                                                                "Stopped ${report.killedPackageCount} apps$stockTxt • ${report.availableRamMb} MB free"
                                                             }
-                                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                                         }
                                                     }
                                                 },

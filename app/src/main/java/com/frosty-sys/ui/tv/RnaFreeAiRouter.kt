@@ -342,51 +342,32 @@ object RnaFreeAiRouter {
     )
 
     val AVAILABLE_GEMINI_MODELS = listOf(
-        GeminiModelOption("gemini-4-argon", "Gemini 4 Argon", "Next-Gen Flagship"),
-        GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Ultra-Fast Next-Gen"),
-        GeminiModelOption("gemini-3.8-flash", "Gemini 3.8 Flash", "High-Speed Reasoning"),
-        GeminiModelOption("gemini-3.6-flash", "Gemini 3.6 Flash", "Balanced Multimodal"),
+        GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Default Lightweight"),
+        GeminiModelOption("gemini-3.6-flash", "Gemini 3.6 Flash", "Fast Balanced"),
+        GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Compact Next-Gen"),
         GeminiModelOption("gemini-3.5-flash", "Gemini 3.5 Flash", "Fast Multimodal"),
-        GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Ultra Low Latency"),
-        GeminiModelOption("gemini-3.1-pro", "Gemini 3.1 Pro", "Deep Reasoning Pro"),
-        GeminiModelOption("gemini-2.5-pro", "Gemini 2.5 Pro", "2M Context Pro"),
-        GeminiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast & Multimodal"),
-        GeminiModelOption("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", "Low Latency"),
-        GeminiModelOption("gemini-2.0-flash", "Gemini 2.0 Flash", "Stable Multimodal")
+        GeminiModelOption("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", "Ultra Low Latency"),
+        GeminiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash", "Lightweight Stable")
     )
 
     val GEMINI_ROUTER_MODEL_SPECS: List<FreeAiModelSpec> = listOf(
         FreeAiModelSpec(
-            id = "gemini-4-argon",
-            displayName = "Gemini 4 Argon",
+            id = "gemini-3.5-flash-lite",
+            displayName = "Gemini 3.5 Flash-Lite",
             provider = "gemini",
             rateLimitBadge = "User Key",
-            contextBadge = "2M ctx",
+            contextBadge = "1M ctx",
             hasVision = true,
             hasTools = true,
             baseReliability = 98,
-            speedScore = 93,
-            intelligenceScore = 99,
-            overallScore = 0.985,
-            openAiModelId = "gemini-2.5-pro"
-        ),
-        FreeAiModelSpec(
-            id = "gemini-4-hydrogen",
-            displayName = "Gemini 4 Hydrogen",
-            provider = "gemini",
-            rateLimitBadge = "User Key",
-            contextBadge = "2M ctx",
-            hasVision = true,
-            hasTools = true,
-            baseReliability = 97,
-            speedScore = 98,
-            intelligenceScore = 98,
+            speedScore = 99,
+            intelligenceScore = 94,
             overallScore = 0.978,
-            openAiModelId = "gemini-2.5-flash"
+            openAiModelId = "gemini-2.5-flash-lite"
         ),
         FreeAiModelSpec(
-            id = "gemini-3.8-flash",
-            displayName = "Gemini 3.8 Flash",
+            id = "gemini-3.6-flash",
+            displayName = "Gemini 3.6 Flash",
             provider = "gemini",
             rateLimitBadge = "User Key",
             contextBadge = "1M ctx",
@@ -399,17 +380,17 @@ object RnaFreeAiRouter {
             openAiModelId = "gemini-2.5-flash"
         ),
         FreeAiModelSpec(
-            id = "gemini-3.6-flash",
-            displayName = "Gemini 3.6 Flash",
+            id = "gemini-4-hydrogen",
+            displayName = "Gemini 4 Hydrogen",
             provider = "gemini",
             rateLimitBadge = "User Key",
             contextBadge = "1M ctx",
             hasVision = true,
             hasTools = true,
             baseReliability = 96,
-            speedScore = 96,
-            intelligenceScore = 95,
-            overallScore = 0.958,
+            speedScore = 98,
+            intelligenceScore = 96,
+            overallScore = 0.964,
             openAiModelId = "gemini-2.5-flash"
         ),
         FreeAiModelSpec(
@@ -427,46 +408,18 @@ object RnaFreeAiRouter {
             openAiModelId = "gemini-2.5-flash"
         ),
         FreeAiModelSpec(
-            id = "gemini-3.5-flash-lite",
-            displayName = "Gemini 3.5 Flash-Lite",
+            id = "gemini-2.5-flash-lite",
+            displayName = "Gemini 2.5 Flash-Lite",
             provider = "gemini",
             rateLimitBadge = "User Key",
             contextBadge = "1M ctx",
             hasVision = true,
             hasTools = true,
             baseReliability = 95,
-            speedScore = 99,
-            intelligenceScore = 92,
-            overallScore = 0.946,
+            speedScore = 98,
+            intelligenceScore = 91,
+            overallScore = 0.942,
             openAiModelId = "gemini-2.5-flash-lite"
-        ),
-        FreeAiModelSpec(
-            id = "gemini-3.1-pro",
-            displayName = "Gemini 3.1 Pro",
-            provider = "gemini",
-            rateLimitBadge = "User Key",
-            contextBadge = "2M ctx",
-            hasVision = true,
-            hasTools = true,
-            baseReliability = 95,
-            speedScore = 90,
-            intelligenceScore = 98,
-            overallScore = 0.944,
-            openAiModelId = "gemini-2.5-pro"
-        ),
-        FreeAiModelSpec(
-            id = "gemini-2.5-pro",
-            displayName = "Gemini 2.5 Pro",
-            provider = "gemini",
-            rateLimitBadge = "User Key",
-            contextBadge = "2M ctx",
-            hasVision = true,
-            hasTools = true,
-            baseReliability = 94,
-            speedScore = 89,
-            intelligenceScore = 97,
-            overallScore = 0.935,
-            openAiModelId = "gemini-2.5-pro"
         ),
         FreeAiModelSpec(
             id = "gemini-2.5-flash",
@@ -479,7 +432,7 @@ object RnaFreeAiRouter {
             baseReliability = 94,
             speedScore = 95,
             intelligenceScore = 94,
-            overallScore = 0.932,
+            overallScore = 0.935,
             openAiModelId = "gemini-2.5-flash"
         )
     )
@@ -1406,14 +1359,16 @@ object RnaFreeAiRouter {
     }
 
     fun getSelectedGeminiModel(context: Context): String {
-        return prefs(context).getString(KEY_SELECTED_GEMINI_MODEL, "gemini-2.5-flash")
+        val saved = prefs(context).getString(KEY_SELECTED_GEMINI_MODEL, "gemini-3.5-flash-lite")
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: "gemini-2.5-flash"
+            ?: "gemini-3.5-flash-lite"
+        return if (AVAILABLE_GEMINI_MODELS.any { it.id == saved }) saved else "gemini-3.5-flash-lite"
     }
 
     fun setSelectedGeminiModel(context: Context, modelId: String) {
-        val clean = modelId.trim().ifBlank { "gemini-2.5-flash" }
+        val clean = modelId.trim().takeIf { id -> AVAILABLE_GEMINI_MODELS.any { it.id == id } }
+            ?: "gemini-3.5-flash-lite"
         prefs(context).edit().putString(KEY_SELECTED_GEMINI_MODEL, clean).apply()
         if (isUsingUserGeminiKey(context)) {
             _lastUsedModelSummary.value = "User Gemini ($clean)"

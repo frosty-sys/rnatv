@@ -175,6 +175,24 @@ enum class RemappedKeyActionType(
         subtitle = "Pops up a sleek dark-mode taskbar with all apps at the bottom of the screen over any app",
         category = "System Overlays"
     ),
+    UNIVERSAL_MOUSE_CURSOR(
+        id = "UNIVERSAL_MOUSE_CURSOR",
+        title = "Universal Mouse Cursor",
+        subtitle = "System-wide mouse cursor using your browser cursor style (double-click D-pad to scroll, Back to dismiss)",
+        category = "System Overlays"
+    ),
+    TAKE_SCREENSHOT(
+        id = "TAKE_SCREENSHOT",
+        title = "Take Screenshot",
+        subtitle = "Captures the current screen across any app and saves PNG to Downloads",
+        category = "Capture & Media"
+    ),
+    SCREEN_RECORDING(
+        id = "SCREEN_RECORDING",
+        title = "Screen Recording (Start / Stop)",
+        subtitle = "Opens confirmation popup to record screen across all apps, press again to stop and save to Downloads",
+        category = "Capture & Media"
+    ),
     OPEN_APP(
         id = "OPEN_APP",
         title = "Open Any App",
@@ -1146,7 +1164,9 @@ fun TvKeyRemapperScreen(
                             showSelectActionModal = false
                             showSelectGestureModal = true
                         }
-                        RemappedKeyActionType.QUICK_APPS_TASKBAR -> {
+                        RemappedKeyActionType.QUICK_APPS_TASKBAR,
+                        RemappedKeyActionType.UNIVERSAL_MOUSE_CURSOR,
+                        RemappedKeyActionType.SCREEN_RECORDING -> {
                             if (!KeyRemapperBridge.hasOverlayPermission(context)) {
                                 KeyRemapperBridge.requestOverlayPermission(context)
                             }

@@ -28,6 +28,8 @@
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <!-- Real Device Storage Permissions for RNA File Explorer & Universal TV Search -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
@@ -254,6 +256,29 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|navigation"
             android:label="RNA AI"
             android:theme="@style/Theme.MyApplication" />
+
+        <!-- Standalone Full-Screen Activity for ADB Tools TV App (Isolated D-Pad Focus) -->
+        <activity
+            android:name=".RnaAdbToolsActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|navigation"
+            android:label="ADB Tools"
+            android:theme="@style/Theme.MyApplication" />
+
+        <!-- Translucent Permission Activity & Foreground Service for MediaProjection Screen Recording -->
+        <activity
+            android:name=".RnaScreenRecordPermissionActivity"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen" />
+
+        <service
+            android:name=".RnaScreenRecordService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- Translucent Standalone Overlay Activity for Remapped Recent Apps Drawer & Quick All-Apps Taskbar -->
         <activity
