@@ -43,8 +43,11 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
@@ -62,6 +65,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Launch
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleOutline
@@ -71,6 +75,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsInputHdmi
 import androidx.compose.material.icons.filled.SettingsRemote
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SystemUpdateAlt
@@ -1801,6 +1806,12 @@ internal fun UltraLiteControlPanelDialog(
     nightWarmthIntensity: Float,
     onChangeNightWarmth: (Float) -> Unit,
     onLaunchAmbientMode: () -> Unit,
+    onOpenBackupRestore: () -> Unit = {},
+    onOpenScreenTime: () -> Unit = {},
+    onOpenCustomDisplay: () -> Unit = {},
+    onOpenSlideshowManager: () -> Unit = {},
+    isParentProfile: Boolean = false,
+    onOpenParentsApp: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -2608,6 +2619,13 @@ internal fun UltraLiteControlPanelDialog(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             item { LiteFnCard("ADB Tools", Icons.Default.Terminal, EmeraldSuccess, onOpenAdbTools, Modifier.testTag("btn_open_adb_tools_from_hub")) }
+                            item { LiteFnCard("Screen Time", Icons.Default.BarChart, CyanPrimary, onOpenScreenTime, Modifier.testTag("btn_open_screen_time_from_hub")) }
+                            item { LiteFnCard("Display & DPI", Icons.Default.AspectRatio, VioletSecondary, onOpenCustomDisplay, Modifier.testTag("btn_open_custom_display_from_hub")) }
+                            item { LiteFnCard("Backup & Restore", Icons.Default.Backup, EmeraldSuccess, onOpenBackupRestore, Modifier.testTag("btn_open_backup_restore_from_hub")) }
+                            item { LiteFnCard("Photo Slideshow", Icons.Default.PhotoLibrary, AmberAccent, onOpenSlideshowManager, Modifier.testTag("btn_open_slideshow_from_hub")) }
+                            if (isParentProfile) {
+                                item { LiteFnCard("Parental Controls", Icons.Default.Shield, CoralAccent, onOpenParentsApp, Modifier.testTag("btn_open_parents_from_hub")) }
+                            }
                             item { LiteFnCard("Triggers & Macros", Icons.Default.FlashOn, AmberAccent, onOpenTriggersAndMacros, Modifier.testTag("btn_open_triggers_macros_from_hub")) }
                             item { LiteFnCard(if (com.frostysys.BuildConfig.IS_FDROID) "Updates" else "Updates & Apps", Icons.Default.SystemUpdateAlt, EmeraldSuccess, onOpenUpdatesDrawer, Modifier.testTag("power_hub_updates_button")) }
                             item { LiteFnCard("Button Remapper", Icons.Default.SettingsRemote, CyanPrimary, onOpenKeyRemapper, Modifier.testTag("btn_open_remapper_from_hub")) }

@@ -645,6 +645,22 @@ object RnaAdbEngine {
      */
     suspend fun captureScreenshotPng(): ByteArray? = withContext(Dispatchers.IO) {
         if (!isConnected) return@withContext null
+        // 1. Most reliable across all Android TV versions: capture to temp file + binary ADB sync pull
+        val tmpRemote = "/data/local/tmp/rna_cap_${System.currentTimeMillis()}.png"
+        val capRes = executeShell("screencap -p \"$tmpRemote\"", timeoutMs = 15_000L)
+        if (capRes.success) {
+            val baos = java.io.ByteArrayOutputStream()
+            val pullRes = pullStream(tmpRemote, baos)
+            executeShell("rm -f \"$tmpRemote\"", timeoutMs = 5_000L)
+            val pulled = baos.toByteArray()
+            if (pullRes.success && pulled.size > 24 &&
+                pulled[0] == 0x89.toByte() && pulled[1] == 0x50.toByte() &&
+                pulled[2] == 0x4E.toByte() && pulled[3] == 0x47.toByte()
+            ) {
+                return@withContext pulled
+            }
+        }
+        // 2. Fallback: raw exec:screencap -p stream
         val rawExec = openAndReadStream("exec:screencap -p", timeoutMs = 15_000L)
         if (rawExec != null && rawExec.size > 24 &&
             rawExec[0] == 0x89.toByte() && rawExec[1] == 0x50.toByte() &&
@@ -652,7 +668,7 @@ object RnaAdbEngine {
         ) {
             return@withContext rawExec
         }
-        // Fallback via base64 over shell for older Android 6–7 adbd without exec:
+        // 3. Last resort: base64 over shell
         val b64Res = executeShell(
             "screencap -p /data/local/tmp/rna_cap.png && base64 /data/local/tmp/rna_cap.png && rm -f /data/local/tmp/rna_cap.png",
             timeoutMs = 20_000L
@@ -979,10 +995,17 @@ object RnaAdbEngine {
 
     suspend fun startRemoteScreenRecording(remotePath: String): AdbCommandResult {
         val safePath = remotePath.replace("\"", "")
-        val cmd = "rm -f \"$safePath\" ; (screenrecord --bit-rate 4000000 \"$safePath\" >/dev/null 2>&1 &) ; sleep 0.35 ; pidof screenrecord || ps | grep screenrecord | head -n 1"
+        // Detach completely via setsid/nohup + closed stdin/stdout/stderr so closing the ADB shell stream does NOT send SIGHUP and kill screenrecord after 350ms
+        val cmd = "rm -f \"$safePath\" ; " +
+            "(if command -v setsid >/dev/null 2>&1; then setsid screenrecord --bit-rate 4000000 --time-limit 180 \"$safePath\" </dev/null >/dev/null 2>&1 & " +
+            "else nohup screenrecord --bit-rate 4000000 --time-limit 180 \"$safePath\" </dev/null >/dev/null 2>&1 & fi) ; " +
+            "sleep 0.45 ; pidof screenrecord || ps -A 2>/dev/null | grep screenrecord | head -n 1 || ps | grep screenrecord | head -n 1"
         val res = executeShell(cmd, timeoutMs = 8_000L)
         if (!res.success) return res
         val pid = Regex("\\b\\d{2,7}\\b").find(res.output)?.value.orEmpty()
+        if (pid.isBlank()) {
+            return AdbCommandResult(false, "", "screenrecord did not stay running on this device")
+        }
         return AdbCommandResult(true, pid, "")
     }
 
@@ -992,7 +1015,7 @@ object RnaAdbEngine {
         } else {
             "killall -2 screenrecord 2>/dev/null || pkill -2 screenrecord 2>/dev/null"
         }
-        val res = executeShell("$killCmd ; sleep 1 ; echo STOPPED", timeoutMs = 10_000L)
+        val res = executeShell("$killCmd ; sleep 1.4 ; echo STOPPED", timeoutMs = 10_000L)
         return res
     }
 

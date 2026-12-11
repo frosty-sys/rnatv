@@ -343,7 +343,7 @@ fun TvSearchUtilityDialog(
                 ),
                 TvSearchWebResult(
                     title = "YouTube TV & Videos",
-                    snippet = "Watch 4K videos, live streams, and channels in RNA. Browser",
+                    snippet = "Watch videos, live streams, and channels in RNA. Browser",
                     url = "https://www.youtube.com",
                     source = "youtube.com"
                 ),
@@ -628,7 +628,7 @@ fun TvSearchUtilityDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val suggestions = listOf(
-                            "Top 4K Movies to Watch",
+                            "Top Movies to Watch",
                             "Best HTML5 TV Games",
                             "YouTube",
                             "Wikipedia",

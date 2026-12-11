@@ -226,7 +226,9 @@ class RnaHomeInterceptorService : AccessibilityService() {
     private var recordTimerLifecycleOwner: ServiceComposeLifecycleOwner? = null
     private var ignoreNextBackUpAfterOverlayDismiss: Boolean = false
     private var adbRamGuardJob: kotlinx.coroutines.Job? = null
+    private var parentalGuardJob: kotlinx.coroutines.Job? = null
     private var lastStockLauncherAdbKillMs: Long = 0L
+    private var lastParentalBlockToastMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -237,6 +239,7 @@ class RnaHomeInterceptorService : AccessibilityService() {
         observeScreenRecordingOverlay()
         registerUsbBootAutoBackReceiver()
         registerScreenOnTriggerReceiver()
+        startParentalAndScheduleMonitorLoop()
 
         // Run device-boot trigger once via AccessibilityService (bypasses Android 10+ BAL restrictions)
         if (SystemClock.elapsedRealtime() <= 180_000L || com.frostysys.ui.tv.RnaTriggersExecutor.isBootExecutionPending()) {
@@ -246,6 +249,45 @@ class RnaHomeInterceptorService : AccessibilityService() {
                     fromAccessibilityService = true
                 )
             }, 1100L)
+        }
+    }
+
+    private fun startParentalAndScheduleMonitorLoop() {
+        parentalGuardJob?.cancel()
+        parentalGuardJob = serviceScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(20_000L)
+                val fg = currentForegroundPackage
+                if (fg.isNotBlank() && fg != packageName) {
+                    val blockReason = com.frostysys.ui.tv.TvParentalControlsEngine.evaluateForegroundBlock(
+                        this@RnaHomeInterceptorService,
+                        fg
+                    )
+                    if (blockReason != null) {
+                        enforceParentalBlock(blockReason)
+                    }
+                }
+                runCatching {
+                    com.frostysys.ui.tv.RnaTriggersExecutor.checkAndRunScheduledTriggers(
+                        this@RnaHomeInterceptorService
+                    )
+                }
+            }
+        }
+    }
+
+    private fun enforceParentalBlock(reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        launchRnaTvHome()
+        if (now - lastParentalBlockToastMs > 2_000L) {
+            lastParentalBlockToastMs = now
+            mainHandler.post {
+                android.widget.Toast.makeText(
+                    this@RnaHomeInterceptorService,
+                    reason,
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -1050,6 +1092,18 @@ class RnaHomeInterceptorService : AccessibilityService() {
         }
     }
 
+    suspend fun captureScreenshotPngBytes(): ByteArray? {
+        val bmp = captureAccessibilityScreenshot() ?: return null
+        return kotlinx.coroutines.withContext(Dispatchers.Default) {
+            runCatching {
+                val bos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.PNG, 95, bos)
+                bmp.recycle()
+                bos.toByteArray()
+            }.getOrNull()
+        }
+    }
+
     private suspend fun captureAccessibilityScreenshot(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return suspendCancellableCoroutine { cont ->
@@ -1135,6 +1189,15 @@ class RnaHomeInterceptorService : AccessibilityService() {
                     agentOverlayComposeView == null
                 ) {
                     syncSystemAgentOverlayWindow()
+                }
+
+                // Parental Controls foreground check (hidden/locked apps, bedtime, daily app time limits, Settings lock)
+                if (pkgName != packageName && !isStockTvLauncherPackage(pkgName)) {
+                    val parentalBlockReason = com.frostysys.ui.tv.TvParentalControlsEngine.evaluateForegroundBlock(this, pkgName)
+                    if (parentalBlockReason != null) {
+                        enforceParentalBlock(parentalBlockReason)
+                        return
+                    }
                 }
 
                 // Fire custom App-Open Triggers whenever a new foreground app opens
@@ -2007,39 +2070,21 @@ class RnaHomeInterceptorService : AccessibilityService() {
 
     private fun takeUniversalScreenshotToDownloads() {
         serviceScope.launch {
-            // 1. Prefer AccessibilityService takeScreenshot on Android 11+ (saves cleanly to Downloads)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bmp = captureAccessibilityScreenshot()
-                if (bmp != null) {
-                    val pngBytes = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                        val bos = ByteArrayOutputStream()
-                        bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
-                        bmp.recycle()
-                        bos.toByteArray()
-                    }
-                    val savedName = RnaScreenRecorderManager.savePngBytesToDownloads(this@RnaHomeInterceptorService, pngBytes)
-                    if (savedName != null) {
-                        RnaScreenRecorderManager.showToast(this@RnaHomeInterceptorService, "Screenshot saved to Downloads/$savedName")
-                        return@launch
-                    }
+            val pngBytes = RnaScreenRecorderManager.captureUniversalScreenshotPng(
+                context = this@RnaHomeInterceptorService,
+                allowProjectionFallback = true
+            )
+            if (pngBytes != null && pngBytes.size > 24) {
+                val savedName = RnaScreenRecorderManager.savePngBytesToDownloads(this@RnaHomeInterceptorService, pngBytes)
+                if (savedName != null) {
+                    RnaScreenRecorderManager.showToast(this@RnaHomeInterceptorService, "Screenshot saved to Downloads/$savedName")
+                    return@launch
                 }
             }
-            // 2. Fallback to ADB screencap if connected (works on Android 6.0+ too)
-            if (RnaAdbEngine.isConnected) {
-                val pngBytes = RnaAdbEngine.captureScreenshotPng()
-                if (pngBytes != null && pngBytes.isNotEmpty()) {
-                    val savedName = RnaScreenRecorderManager.savePngBytesToDownloads(this@RnaHomeInterceptorService, pngBytes)
-                    if (savedName != null) {
-                        RnaScreenRecorderManager.showToast(this@RnaHomeInterceptorService, "Screenshot saved to Downloads/$savedName")
-                        return@launch
-                    }
-                }
-            }
-            // 3. System global screenshot fallback on Android 9–10
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
             } else {
-                RnaScreenRecorderManager.showToast(this@RnaHomeInterceptorService, "Connect ADB Tools to take screenshots on Android 6-8")
+                RnaScreenRecorderManager.showToast(this@RnaHomeInterceptorService, "Screenshot capture unavailable")
             }
         }
     }

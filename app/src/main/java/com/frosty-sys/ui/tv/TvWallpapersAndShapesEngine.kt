@@ -84,7 +84,7 @@ const val KEY_CONTROL_USB_BOOT_AUTO_BACK = "control_usb_boot_auto_back"
 const val KEY_WALLPAPER_MODE_TYPE = "wallpaper_mode_type" // "STATIC" or "LIVE"
 const val KEY_ACTIVE_LIVE_WALLPAPER_URI = "active_live_wallpaper_uri"
 
-private val liveWallpaperStaticFrameCache = ConcurrentHashMap<String, ImageBitmap>()
+internal val liveWallpaperStaticFrameCache = ConcurrentHashMap<String, ImageBitmap>()
 
 val AMBIENT_IDLE_MINUTE_OPTIONS = listOf(0, 1, 3, 5, 10, 15, 20, 25, 30)
 val LIVE_WALLPAPER_RESOLUTIONS = listOf("360p", "480p", "720p", "1080p")

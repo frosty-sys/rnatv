@@ -165,9 +165,14 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -238,13 +243,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -783,6 +792,67 @@ fun GoogleTvLauncherScreen(
     }
     var adbAppEnabled by remember {
         mutableStateOf(prefs.getBoolean(KEY_ADB_APP_ENABLED, true))
+    }
+
+    // v3.9 Optional Feature Toggles (ALL OFF by default so default Home stays clean)
+    var showScreenTimeAsApp by remember {
+        mutableStateOf(prefs.getBoolean(KEY_SHOW_SCREEN_TIME_AS_APP, false))
+    }
+    var showNowPlayingWidget by remember {
+        mutableStateOf(prefs.getBoolean(KEY_SHOW_NOW_PLAYING_WIDGET, false))
+    }
+    var homeWidgetsEnabled by remember {
+        mutableStateOf(prefs.getBoolean(KEY_HOME_WIDGETS_ENABLED, false))
+    }
+
+    // v3.9 Dialog & Modal States
+    var showParentsAppDialog by remember { mutableStateOf(false) }
+    var showBackupRestoreDialog by remember { mutableStateOf(false) }
+    var showScreenTimeDialog by remember { mutableStateOf(false) }
+    var showCustomDisplayDialog by remember { mutableStateOf(false) }
+    var showSlideshowManagerDialog by remember { mutableStateOf(false) }
+    var pendingParentalPinTitle by remember { mutableStateOf("") }
+    var pendingParentalPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    // v3.9 Live Custom DPI (160-320) & Ambient/Home Photo Slideshow state
+    val customDisplayDpi by TvCustomDisplayPrefs.customDpi.collectAsState()
+    val slideshowConfig by TvSlideshowManager.configFlow.collectAsState()
+    val slideshowPhotos = remember(slideshowConfig) {
+        TvSlideshowManager.resolveActivePhotoUris(slideshowConfig)
+    }
+    var slideshowIndex by remember(slideshowPhotos) { mutableIntStateOf(0) }
+
+    LaunchedEffect(slideshowConfig, slideshowPhotos, showAmbientScreensaver) {
+        if (slideshowPhotos.size > 1 && (slideshowConfig.useAsHomeWallpaper || (slideshowConfig.useInAmbientScreensaver && showAmbientScreensaver))) {
+            while (true) {
+                delay(slideshowConfig.intervalSeconds.coerceIn(5, 300) * 1000L)
+                slideshowIndex = (slideshowIndex + 1) % slideshowPhotos.size
+            }
+        }
+    }
+
+    // Periodic check for Scheduled Automation Triggers (runs even if AccessibilityService is off)
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(25_000L)
+            runCatching { RnaTriggersExecutor.checkAndRunScheduledTriggers(context) }
+        }
+    }
+
+    fun requireParentPinIfChildRestricted(
+        checkRestricted: (TvParentalControlsConfig) -> Boolean,
+        title: String,
+        action: () -> Unit
+    ) {
+        if (activeProfile.isChildProfile && !activeProfile.isParentProfile && TvParentalControlsEngine.hasAnyParentProfile(profiles)) {
+            val cfg = TvParentalControlsEngine.loadConfig(context)
+            if (checkRestricted(cfg) && cfg.parentPinHash.isNotBlank()) {
+                pendingParentalPinTitle = title
+                pendingParentalPinAction = action
+                return
+            }
+        }
+        action()
     }
     var showHelpAppScreen by remember { mutableStateOf(false) }
     var showAdbAppScreen by remember { mutableStateOf(false) }
@@ -1562,7 +1632,55 @@ fun GoogleTvLauncherScreen(
                 )
             )
         }
-        list
+
+        // Built-in Parents app (ONLY visible in Parent Profiles; off by default)
+        if (activeProfile.isParentProfile) {
+            val customParents = customMap[RNA_PARENTS_PACKAGE_NAME]
+            list.add(
+                UnifiedLauncherApp(
+                    uniqueKey = "builtin_rna_parents",
+                    title = customParents?.customTitle?.takeIf { it.isNotBlank() } ?: "Parents",
+                    packageName = RNA_PARENTS_PACKAGE_NAME,
+                    isRnaWebApp = false,
+                    rnaApp = null,
+                    customLogoUri = customParents?.customLogoUri,
+                    nativeIcon = null,
+                    cachedBitmap = null,
+                    isFavorite = customParents?.isFavorite ?: false,
+                    favoriteOrder = customParents?.favoriteOrder ?: 995,
+                    allAppsOrder = customParents?.allAppsOrder ?: -80,
+                    lastUsedTimestamp = recentAppTimestamps[RNA_PARENTS_PACKAGE_NAME] ?: 0L
+                )
+            )
+        }
+
+        // Built-in optional Screen Time app tile (OFF by default; accessible in Control Panel -> Functions)
+        if (showScreenTimeAsApp) {
+            val customSt = customMap[RNA_SCREEN_TIME_PACKAGE_NAME]
+            list.add(
+                UnifiedLauncherApp(
+                    uniqueKey = "builtin_rna_screen_time",
+                    title = customSt?.customTitle?.takeIf { it.isNotBlank() } ?: "Screen Time",
+                    packageName = RNA_SCREEN_TIME_PACKAGE_NAME,
+                    isRnaWebApp = false,
+                    rnaApp = null,
+                    customLogoUri = customSt?.customLogoUri,
+                    nativeIcon = null,
+                    cachedBitmap = null,
+                    isFavorite = customSt?.isFavorite ?: false,
+                    favoriteOrder = customSt?.favoriteOrder ?: 996,
+                    allAppsOrder = customSt?.allAppsOrder ?: -70,
+                    lastUsedTimestamp = recentAppTimestamps[RNA_SCREEN_TIME_PACKAGE_NAME] ?: 0L
+                )
+            )
+        }
+
+        // Filter out apps hidden from Child profiles when Parental Controls are configured
+        if (activeProfile.isChildProfile && !activeProfile.isParentProfile && TvParentalControlsEngine.hasAnyParentProfile(profiles)) {
+            list.filterNot { TvParentalControlsEngine.isPackageHiddenForProfile(context, activeProfile, it.packageName) }
+        } else {
+            list
+        }
     }
 
     val favoriteApps = remember(unifiedApps) {
@@ -1734,8 +1852,41 @@ fun GoogleTvLauncherScreen(
             }
             return
         }
+        if (app.packageName == RNA_PARENTS_PACKAGE_NAME) {
+            showParentsAppDialog = true
+            return
+        }
+        if (app.packageName == RNA_SCREEN_TIME_PACKAGE_NAME) {
+            showScreenTimeDialog = true
+            return
+        }
+        if (TvParentalControlsEngine.isPackagePinLockedForProfile(context, activeProfile, app.packageName)) {
+            val cfg = TvParentalControlsEngine.loadConfig(context)
+            if (cfg.parentPinHash.isNotBlank()) {
+                pendingParentalPinTitle = "Unlock ${app.title}"
+                pendingParentalPinAction = {
+                    TvParentalControlsEngine.grantTemporaryUnlock(app.packageName)
+                    if (TvParentalControlsEngine.isInBedtimeWindow(cfg)) {
+                        TvParentalControlsEngine.grantBedtimeBypass()
+                    }
+                    onRecordAppLaunched(app.packageName, app.rnaApp?.id)
+                    launchUnifiedApp(context, app, onLaunchRnaApp)
+                }
+                return
+            }
+        }
         onRecordAppLaunched(app.packageName, app.rnaApp?.id)
         launchUnifiedApp(context, app, onLaunchRnaApp)
+    }
+
+    // Wire Scheduled Trigger Ambient Mode callback
+    DisposableEffect(Unit) {
+        RnaTriggersExecutor.onStartAmbientModeInMainActivity = {
+            showAmbientScreensaver = true
+        }
+        onDispose {
+            RnaTriggersExecutor.onStartAmbientModeInMainActivity = null
+        }
     }
 
     // Wire KeyRemapperBridge so pressing the remapped RNA Home button (or hardware Home key)
@@ -1765,6 +1916,12 @@ fun GoogleTvLauncherScreen(
             showRnaAiFullScreenApp = false
             showHelpAppScreen = false
             showAdbAppScreen = false
+            showParentsAppDialog = false
+            showBackupRestoreDialog = false
+            showScreenTimeDialog = false
+            showCustomDisplayDialog = false
+            showSlideshowManagerDialog = false
+            pendingParentalPinAction = null
             pendingUpdateReminder = null
             showRecentAppsOverlayInLauncher = false
             showQuickAppsTaskbarInLauncher = false
@@ -1817,6 +1974,24 @@ fun GoogleTvLauncherScreen(
         (tvTab == 0 || tvTab == 1) &&
         !isAnyDialogOrOverlayOpen
 
+    val effectiveHomeWallpaperUri = remember(activeWallpaperUri, slideshowConfig, slideshowPhotos, slideshowIndex) {
+        if (slideshowConfig.useAsHomeWallpaper && slideshowPhotos.isNotEmpty()) {
+            slideshowPhotos[slideshowIndex % slideshowPhotos.size]
+        } else {
+            activeWallpaperUri
+        }
+    }
+
+    val baseDensity = LocalDensity.current
+    val effectiveDensity = remember(baseDensity, customDisplayDpi) {
+        if (customDisplayDpi in TvCustomDisplayPrefs.MIN_DPI..TvCustomDisplayPrefs.MAX_DPI) {
+            Density(density = customDisplayDpi / 160f, fontScale = baseDensity.fontScale)
+        } else {
+            baseDensity
+        }
+    }
+
+    CompositionLocalProvider(LocalDensity provides effectiveDensity) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1833,9 +2008,47 @@ fun GoogleTvLauncherScreen(
             }
             .testTag("google_tv_launcher_root")
     ) {
-        // 1. Full-Screen Static OR Live Video Wallpaper Backdrop (Ultra Mode forces lightweight RGB_565 static backdrop)
+        // 1. Full-Screen Static, Slideshow, OR Live Video Wallpaper Backdrop
         if (ultraModeEnabled) {
-            UltraLiteWallpaperBackdrop(activeWallpaperUri = activeWallpaperUri)
+            UltraLiteWallpaperBackdrop(activeWallpaperUri = effectiveHomeWallpaperUri)
+        } else if (slideshowConfig.useAsHomeWallpaper && slideshowPhotos.isNotEmpty()) {
+            PerfAnimatedContent(
+                targetState = effectiveHomeWallpaperUri,
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(550, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(animationSpec = tween(400, easing = FastOutSlowInEasing))
+                },
+                label = "RnaTvSlideshowHomeCrossfade"
+            ) { targetUri ->
+                val wallpaperRequest = remember(targetUri) {
+                    ImageRequest.Builder(context)
+                        .data(targetUri)
+                        .size(1920, 1080)
+                        .crossfade(false)
+                        .build()
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AsyncImage(
+                        model = wallpaperRequest,
+                        contentDescription = "RNA. TV Slideshow Wallpaper",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color(0x880B0C12),
+                                    0.18f to Color(0x180B0C12),
+                                    0.46f to Color(0x300B0C12),
+                                    0.68f to Color(0xBE0E1018),
+                                    1.0f to Color(0xF50E1018)
+                                )
+                            )
+                    )
+                }
+            }
         } else if (wallpaperModeType == "LIVE" && activeLiveWallpaperUri.isNotBlank()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 TvLiveWallpaperBackground(
@@ -1865,7 +2078,7 @@ fun GoogleTvLauncherScreen(
             }
         } else {
             PerfAnimatedContent(
-                targetState = activeWallpaperUri,
+                targetState = effectiveHomeWallpaperUri,
                 transitionSpec = {
                     fadeIn(animationSpec = tween(420, easing = FastOutSlowInEasing)) togetherWith
                         fadeOut(animationSpec = tween(300, easing = FastOutSlowInEasing))
@@ -1953,17 +2166,29 @@ fun GoogleTvLauncherScreen(
                             showDevicesDrawer = true
                         },
                         onPowerHubClick = {
-                            returnToControlPanelTabOnClose = null
-                            controlPanelTabToOpen = ControlPanelTab.HOME_LAYOUT
-                            controlPanelLastTab = ControlPanelTab.HOME_LAYOUT
-                            showTvPowerHubDialog = true
+                            requireParentPinIfChildRestricted(
+                                checkRestricted = { it.restrictControlPanelForKids },
+                                title = "Unlock Control Panel"
+                            ) {
+                                returnToControlPanelTabOnClose = null
+                                controlPanelTabToOpen = ControlPanelTab.HOME_LAYOUT
+                                controlPanelLastTab = ControlPanelTab.HOME_LAYOUT
+                                showTvPowerHubDialog = true
+                            }
                         },
                         onHdmiClick = { showHdmiInputSelectorDialog = true },
                         onWallpaperClick = {
                             returnToControlPanelTabOnClose = null
                             showWallpaperDialog = true
                         },
-                        onSettingsClick = { launchNormalAndroidSettings(context) }
+                        onSettingsClick = {
+                            requireParentPinIfChildRestricted(
+                                checkRestricted = { it.restrictSettingsForKids },
+                                title = "Unlock Settings"
+                            ) {
+                                launchNormalAndroidSettings(context)
+                            }
+                        }
                     )
                 } else {
                     GoogleTvTopBar(
@@ -1998,14 +2223,17 @@ fun GoogleTvLauncherScreen(
                             showDevicesDrawer = true
                         },
                         onPowerHubClick = {
-                            // Controls button opens RNA. Settings
-                            returnToControlPanelTabOnClose = null
-                            controlPanelTabToOpen = ControlPanelTab.HOME_LAYOUT
-                            controlPanelLastTab = ControlPanelTab.HOME_LAYOUT
-                            showTvPowerHubDialog = true
+                            requireParentPinIfChildRestricted(
+                                checkRestricted = { it.restrictControlPanelForKids },
+                                title = "Unlock Control Panel"
+                            ) {
+                                returnToControlPanelTabOnClose = null
+                                controlPanelTabToOpen = ControlPanelTab.HOME_LAYOUT
+                                controlPanelLastTab = ControlPanelTab.HOME_LAYOUT
+                                showTvPowerHubDialog = true
+                            }
                         },
                         onHdmiClick = {
-                            // Opens our custom RNA. TV Input Selector (HDMI 1, HDMI 2, HDMI 3, AV, TV)
                             showHdmiInputSelectorDialog = true
                         },
                         onWallpaperClick = {
@@ -2013,10 +2241,39 @@ fun GoogleTvLauncherScreen(
                             showWallpaperDialog = true
                         },
                         onSettingsClick = {
-                            // Settings gear button opens normal Android system settings
-                            launchNormalAndroidSettings(context)
+                            requireParentPinIfChildRestricted(
+                                checkRestricted = { it.restrictSettingsForKids },
+                                title = "Unlock Settings"
+                            ) {
+                                launchNormalAndroidSettings(context)
+                            }
                         }
                     )
+                }
+            }
+
+            // Optional Home Widgets Strip & Optional Now Playing Mini-Player (both OFF by default)
+            if (tvTab == 0 && (homeWidgetsEnabled || showNowPlayingWidget)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 38.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (homeWidgetsEnabled) {
+                        TvHomeWidgetsStrip(
+                            showClock = prefs.getBoolean(KEY_HOME_WIDGET_CLOCK, true),
+                            showWeather = prefs.getBoolean(KEY_HOME_WIDGET_WEATHER, true),
+                            showNetwork = prefs.getBoolean(KEY_HOME_WIDGET_NETWORK, true),
+                            showStorage = prefs.getBoolean(KEY_HOME_WIDGET_STORAGE, true)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+                    if (showNowPlayingWidget) {
+                        TvNowPlayingMiniPlayer()
+                    }
                 }
             }
 
@@ -2601,11 +2858,21 @@ fun GoogleTvLauncherScreen(
             )
         }
 
-        // 4. 4K Ambient Screensaver Mode Overlay (Supports both Static and Live Video Wallpapers!)
+        // 4. Ambient Screensaver Mode Overlay (Supports Photo Slideshow, Static, and Live Video Wallpapers)
         if (showAmbientScreensaver) {
+            val ambientUri = if (slideshowConfig.useInAmbientScreensaver && slideshowPhotos.isNotEmpty()) {
+                slideshowPhotos[slideshowIndex % slideshowPhotos.size]
+            } else {
+                activeWallpaperUri
+            }
+            val ambientModeType = if (slideshowConfig.useInAmbientScreensaver && slideshowPhotos.isNotEmpty()) {
+                "STATIC"
+            } else {
+                wallpaperModeType
+            }
             AmbientScreensaverOverlay(
-                activeWallpaperUri = activeWallpaperUri,
-                wallpaperModeType = wallpaperModeType,
+                activeWallpaperUri = ambientUri,
+                wallpaperModeType = ambientModeType,
                 activeLiveWallpaperUri = activeLiveWallpaperUri,
                 liveWallpaperResolution = liveWallpaperResolution,
                 performanceMode = performanceModeEnabled,
@@ -2698,6 +2965,10 @@ fun GoogleTvLauncherScreen(
                             switchActiveUserProfile(remaining.first())
                         }
                     }
+                },
+                onUpdateProfilesList = { updatedList ->
+                    profiles = updatedList
+                    saveTvProfiles(prefs, updatedList)
                 },
                 onDismiss = {
                     openProfileDialogInCreateMode = false
@@ -2958,10 +3229,130 @@ fun GoogleTvLauncherScreen(
                     showTvPowerHubDialog = false
                     showAmbientScreensaver = true
                 },
+                showScreenTimeAsApp = showScreenTimeAsApp,
+                onToggleScreenTimeAsApp = { enabled ->
+                    showScreenTimeAsApp = enabled
+                    prefs.edit().putBoolean(KEY_SHOW_SCREEN_TIME_AS_APP, enabled).apply()
+                },
+                showNowPlayingWidget = showNowPlayingWidget,
+                onToggleNowPlayingWidget = { enabled ->
+                    showNowPlayingWidget = enabled
+                    prefs.edit().putBoolean(KEY_SHOW_NOW_PLAYING_WIDGET, enabled).apply()
+                },
+                homeWidgetsEnabled = homeWidgetsEnabled,
+                onToggleHomeWidgets = { enabled ->
+                    homeWidgetsEnabled = enabled
+                    prefs.edit().putBoolean(KEY_HOME_WIDGETS_ENABLED, enabled).apply()
+                },
+                isParentProfile = activeProfile.isParentProfile,
+                onOpenParentsApp = {
+                    returnToControlPanelTabOnClose = controlPanelLastTab
+                    showTvPowerHubDialog = false
+                    showParentsAppDialog = true
+                },
+                onOpenBackupRestore = {
+                    returnToControlPanelTabOnClose = controlPanelLastTab
+                    showTvPowerHubDialog = false
+                    showBackupRestoreDialog = true
+                },
+                onOpenScreenTime = {
+                    returnToControlPanelTabOnClose = controlPanelLastTab
+                    showTvPowerHubDialog = false
+                    showScreenTimeDialog = true
+                },
+                onOpenCustomDisplay = {
+                    returnToControlPanelTabOnClose = controlPanelLastTab
+                    showTvPowerHubDialog = false
+                    showCustomDisplayDialog = true
+                },
+                onOpenSlideshowManager = {
+                    returnToControlPanelTabOnClose = controlPanelLastTab
+                    showTvPowerHubDialog = false
+                    showSlideshowManagerDialog = true
+                },
                 onDismiss = {
                     returnToControlPanelTabOnClose = null
                     showTvPowerHubDialog = false
                 }
+            )
+        }
+
+        // v3.9 Feature Modals
+        if (showParentsAppDialog) {
+            TvParentsAppDialog(
+                profiles = profiles,
+                activeProfile = activeProfile,
+                onUpdateProfiles = { updatedList ->
+                    profiles = updatedList
+                    saveTvProfiles(prefs, updatedList)
+                },
+                onDismiss = {
+                    showParentsAppDialog = false
+                    reopenControlPanelIfNeeded()
+                }
+            )
+        }
+
+        if (showBackupRestoreDialog) {
+            TvBackupRestoreDialog(
+                onRestoreCompleted = {
+                    profiles = loadTvProfiles(prefs)
+                    activeProfileId = getActiveTvProfileId(prefs)
+                    TvSlideshowManager.init(context)
+                    TvCustomDisplayPrefs.init(context)
+                    showScreenTimeAsApp = prefs.getBoolean(KEY_SHOW_SCREEN_TIME_AS_APP, false)
+                    showNowPlayingWidget = prefs.getBoolean(KEY_SHOW_NOW_PLAYING_WIDGET, false)
+                    homeWidgetsEnabled = prefs.getBoolean(KEY_HOME_WIDGETS_ENABLED, false)
+                    showBackupRestoreDialog = false
+                },
+                onDismiss = {
+                    showBackupRestoreDialog = false
+                    reopenControlPanelIfNeeded()
+                }
+            )
+        }
+
+        if (showScreenTimeDialog) {
+            TvScreenTimeDashboardDialog(
+                onDismiss = {
+                    showScreenTimeDialog = false
+                    reopenControlPanelIfNeeded()
+                }
+            )
+        }
+
+        if (showCustomDisplayDialog) {
+            TvCustomDisplayDialog(
+                onDismiss = {
+                    showCustomDisplayDialog = false
+                    reopenControlPanelIfNeeded()
+                }
+            )
+        }
+
+        if (showSlideshowManagerDialog) {
+            TvSlideshowManagerDialog(
+                onStartScreensaverNow = {
+                    showAmbientScreensaver = true
+                },
+                onDismiss = {
+                    showSlideshowManagerDialog = false
+                    reopenControlPanelIfNeeded()
+                }
+            )
+        }
+
+        pendingParentalPinAction?.let { unlockedAction ->
+            val cfg = TvParentalControlsEngine.loadConfig(context)
+            TvPinPadDialog(
+                title = pendingParentalPinTitle.ifBlank { "Enter Parent PIN" },
+                isSettingNewPin = false,
+                expectedPinHash = cfg.parentPinHash,
+                onPinVerified = {
+                    pendingParentalPinAction = null
+                    unlockedAction()
+                },
+                onDismiss = { pendingParentalPinAction = null }
             )
         }
 
@@ -3203,14 +3594,14 @@ fun GoogleTvLauncherScreen(
                 onSearchStaticWallpapersInBrowser = {
                     returnToControlPanelTabOnClose = null
                     showWallpaperDialog = false
-                    browserTargetUrl = "https://www.google.com/search?tbm=isch&q=4K+uhd+tv+wallpapers"
+                    browserTargetUrl = "https://www.google.com/search?tbm=isch&q=uhd+tv+wallpapers"
                     isBrowserTopBarAutoHidden = true
                     tvTab = 2
                 },
                 onDownloadLiveWallpapersInBrowser = {
                     returnToControlPanelTabOnClose = null
                     showWallpaperDialog = false
-                    browserTargetUrl = "https://www.google.com/search?q=free+4k+live+wallpaper+loop+mp4+download"
+                    browserTargetUrl = "https://www.google.com/search?q=free+live+wallpaper+loop+mp4+download"
                     isBrowserTopBarAutoHidden = true
                     tvTab = 2
                 },
@@ -4005,6 +4396,7 @@ fun GoogleTvLauncherScreen(
             )
         }
     }
+    }
 }
 
 private fun resolveAndLaunchAppTarget(
@@ -4137,6 +4529,18 @@ private fun LauncherControlPanelSwitch(
     nightWarmthIntensity: Float,
     onChangeNightWarmth: (Float) -> Unit,
     onLaunchAmbientMode: () -> Unit,
+    showScreenTimeAsApp: Boolean = false,
+    onToggleScreenTimeAsApp: (Boolean) -> Unit = {},
+    showNowPlayingWidget: Boolean = false,
+    onToggleNowPlayingWidget: (Boolean) -> Unit = {},
+    homeWidgetsEnabled: Boolean = false,
+    onToggleHomeWidgets: (Boolean) -> Unit = {},
+    isParentProfile: Boolean = false,
+    onOpenParentsApp: () -> Unit = {},
+    onOpenBackupRestore: () -> Unit = {},
+    onOpenScreenTime: () -> Unit = {},
+    onOpenCustomDisplay: () -> Unit = {},
+    onOpenSlideshowManager: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     if (ultraModeEnabled) {
@@ -4205,6 +4609,12 @@ private fun LauncherControlPanelSwitch(
             nightWarmthIntensity = nightWarmthIntensity,
             onChangeNightWarmth = onChangeNightWarmth,
             onLaunchAmbientMode = onLaunchAmbientMode,
+            onOpenBackupRestore = onOpenBackupRestore,
+            onOpenScreenTime = onOpenScreenTime,
+            onOpenCustomDisplay = onOpenCustomDisplay,
+            onOpenSlideshowManager = onOpenSlideshowManager,
+            isParentProfile = isParentProfile,
+            onOpenParentsApp = onOpenParentsApp,
             onDismiss = onDismiss
         )
     } else {
@@ -4273,6 +4683,18 @@ private fun LauncherControlPanelSwitch(
             nightWarmthIntensity = nightWarmthIntensity,
             onChangeNightWarmth = onChangeNightWarmth,
             onLaunchAmbientMode = onLaunchAmbientMode,
+            showScreenTimeAsApp = showScreenTimeAsApp,
+            onToggleScreenTimeAsApp = onToggleScreenTimeAsApp,
+            showNowPlayingWidget = showNowPlayingWidget,
+            onToggleNowPlayingWidget = onToggleNowPlayingWidget,
+            homeWidgetsEnabled = homeWidgetsEnabled,
+            onToggleHomeWidgets = onToggleHomeWidgets,
+            isParentProfile = isParentProfile,
+            onOpenParentsApp = onOpenParentsApp,
+            onOpenBackupRestore = onOpenBackupRestore,
+            onOpenScreenTime = onOpenScreenTime,
+            onOpenCustomDisplay = onOpenCustomDisplay,
+            onOpenSlideshowManager = onOpenSlideshowManager,
             onDismiss = onDismiss
         )
     }
@@ -6492,6 +6914,38 @@ private fun AppSquareOrCircleIconContent(
                     .clip(clipShape)
             )
         }
+        app.packageName == RNA_PARENTS_PACKAGE_NAME -> {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(clipShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFF0E2942), Color(0xFF1A4B7A))))
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = "Parents",
+                    tint = CyanPrimary,
+                    modifier = Modifier.fillMaxSize(0.55f)
+                )
+            }
+        }
+        app.packageName == RNA_SCREEN_TIME_PACKAGE_NAME -> {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(clipShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFF1A1E3E), Color(0xFF3A2C70))))
+            ) {
+                Icon(
+                    imageVector = Icons.Default.BarChart,
+                    contentDescription = "Screen Time",
+                    tint = EmeraldSuccess,
+                    modifier = Modifier.fillMaxSize(0.55f)
+                )
+            }
+        }
         app.packageName == RNAAI_PACKAGE_NAME -> {
             Box(
                 contentAlignment = Alignment.Center,
@@ -7309,7 +7763,7 @@ private fun WallpaperCustomizerDialog(
                                         Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Search More 4K Wallpapers in Browser",
+                                            text = "Search More Wallpapers in Browser",
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 13.sp
                                         )
@@ -7469,7 +7923,7 @@ internal enum class ControlPanelTab(
 ) {
     HOME_LAYOUT("Home & Layout", "Grid & Boot", Icons.Default.GridView, CyanPrimary),
     ICON_SHAPES("Icon Shapes", "19 TV Masks", Icons.Default.Category, VioletSecondary),
-    WALLPAPERS_AMBIENT("Wallpapers & Ambient", "Live & 4K", Icons.Default.Wallpaper, EmeraldSuccess),
+    WALLPAPERS_AMBIENT("Wallpapers & Ambient", "Live & Static", Icons.Default.Wallpaper, EmeraldSuccess),
     AI_SYSTEM("System & AI", "Performance & AI", Icons.Default.AutoAwesome, AmberAccent),
     FUNCTIONS("Functions", "Menus & Tools", Icons.Default.Apps, CoralAccent)
 }
@@ -7540,6 +7994,18 @@ private fun TvPowerHubDialog(
     nightWarmthIntensity: Float,
     onChangeNightWarmth: (Float) -> Unit,
     onLaunchAmbientMode: () -> Unit,
+    showScreenTimeAsApp: Boolean = false,
+    onToggleScreenTimeAsApp: (Boolean) -> Unit = {},
+    showNowPlayingWidget: Boolean = false,
+    onToggleNowPlayingWidget: (Boolean) -> Unit = {},
+    homeWidgetsEnabled: Boolean = false,
+    onToggleHomeWidgets: (Boolean) -> Unit = {},
+    isParentProfile: Boolean = false,
+    onOpenParentsApp: () -> Unit = {},
+    onOpenBackupRestore: () -> Unit = {},
+    onOpenScreenTime: () -> Unit = {},
+    onOpenCustomDisplay: () -> Unit = {},
+    onOpenSlideshowManager: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -7996,6 +8462,51 @@ private fun TvPowerHubDialog(
                                                         .testTag("toggle_open_rna_at_boot")
                                                 )
                                             }
+                                        }
+
+                                        // v3.9 Optional Home Widgets, Now Playing, and Screen Time App Toggles (all OFF by default)
+                                        item {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                ExpressiveToggleTile(
+                                                    title = "Home Widgets",
+                                                    badge = "",
+                                                    icon = Icons.Default.Widgets,
+                                                    checked = homeWidgetsEnabled,
+                                                    accentColor = CyanPrimary,
+                                                    onCheckedChange = onToggleHomeWidgets,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_home_widgets")
+                                                )
+                                                ExpressiveToggleTile(
+                                                    title = "Now Playing",
+                                                    badge = "",
+                                                    icon = Icons.Default.MusicNote,
+                                                    checked = showNowPlayingWidget,
+                                                    accentColor = VioletSecondary,
+                                                    onCheckedChange = onToggleNowPlayingWidget,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_now_playing_widget")
+                                                )
+                                            }
+                                        }
+
+                                        item {
+                                            ExpressiveToggleTile(
+                                                title = "Add Screen Time as App",
+                                                badge = "",
+                                                icon = Icons.Default.BarChart,
+                                                checked = showScreenTimeAsApp,
+                                                accentColor = EmeraldSuccess,
+                                                onCheckedChange = onToggleScreenTimeAsApp,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("toggle_screen_time_as_app")
+                                            )
                                         }
 
                                         item {
@@ -9206,6 +9717,58 @@ private fun TvPowerHubDialog(
                                         }
                                         item {
                                             ExpressiveFunctionCard(
+                                                title = "Backup & Restore",
+                                                badge = "",
+                                                icon = Icons.Default.Backup,
+                                                accentColor = CyanPrimary,
+                                                onClick = onOpenBackupRestore,
+                                                modifier = Modifier.testTag("btn_open_backup_restore_from_hub")
+                                            )
+                                        }
+                                        item {
+                                            ExpressiveFunctionCard(
+                                                title = "Screen Time",
+                                                badge = "",
+                                                icon = Icons.Default.BarChart,
+                                                accentColor = VioletSecondary,
+                                                onClick = onOpenScreenTime,
+                                                modifier = Modifier.testTag("btn_open_screen_time_from_hub")
+                                            )
+                                        }
+                                        item {
+                                            ExpressiveFunctionCard(
+                                                title = "Slideshow",
+                                                badge = "",
+                                                icon = Icons.Default.PhotoLibrary,
+                                                accentColor = AmberAccent,
+                                                onClick = onOpenSlideshowManager,
+                                                modifier = Modifier.testTag("btn_open_slideshow_from_hub")
+                                            )
+                                        }
+                                        item {
+                                            ExpressiveFunctionCard(
+                                                title = "Resolution & DPI",
+                                                badge = "",
+                                                icon = Icons.Default.DisplaySettings,
+                                                accentColor = CyanPrimary,
+                                                onClick = onOpenCustomDisplay,
+                                                modifier = Modifier.testTag("btn_open_custom_display_from_hub")
+                                            )
+                                        }
+                                        if (isParentProfile) {
+                                            item {
+                                                ExpressiveFunctionCard(
+                                                    title = "Parents",
+                                                    badge = "",
+                                                    icon = Icons.Default.Shield,
+                                                    accentColor = EmeraldSuccess,
+                                                    onClick = onOpenParentsApp,
+                                                    modifier = Modifier.testTag("btn_open_parents_from_hub")
+                                                )
+                                            }
+                                        }
+                                        item {
+                                            ExpressiveFunctionCard(
                                                 title = "Triggers & Macros",
                                                 badge = "",
                                                 icon = Icons.Default.FlashOn,
@@ -9606,7 +10169,7 @@ private fun AmbientScreensaverOverlay(
         } else {
             AsyncImage(
                 model = chosenWallpaper,
-                contentDescription = "4K Ambient Backdrop",
+                contentDescription = "Ambient Backdrop",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -9633,7 +10196,7 @@ private fun AmbientScreensaverOverlay(
                 letterSpacing = (-1.5).sp
             )
             Text(
-                text = "$currentDate  •  RNA. TV 4K Ambient Mode",
+                text = "$currentDate  •  RNA. TV Ambient Mode",
                 color = Color(0xFFD6D5E2),
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Medium

@@ -7,7 +7,7 @@ FEATURES
 • TV browser: Browse with a D-Pad-friendly on-screen keyboard, full-screen mode, bookmarks, and website shortcuts. Browser behavior and content depend on the sites you visit.
 • AI assistant: Access AI chat and supported assistant actions, with free keyless provider options and optional user-provided keys. AI availability depends on the selected provider and network connection.
 • Phone controller: Pair a phone with the TV over the same local Wi-Fi network for remote, D-Pad, text-entry, and gamepad-style controls.
-• Wallpapers: Choose from 43+ bundled 4K wallpapers, your own photos, and supported live wallpapers.
+• Wallpapers: Choose from 43+ bundled wallpapers, your own photo slideshows, and supported live wallpapers.
 • TV keyboard: Use the built-in D-Pad keyboard, including its system keyboard service where supported.
 • Control Panel: Configure launcher behavior, performance mode, updates, sleep timers, blue-light warmth, and other supported settings.
 

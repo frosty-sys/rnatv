@@ -62,11 +62,13 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -666,6 +668,8 @@ fun TvBrowserTab(
 
     var showUrlInputDialog by remember { mutableStateOf(false) }
     var showBrowserSettingsDialog by remember { mutableStateOf(false) }
+    var showBrowserHistoryDialog by remember { mutableStateOf(false) }
+    var isPrivateMode by remember { mutableStateOf(false) }
     var showConvertToRnaDialog by remember { mutableStateOf(false) }
     var convertSnapshotUrl by remember { mutableStateOf("") }
     var convertSnapshotTitle by remember { mutableStateOf("") }
@@ -886,6 +890,7 @@ fun TvBrowserTab(
         isFullScreen,
         showUrlInputDialog,
         showBrowserSettingsDialog,
+        showBrowserHistoryDialog,
         showConvertToRnaDialog,
         showBrowserDownloadsDialog,
         showWebTextFieldInputModal
@@ -894,6 +899,7 @@ fun TvBrowserTab(
             !isFullScreen &&
             !showUrlInputDialog &&
             !showBrowserSettingsDialog &&
+            !showBrowserHistoryDialog &&
             !showConvertToRnaDialog &&
             !showBrowserDownloadsDialog &&
             !showWebTextFieldInputModal
@@ -2000,6 +2006,60 @@ fun TvBrowserTab(
                         modifier = Modifier.testTag("tv_browser_fullscreen_btn")
                     )
 
+                    // Private / Incognito Mode Toggle Button
+                    TvFocusableIconBtn(
+                        icon = Icons.Default.VisibilityOff,
+                        contentDescription = if (isPrivateMode) "Exit Private Mode" else "Private Mode",
+                        tint = if (isPrivateMode) VioletSecondary else Color(0xFFB5BCD6),
+                        onFocused = { notifyTopBarActivity() },
+                        onUpToTopBar = { focusLauncherTopBarSafely() },
+                        onDownToWeb = { focusDownFromToolbarRowSafely() },
+                        onClick = {
+                            notifyTopBarActivity()
+                            val nextPrivate = !isPrivateMode
+                            isPrivateMode = nextPrivate
+                            TvBrowserHistoryStore.applyPrivateModeToWebView(webViewRef, nextPrivate)
+                            if (!nextPrivate) {
+                                TvBrowserHistoryStore.wipePrivateSessionData(webViewRef)
+                                Toast.makeText(context, "Private session cleared", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Private Mode ON", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.testTag("tv_browser_private_mode_btn")
+                    )
+
+                    if (isPrivateMode) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = VioletSecondary.copy(alpha = 0.25f),
+                            border = BorderStroke(1.dp, VioletSecondary)
+                        ) {
+                            Text(
+                                text = "PRIVATE",
+                                color = VioletSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    // Browser History Manager Button
+                    TvFocusableIconBtn(
+                        icon = Icons.Default.History,
+                        contentDescription = "Browser History",
+                        tint = AmberAccent,
+                        onFocused = { notifyTopBarActivity() },
+                        onUpToTopBar = { focusLauncherTopBarSafely() },
+                        onDownToWeb = { focusDownFromToolbarRowSafely() },
+                        onClick = {
+                            notifyTopBarActivity()
+                            showBrowserHistoryDialog = true
+                        },
+                        modifier = Modifier.testTag("tv_browser_history_btn")
+                    )
+
                     // Browser Downloads Full-Screen Tab Button
                     TvFocusableIconBtn(
                         icon = Icons.Default.Download,
@@ -2471,6 +2531,14 @@ fun TvBrowserTab(
                                             }
                                         }
                                         if (!view?.title.isNullOrBlank()) currentTitle = view?.title ?: currentTitle
+                                        if (!isPrivateMode && !url.isNullOrBlank()) {
+                                            TvBrowserHistoryStore.recordVisit(
+                                                context = context,
+                                                profileId = bookmarkNamespace,
+                                                url = url,
+                                                title = view?.title ?: currentTitle
+                                            )
+                                        }
                                         view?.loadUrl(WebContainerActivity.JS_INIT_SPATIAL_NAV)
                                         if (browserFastPerformanceMode) {
                                             view?.loadUrl(WebContainerActivity.JS_FAST_BROWSER_OPTIMIZER)
@@ -3120,7 +3188,7 @@ fun TvBrowserTab(
                                 "Reddit" to "https://www.reddit.com",
                                 "Twitch" to "https://www.twitch.tv",
                                 "GitHub" to "https://github.com",
-                                "4K Wallpapers" to "https://www.google.com/search?tbm=isch&q=4k+uhd+tv+wallpaper"
+                                "Wallpapers" to "https://www.google.com/search?tbm=isch&q=uhd+tv+wallpaper"
                             )
                             items(quickSites) { (label, siteUrl) ->
                                 var siteFocused by remember { mutableStateOf(false) }
@@ -3181,6 +3249,21 @@ fun TvBrowserTab(
                 }
             }
         }
+    }
+
+    if (showBrowserHistoryDialog) {
+        TvBrowserHistoryDialog(
+            profileId = bookmarkNamespace,
+            onOpenUrl = { urlToOpen ->
+                currentUrl = urlToOpen
+                webViewRef?.loadUrl(urlToOpen)
+                focusWebCanvasSafely()
+            },
+            onDismiss = {
+                showBrowserHistoryDialog = false
+                focusWebCanvasSafely()
+            }
+        )
     }
 
     // Dialog 2: Full-Screen Browser Settings (Renamed to "Browser Settings", subtext removed)

@@ -121,6 +121,7 @@ import java.util.zip.ZipOutputStream
 enum class FileExplorerPickerMode {
     NONE,
     STANDALONE_FULL,
+    ALL_FILES,
     IMAGES_FOR_WALLPAPER,
     VIDEOS_FOR_LIVE_WALLPAPER
 }
@@ -660,7 +661,7 @@ fun RnaFileExplorerScreen(
             when (pickerMode) {
                 FileExplorerPickerMode.IMAGES_FOR_WALLPAPER -> "IMAGES"
                 FileExplorerPickerMode.VIDEOS_FOR_LIVE_WALLPAPER -> "VIDEO"
-                FileExplorerPickerMode.NONE, FileExplorerPickerMode.STANDALONE_FULL -> initialCategory
+                FileExplorerPickerMode.NONE, FileExplorerPickerMode.STANDALONE_FULL, FileExplorerPickerMode.ALL_FILES -> initialCategory
             }
         )
     }

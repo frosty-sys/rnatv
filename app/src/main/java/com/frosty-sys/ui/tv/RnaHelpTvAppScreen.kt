@@ -295,8 +295,8 @@ internal fun RnaHelpTvAppScreen(
                 }
             ),
             HelpGuideItem(
-                title = "Wallpapers & 4K Ambient Screensaver",
-                plainExplanation = "Pick static 4K art, live video wallpapers, or your own photos. Launch 4K Ambient Mode anytime to turn your TV into a calm gallery clock.",
+                title = "Wallpapers & Ambient Screensaver",
+                plainExplanation = "Pick static art, live video wallpapers, or your own photo slideshow. Launch Ambient Mode anytime to turn your TV into a calm gallery clock.",
                 icon = Icons.Default.WbTwilight,
                 accent = AmberAccent,
                 primaryActionLabel = "Open Wallpapers",

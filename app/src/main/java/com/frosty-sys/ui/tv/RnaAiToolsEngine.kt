@@ -233,7 +233,7 @@ object RnaAiToolsEngine {
             4. CHANGE ANY CONTROL PANEL SETTING:
                - App Icon Shape (currently: $currentShape; 19 allowed shapes: `Rectangle`, `Leaf`, `Square`, `Squircle`, `Circle`, `Rounded Square`, `Hexagon`, `Octagon`, `Diamond`, `Pentagon`, `Shield`, `Teardrop`, `Pebble`, `Clover`, `Flower`, `Starburst`, `Capsule`, `Cut Corner`, `Scalloped Badge`):
                  `${'$'}start icon_shape.[shape_name] rna-tools;`
-               - 4K Ambient Mode Auto-Idle Timer (currently: ${if (currentIdleMin == 0) "Off" else "${currentIdleMin}m"}; allowed: `0`, `1`, `3`, `5`, `10`, `15`, `20`, `25`, `30`):
+               - Ambient Mode Auto-Idle Timer (currently: ${if (currentIdleMin == 0) "Off" else "${currentIdleMin}m"}; allowed: `0`, `1`, `3`, `5`, `10`, `15`, `20`, `25`, `30`):
                  `${'$'}start ambient_idle.[minutes] rna-tools;`
                - Live Wallpaper Resolution (currently: $currentLiveRes; allowed: `360p`, `480p`, `720p`, `1080p`):
                  `${'$'}start live_res.[360p|480p|720p|1080p] rna-tools;`

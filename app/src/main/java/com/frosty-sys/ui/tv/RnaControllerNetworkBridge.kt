@@ -868,12 +868,18 @@ object RnaControllerNetworkBridge {
                 "ADB_BRIDGE_APP_ACTION" -> {
                     val ctx = appContextRef?.get()
                     val pkg = req.optString("packageName").trim()
-                    val action = req.optString("action").trim()
+                    val action = req.optString("action").trim().lowercase(java.util.Locale.US)
                     val isSystem = req.optBoolean("isSystem", false)
-                    if (!RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
+                    if (action == "launch" && pkg.isNotBlank()) {
+                        executeRemoteCommandOnTv("LAUNCH_APP", pkg)
+                        writer.println(JSONObject().apply {
+                            put("status", "OK")
+                            put("output", "Launched $pkg")
+                        }.toString())
+                    } else if (!RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
                         writer.println(JSONObject().apply {
                             put("status", "ERROR")
-                            put("error", "TV ADB Bridge is not connected.")
+                            put("error", "ADB required for $action. Connect ADB on the 4th tab.")
                         }.toString())
                     } else {
                         val res = kotlinx.coroutines.runBlocking {
@@ -897,13 +903,19 @@ object RnaControllerNetworkBridge {
 
                 "ADB_BRIDGE_SCREENSHOT" -> {
                     val ctx = appContextRef?.get()
-                    if (!RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
+                    if (ctx == null) {
                         writer.println(JSONObject().apply {
                             put("status", "ERROR")
-                            put("error", "TV ADB Bridge is not connected.")
+                            put("error", "RNA. TV is not active.")
                         }.toString())
                     } else {
-                        val png = kotlinx.coroutines.runBlocking { RnaAdbEngine.captureScreenshotPng() }
+                        client.soTimeout = 25_000
+                        val png = kotlinx.coroutines.runBlocking {
+                            com.frostysys.RnaScreenRecorderManager.captureUniversalScreenshotPng(
+                                context = ctx,
+                                allowProjectionFallback = true
+                            )
+                        }
                         if (png != null && png.isNotEmpty()) {
                             val b64 = Base64.encodeToString(png, Base64.NO_WRAP)
                             writer.println(JSONObject().apply {
@@ -913,7 +925,7 @@ object RnaControllerNetworkBridge {
                         } else {
                             writer.println(JSONObject().apply {
                                 put("status", "ERROR")
-                                put("error", "Failed to capture screenshot via TV ADB.")
+                                put("error", "Could not capture TV screenshot. Approve screen capture prompt on TV if shown.")
                             }.toString())
                         }
                     }
@@ -991,28 +1003,29 @@ object RnaControllerNetworkBridge {
 
                 "ADB_BRIDGE_RECORD_START" -> {
                     val ctx = appContextRef?.get()
-                    if (!RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
+                    if (ctx == null) {
                         writer.println(JSONObject().apply {
                             put("status", "ERROR")
-                            put("error", "TV ADB Bridge is not connected.")
+                            put("error", "RNA. TV is not running.")
                         }.toString())
                     } else {
-                        val recPath = "/data/local/tmp/rna_bridge_rec.mp4"
-                        val startRes = kotlinx.coroutines.runBlocking {
-                            RnaAdbEngine.startRemoteScreenRecording(recPath)
+                        client.soTimeout = 30_000
+                        val started = kotlinx.coroutines.runBlocking {
+                            com.frostysys.RnaScreenRecorderManager.startRecordingAndAwaitStart(
+                                context = ctx,
+                                showTimerBadge = true
+                            )
                         }
-                        if (startRes.success) {
-                            activeBridgeRecordPath = recPath
-                            activeBridgeRecordPid = startRes.output.trim()
+                        if (started) {
                             writer.println(JSONObject().apply {
                                 put("status", "OK")
-                                put("pid", activeBridgeRecordPid)
-                                put("path", recPath)
+                                put("pid", "media_projection")
+                                put("path", "media_projection")
                             }.toString())
                         } else {
                             writer.println(JSONObject().apply {
                                 put("status", "ERROR")
-                                put("error", startRes.error.ifBlank { "Could not start screenrecord on TV." })
+                                put("error", "Approve the screen capture permission prompt on TV to start recording.")
                             }.toString())
                         }
                     }
@@ -1020,30 +1033,20 @@ object RnaControllerNetworkBridge {
 
                 "ADB_BRIDGE_RECORD_STOP_AND_PULL" -> {
                     val ctx = appContextRef?.get()
-                    val recPath = activeBridgeRecordPath.ifBlank { "/data/local/tmp/rna_bridge_rec.mp4" }
-                    val recPid = activeBridgeRecordPid
-                    activeBridgeRecordPid = ""
-                    if (ctx == null || !RnaAdbEngine.isMobileBridgeAllowed(ctx) || !RnaAdbEngine.isConnected) {
+                    if (ctx == null) {
                         writer.println(JSONObject().apply {
                             put("status", "ERROR")
-                            put("error", "TV ADB Bridge is not connected.")
+                            put("error", "RNA. TV is not running.")
                         }.toString())
                     } else {
                         client.soTimeout = 180_000
-                        kotlinx.coroutines.runBlocking { RnaAdbEngine.stopRemoteScreenRecording(recPid) }
-                        val tmpDir = java.io.File(ctx.cacheDir, "adb_bridge_recordings").apply { mkdirs() }
-                        val tmpMp4 = java.io.File(tmpDir, "rna_tv_rec_${System.currentTimeMillis()}.mp4")
-                        val pullRes = kotlinx.coroutines.runBlocking {
-                            java.io.FileOutputStream(tmpMp4).use { fos ->
-                                RnaAdbEngine.pullStream(recPath, fos)
-                            }
+                        val tmpMp4 = kotlinx.coroutines.runBlocking {
+                            com.frostysys.RnaScreenRecorderManager.stopRecordingAndAwaitFile(ctx)
                         }
-                        kotlinx.coroutines.runBlocking { RnaAdbEngine.executeShell("rm -f \"$recPath\"") }
-                        if (!pullRes.success || !tmpMp4.exists() || tmpMp4.length() <= 0L) {
-                            runCatching { tmpMp4.delete() }
+                        if (tmpMp4 == null || !tmpMp4.exists() || tmpMp4.length() <= 0L) {
                             writer.println(JSONObject().apply {
                                 put("status", "ERROR")
-                                put("error", pullRes.error.ifBlank { "Recording file was empty or unavailable." })
+                                put("error", "Recording file was empty or unavailable.")
                             }.toString())
                         } else {
                             val totalLen = tmpMp4.length()

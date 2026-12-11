@@ -128,7 +128,8 @@ private const val PREF_KEY_BOOT_HDMI_MIGRATED_V1 = "rna_boot_hdmi_default_migrat
 enum class RnaTriggerType(val id: String, val label: String) {
     DEVICE_BOOT("DEVICE_BOOT", "When Device Turns On"),
     SCREEN_ON("SCREEN_ON", "When Screen Turns On"),
-    APP_OPEN("APP_OPEN", "When App Opens");
+    APP_OPEN("APP_OPEN", "When App Opens"),
+    SCHEDULED("SCHEDULED", "Scheduled Time");
 
     companion object {
         fun fromId(id: String): RnaTriggerType {
@@ -227,6 +228,12 @@ enum class RnaTriggerActionType(
         subtitle = "Opens the built-in TV web browser",
         category = "Navigation"
     ),
+    LAUNCH_AMBIENT_MODE(
+        id = "LAUNCH_AMBIENT_MODE",
+        title = "Start Ambient Mode",
+        subtitle = "Starts the Ambient Mode screensaver",
+        category = "Display"
+    ),
     DELAY_MS(
         id = "DELAY_MS",
         title = "Wait / Delay",
@@ -311,7 +318,10 @@ data class RnaTriggerRule(
     val targetAppLabel: String = "",
     val enabled: Boolean = true,
     val isBuiltIn: Boolean = false,
-    val actions: List<RnaTriggerActionItem> = emptyList()
+    val actions: List<RnaTriggerActionItem> = emptyList(),
+    val scheduleHour: Int = 8,
+    val scheduleMinute: Int = 0,
+    val scheduleDaysMask: Int = 0b1111111
 )
 
 private val TRIGGER_BUTTON_PRESETS: List<Pair<Int, String>> = listOf(
@@ -408,7 +418,10 @@ object RnaTriggersStore {
                         targetAppLabel = targetAppLabel,
                         enabled = enabled,
                         isBuiltIn = isBuiltIn,
-                        actions = actions
+                        actions = actions,
+                        scheduleHour = obj.optInt("scheduleHour", 8).coerceIn(0, 23),
+                        scheduleMinute = obj.optInt("scheduleMinute", 0).coerceIn(0, 59),
+                        scheduleDaysMask = obj.optInt("scheduleDaysMask", 0b1111111)
                     )
                 )
             }
@@ -517,6 +530,9 @@ object RnaTriggersStore {
                     put("enabled", rule.enabled)
                     put("isBuiltIn", rule.isBuiltIn)
                     put("actions", actionsArr)
+                    put("scheduleHour", rule.scheduleHour)
+                    put("scheduleMinute", rule.scheduleMinute)
+                    put("scheduleDaysMask", rule.scheduleDaysMask)
                 }
             )
         }
@@ -565,6 +581,40 @@ object RnaTriggersStore {
         return updated to created
     }
 
+    fun formatScheduleLabel(hour: Int, minute: Int, daysMask: Int): String {
+        val time = String.format(Locale.US, "%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        if (daysMask == 0b1111111) return "Daily at $time"
+        if (daysMask == 0b0111110) return "Weekdays at $time"
+        if (daysMask == 0b1000001) return "Weekends at $time"
+        val dayNames = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        val active = dayNames.indices.filter { (daysMask and (1 shl it)) != 0 }.map { dayNames[it] }
+        return "${active.joinToString(",")} at $time"
+    }
+
+    fun createScheduledTrigger(
+        prefs: SharedPreferences,
+        hour: Int,
+        minute: Int,
+        daysMask: Int
+    ): Pair<List<RnaTriggerRule>, RnaTriggerRule> {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        val mask = if (daysMask == 0) 0b1111111 else daysMask
+        val created = RnaTriggerRule(
+            id = "sched_${UUID.randomUUID().toString().take(8)}",
+            type = RnaTriggerType.SCHEDULED,
+            title = formatScheduleLabel(h, m, mask),
+            enabled = true,
+            isBuiltIn = false,
+            actions = emptyList(),
+            scheduleHour = h,
+            scheduleMinute = m,
+            scheduleDaysMask = mask
+        )
+        val updated = upsertRule(prefs, created)
+        return updated to created
+    }
+
     fun buildPromptSummary(prefs: SharedPreferences): String {
         val rules = loadRules(prefs)
         if (rules.isEmpty()) return "None"
@@ -578,6 +628,7 @@ object RnaTriggersStore {
                 RnaTriggerType.DEVICE_BOOT -> "device_boot"
                 RnaTriggerType.SCREEN_ON -> "screen_on"
                 RnaTriggerType.APP_OPEN -> "app:${rule.targetPackage}"
+                RnaTriggerType.SCHEDULED -> "schedule:${rule.scheduleHour}:${rule.scheduleMinute}"
             }
             "  - ${rule.title} ($targetKey) [${if (rule.enabled) "ON" else "OFF"}]: $actionsDesc"
         }
@@ -591,6 +642,35 @@ object RnaTriggersExecutor {
     private var hasHandledBootInProcess: Boolean = false
     @Volatile
     private var pendingBootExecution: Boolean = false
+    @Volatile
+    var onStartAmbientModeInMainActivity: (() -> Unit)? = null
+    private val lastScheduledRunMinuteByRuleId = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun checkAndRunScheduledTriggers(context: Context) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
+        val cal = java.util.Calendar.getInstance()
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val minute = cal.get(java.util.Calendar.MINUTE)
+        val dowBit = 1 shl (cal.get(java.util.Calendar.DAY_OF_WEEK) - 1) // Calendar.SUNDAY=1 -> bit 0
+        val minuteKey = "${cal.get(java.util.Calendar.YEAR)}-${cal.get(java.util.Calendar.DAY_OF_YEAR)}-$hour-$minute"
+
+        val scheduledRules = RnaTriggersStore.loadRules(prefs).filter {
+            it.enabled &&
+                it.type == RnaTriggerType.SCHEDULED &&
+                it.actions.isNotEmpty() &&
+                it.scheduleHour == hour &&
+                it.scheduleMinute == minute &&
+                (it.scheduleDaysMask and dowBit) != 0
+        }
+        scheduledRules.forEach { rule ->
+            val prevKey = lastScheduledRunMinuteByRuleId[rule.id]
+            if (prevKey != minuteKey) {
+                lastScheduledRunMinuteByRuleId[rule.id] = minuteKey
+                executeRuleActions(appCtx, rule, isBootTrigger = false)
+            }
+        }
+    }
 
     fun isBootExecutionPending(): Boolean = pendingBootExecution
 
@@ -832,6 +912,13 @@ object RnaTriggersExecutor {
                                     }
                                 )
                             }
+                        }
+                        delay(200L)
+                    }
+                    RnaTriggerActionType.LAUNCH_AMBIENT_MODE -> {
+                        mainHandler.post {
+                            launchRnaTvForeground(appCtx)
+                            onStartAmbientModeInMainActivity?.invoke()
                         }
                         delay(200L)
                     }
@@ -1165,6 +1252,7 @@ fun TvTriggersAndMacrosScreen(
     val selectedRule = rules.firstOrNull { it.id == selectedRuleId } ?: rules.firstOrNull()
 
     var showAddAppTriggerDialog by remember { mutableStateOf(false) }
+    var showAddScheduleTriggerDialog by remember { mutableStateOf(false) }
     var showAddActionDialog by remember { mutableStateOf(false) }
     var showPickAppForActionDialog by remember { mutableStateOf(false) }
     var showPickButtonForActionDialog by remember { mutableStateOf(false) }
@@ -1300,37 +1388,57 @@ fun TvTriggersAndMacrosScreen(
                             }
                         }
 
-                        // Add App Trigger Button
-                        var addTriggerFocused by remember { mutableStateOf(false) }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (addTriggerFocused) Color.White else CyanPrimary,
-                            border = BorderStroke(if (addTriggerFocused) 2.5.dp else 1.dp, Color.White),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .onFocusChanged { addTriggerFocused = it.isFocused }
-                                .clickable { showAddAppTriggerDialog = true }
-                                .testTag("btn_add_app_trigger")
+                        // Add App Trigger + Add Schedule Buttons
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                            var addTriggerFocused by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (addTriggerFocused) Color.White else CyanPrimary,
+                                border = BorderStroke(if (addTriggerFocused) 2.5.dp else 1.dp, Color.White),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .onFocusChanged { addTriggerFocused = it.isFocused }
+                                    .clickable { showAddAppTriggerDialog = true }
+                                    .focusable()
+                                    .testTag("btn_add_app_trigger")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = null,
-                                    tint = Color(0xFF090D16),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Add App Trigger",
-                                    color = Color(0xFF090D16),
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 13.5.sp
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Default.Add, null, tint = Color(0xFF090D16), modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("App", color = Color(0xFF090D16), fontWeight = FontWeight.Black, fontSize = 13.sp)
+                                }
+                            }
+
+                            var addSchedFocused by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (addSchedFocused) Color.White else EmeraldSuccess,
+                                border = BorderStroke(if (addSchedFocused) 2.5.dp else 1.dp, Color.White),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .onFocusChanged { addSchedFocused = it.isFocused }
+                                    .clickable { showAddScheduleTriggerDialog = true }
+                                    .focusable()
+                                    .testTag("btn_add_schedule_trigger")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Default.Timer, null, tint = Color(0xFF071A12), modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Schedule", color = Color(0xFF071A12), fontWeight = FontWeight.Black, fontSize = 13.sp)
+                                }
                             }
                         }
 
@@ -1347,11 +1455,13 @@ fun TvTriggersAndMacrosScreen(
                                     RnaTriggerType.DEVICE_BOOT -> EmeraldSuccess
                                     RnaTriggerType.SCREEN_ON -> AmberAccent
                                     RnaTriggerType.APP_OPEN -> VioletSecondary
+                                    RnaTriggerType.SCHEDULED -> CyanPrimary
                                 }
                                 val icon = when (rule.type) {
                                     RnaTriggerType.DEVICE_BOOT -> Icons.Default.PowerSettingsNew
                                     RnaTriggerType.SCREEN_ON -> Icons.Default.Tv
                                     RnaTriggerType.APP_OPEN -> Icons.Default.Apps
+                                    RnaTriggerType.SCHEDULED -> Icons.Default.Timer
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
@@ -1805,6 +1915,121 @@ fun TvTriggersAndMacrosScreen(
                     },
                     onDismiss = { showAddAppTriggerDialog = false }
                 )
+            }
+
+            // ── MODAL B2: Add Scheduled Time Trigger Picker ──
+            if (showAddScheduleTriggerDialog) {
+                var schedHour by remember { mutableIntStateOf(8) }
+                var schedMinute by remember { mutableIntStateOf(0) }
+                var schedDaysMask by remember { mutableIntStateOf(0b1111111) }
+                val dayLabels = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+                Dialog(onDismissRequest = { showAddScheduleTriggerDialog = false }) {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF141A2E)),
+                        border = BorderStroke(1.5.dp, CyanPrimary),
+                        modifier = Modifier.fillMaxWidth(0.92f)
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Text("New Scheduled Trigger", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(
+                                text = RnaTriggersStore.formatScheduleLabel(schedHour, schedMinute, schedDaysMask),
+                                color = CyanPrimary,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TvDpadDialogButton(
+                                    text = "-1h",
+                                    icon = Icons.Default.Timer,
+                                    containerColor = Color(0xFF232B45),
+                                    contentColor = Color.White,
+                                    onClick = { schedHour = (schedHour + 23) % 24 }
+                                )
+                                TvDpadDialogButton(
+                                    text = "+1h",
+                                    icon = Icons.Default.Timer,
+                                    containerColor = Color(0xFF232B45),
+                                    contentColor = Color.White,
+                                    onClick = { schedHour = (schedHour + 1) % 24 }
+                                )
+                                TvDpadDialogButton(
+                                    text = "-5m",
+                                    icon = Icons.Default.Timer,
+                                    containerColor = Color(0xFF232B45),
+                                    contentColor = Color.White,
+                                    onClick = { schedMinute = (schedMinute + 55) % 60 }
+                                )
+                                TvDpadDialogButton(
+                                    text = "+5m",
+                                    icon = Icons.Default.Timer,
+                                    containerColor = Color(0xFF232B45),
+                                    contentColor = Color.White,
+                                    onClick = { schedMinute = (schedMinute + 5) % 60 }
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                dayLabels.forEachIndexed { idx, dLabel ->
+                                    val bit = 1 shl idx
+                                    val active = (schedDaysMask and bit) != 0
+                                    var df by remember { mutableStateOf(false) }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (df) Color.White else if (active) CyanPrimary.copy(alpha = 0.25f) else Color(0xFF20273E),
+                                        border = BorderStroke(if (df) 2.dp else 1.dp, if (df || active) CyanPrimary else Color(0x28FFFFFF)),
+                                        modifier = Modifier
+                                            .onFocusChanged { df = it.isFocused }
+                                            .clickable {
+                                                val next = schedDaysMask xor bit
+                                                if (next != 0) schedDaysMask = next
+                                            }
+                                            .focusable()
+                                    ) {
+                                        Text(
+                                            text = dLabel,
+                                            color = if (df) Color(0xFF0E121D) else if (active) CyanPrimary else Color(0xFF9EA6C4),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TvDpadDialogButton(
+                                    text = "Cancel",
+                                    icon = Icons.Default.Close,
+                                    containerColor = Color(0xFF252B3F),
+                                    contentColor = Color.White,
+                                    onClick = { showAddScheduleTriggerDialog = false },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TvDpadDialogButton(
+                                    text = "Create Schedule",
+                                    icon = Icons.Default.Check,
+                                    containerColor = EmeraldSuccess,
+                                    contentColor = Color(0xFF071A12),
+                                    onClick = {
+                                        val (updatedList, createdRule) = RnaTriggersStore.createScheduledTrigger(
+                                            prefs = prefs,
+                                            hour = schedHour,
+                                            minute = schedMinute,
+                                            daysMask = schedDaysMask
+                                        )
+                                        rules = updatedList
+                                        selectedRuleId = createdRule.id
+                                        showAddScheduleTriggerDialog = false
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // ── MODAL C: Choose Action Type to Add ──

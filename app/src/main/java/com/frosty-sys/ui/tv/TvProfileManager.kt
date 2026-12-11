@@ -59,11 +59,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.FamilyRestroom
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Button
@@ -140,7 +144,11 @@ data class TvUserProfile(
     val appIconShape: String = "Circle",
     val singleRowHomeApps: Boolean = false,
     val showRecentAppsRow: Boolean = true,
-    val ambientIdleMinutes: Int = 5
+    val ambientIdleMinutes: Int = 5,
+    val isParentProfile: Boolean = false,
+    val isChildProfile: Boolean = false,
+    val isLocked: Boolean = false,
+    val lockPinHash: String = ""
 )
 
 data class PresetProfileAvatar(
@@ -508,7 +516,11 @@ fun loadTvProfiles(prefs: SharedPreferences): List<TvUserProfile> {
                     appIconShape = obj.optString("appIconShape", "Circle").ifBlank { "Circle" },
                     singleRowHomeApps = obj.optBoolean("singleRowHomeApps", false),
                     showRecentAppsRow = obj.optBoolean("showRecentAppsRow", true),
-                    ambientIdleMinutes = obj.optInt("ambientIdleMinutes", 5)
+                    ambientIdleMinutes = obj.optInt("ambientIdleMinutes", 5),
+                    isParentProfile = obj.optBoolean("isParentProfile", false),
+                    isChildProfile = obj.optBoolean("isChildProfile", false),
+                    isLocked = obj.optBoolean("isLocked", false),
+                    lockPinHash = obj.optString("lockPinHash", "")
                 )
             )
         }
@@ -542,6 +554,10 @@ fun saveTvProfiles(prefs: SharedPreferences, profiles: List<TvUserProfile>) {
                 put("singleRowHomeApps", p.singleRowHomeApps)
                 put("showRecentAppsRow", p.showRecentAppsRow)
                 put("ambientIdleMinutes", p.ambientIdleMinutes)
+                put("isParentProfile", p.isParentProfile)
+                put("isChildProfile", p.isChildProfile)
+                put("isLocked", p.isLocked)
+                put("lockPinHash", p.lockPinHash)
             }
         )
     }
@@ -592,7 +608,8 @@ fun TvProfileSwitcherDialog(
     onSelectProfile: (TvUserProfile) -> Unit,
     onSaveProfile: (TvUserProfile, isNew: Boolean) -> Unit,
     onDeleteProfile: (TvUserProfile) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onUpdateProfilesList: ((List<TvUserProfile>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -625,8 +642,40 @@ fun TvProfileSwitcherDialog(
         )
     }
     var draftIsolateBrowser by remember(initialCreateNew) { mutableStateOf(initialCreateNew) }
+    var draftIsParentProfile by remember { mutableStateOf(false) }
+    var draftIsLocked by remember { mutableStateOf(false) }
+    var draftLockPinHash by remember { mutableStateOf("") }
+
     var photoPickerPopup by remember { mutableStateOf(TvProfilePhotoPickerPopup.NONE) }
     var showRnaKeyboardOverlay by remember { mutableStateOf(false) }
+
+    // Parental & Profile Lock Modal States
+    var pinDialogTitle by remember { mutableStateOf("") }
+    var pinDialogIsSettingNew by remember { mutableStateOf(false) }
+    var pinDialogExpectedHash by remember { mutableStateOf("") }
+    var pinDialogOnSuccess by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    var showAssignChildrenAfterParent by remember { mutableStateOf(false) }
+    var pendingNoPinLockProfile by remember { mutableStateOf<TvUserProfile?>(null) }
+
+    fun openPinVerify(title: String, expectedHash: String, onSuccess: (String) -> Unit) {
+        pinDialogTitle = title
+        pinDialogIsSettingNew = false
+        pinDialogExpectedHash = expectedHash
+        pinDialogOnSuccess = onSuccess
+    }
+
+    fun openPinSetup(title: String, onSet: (String) -> Unit) {
+        pinDialogTitle = title
+        pinDialogIsSettingNew = true
+        pinDialogExpectedHash = ""
+        pinDialogOnSuccess = onSet
+    }
+
+    fun effectiveLockPinHash(prof: TvUserProfile): String {
+        if (prof.lockPinHash.isNotBlank()) return prof.lockPinHash
+        if (prof.isParentProfile) return TvParentalControlsEngine.loadConfig(context).parentPinHash
+        return ""
+    }
 
     fun triggerDefaultKeyboardForName(
         activeView: android.view.View? = view,
@@ -645,21 +694,54 @@ fun TvProfileSwitcherDialog(
     }
 
     fun startCreateNewProfile() {
-        editingProfile = null
-        draftName = "Profile ${profiles.size + 1}".take(10)
-        draftAvatarUri = PRESET_PROFILE_AVATARS[profiles.size % PRESET_PROFILE_AVATARS.size].presetUri
-        draftIsolateBrowser = true
-        createStep = 0
-        flowMode = TvProfileFlowMode.CREATE_3_STEPS
+        val parentalConfig = TvParentalControlsEngine.loadConfig(context)
+        val launchWizard = {
+            editingProfile = null
+            draftName = "Profile ${profiles.size + 1}".take(10)
+            draftAvatarUri = PRESET_PROFILE_AVATARS[profiles.size % PRESET_PROFILE_AVATARS.size].presetUri
+            draftIsolateBrowser = true
+            draftIsParentProfile = false
+            draftIsLocked = false
+            draftLockPinHash = ""
+            createStep = 0
+            flowMode = TvProfileFlowMode.CREATE_3_STEPS
+        }
+        if (parentalConfig.requirePinForNewProfile && parentalConfig.parentPinHash.isNotBlank()) {
+            openPinVerify("Enter Parent PIN", parentalConfig.parentPinHash) {
+                pinDialogOnSuccess = null
+                launchWizard()
+            }
+        } else {
+            launchWizard()
+        }
     }
 
     fun startEditExistingProfile(profile: TvUserProfile) {
-        editingProfile = profile
-        draftName = profile.name.take(10)
-        draftAvatarUri = profile.avatarUri.ifBlank { PRESET_PROFILE_AVATARS.first().presetUri }
-        draftIsolateBrowser = profile.isolateBrowserData
-        editSidebarTab = 0
-        flowMode = TvProfileFlowMode.EDIT_SIDEBAR
+        val openEditor = {
+            editingProfile = profile
+            draftName = profile.name.take(10)
+            draftAvatarUri = profile.avatarUri.ifBlank { PRESET_PROFILE_AVATARS.first().presetUri }
+            draftIsolateBrowser = profile.isolateBrowserData
+            draftIsParentProfile = profile.isParentProfile
+            draftIsLocked = profile.isLocked
+            draftLockPinHash = profile.lockPinHash
+            editSidebarTab = 0
+            flowMode = TvProfileFlowMode.EDIT_SIDEBAR
+        }
+        val parentalConfig = TvParentalControlsEngine.loadConfig(context)
+        val requiredHash = when {
+            profile.isLocked && effectiveLockPinHash(profile).isNotBlank() -> effectiveLockPinHash(profile)
+            profile.isChildProfile && parentalConfig.parentPinHash.isNotBlank() -> parentalConfig.parentPinHash
+            else -> ""
+        }
+        if (requiredHash.isNotBlank()) {
+            openPinVerify("Enter PIN to Edit ${profile.name}", requiredHash) {
+                pinDialogOnSuccess = null
+                openEditor()
+            }
+        } else {
+            openEditor()
+        }
     }
 
     fun commitProfileSave(isNew: Boolean) {
@@ -669,7 +751,11 @@ fun TvProfileSwitcherDialog(
             editingProfile!!.copy(
                 name = cleanName,
                 avatarUri = finalAvatarUri,
-                isolateBrowserData = draftIsolateBrowser
+                isolateBrowserData = draftIsolateBrowser,
+                isParentProfile = draftIsParentProfile,
+                isChildProfile = if (draftIsParentProfile) false else editingProfile!!.isChildProfile,
+                isLocked = draftIsLocked,
+                lockPinHash = draftLockPinHash
             )
         } else {
             TvUserProfile(
@@ -677,7 +763,11 @@ fun TvProfileSwitcherDialog(
                 name = cleanName,
                 avatarUri = finalAvatarUri,
                 wallpaperUri = activeProfile.wallpaperUri.ifBlank { PRESET_WALLPAPER_ASSET_URIS.first() },
-                isolateBrowserData = draftIsolateBrowser
+                isolateBrowserData = draftIsolateBrowser,
+                isParentProfile = false,
+                isChildProfile = false,
+                isLocked = false,
+                lockPinHash = ""
             )
         }
         onSaveProfile(updated, isNew)
@@ -819,8 +909,21 @@ fun TvProfileSwitcherDialog(
                                                 .scale(cardScale)
                                                 .onFocusChanged { cardFocused = it.isFocused }
                                                 .clickable {
-                                                    onSelectProfile(prof)
-                                                    onDismiss()
+                                                    if (prof.isLocked) {
+                                                        val hash = effectiveLockPinHash(prof)
+                                                        if (hash.isNotBlank()) {
+                                                            openPinVerify("Unlock ${prof.name}", hash) {
+                                                                pinDialogOnSuccess = null
+                                                                onSelectProfile(prof)
+                                                                onDismiss()
+                                                            }
+                                                        } else {
+                                                            pendingNoPinLockProfile = prof
+                                                        }
+                                                    } else {
+                                                        onSelectProfile(prof)
+                                                        onDismiss()
+                                                    }
                                                 }
                                                 .focusable()
                                                 .testTag("boot_profile_${prof.id}")
@@ -850,6 +953,25 @@ fun TvProfileSwitcherDialog(
                                                         modifier = Modifier.fillMaxSize()
                                                     )
                                                 }
+                                                if (prof.isLocked) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = AmberAccent,
+                                                        border = BorderStroke(2.dp, Color(0xFF0A0D16)),
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .size(26.dp)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Lock,
+                                                                contentDescription = "Locked Profile",
+                                                                tint = Color(0xFF14110A),
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                                 if (isCurrent) {
                                                     Surface(
                                                         shape = CircleShape,
@@ -877,6 +999,14 @@ fun TvProfileSwitcherDialog(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            if (prof.isParentProfile || prof.isChildProfile) {
+                                                Text(
+                                                    text = if (prof.isParentProfile) "Parent" else "Kids",
+                                                    color = if (prof.isParentProfile) CyanPrimary else AmberAccent,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                         }
 
                                         // Small Pen / Edit Button Directly Underneath Each Profile
@@ -1442,46 +1572,310 @@ fun TvProfileSwitcherDialog(
                                                 )
                                             }
                                         } else {
-                                            // TAB 1: SETTINGS (Only Separate Browser Data + Delete if >1 profile)
-                                            Column(
+                                            // TAB 1: SETTINGS (Browser Isolation, Profile Lock, Parental Account, Delete)
+                                            LazyColumn(
                                                 modifier = Modifier.fillMaxSize(),
-                                                verticalArrangement = Arrangement.spacedBy(20.dp)
+                                                verticalArrangement = Arrangement.spacedBy(14.dp)
                                             ) {
-                                                Text(
-                                                    text = "Settings",
-                                                    color = Color.White,
-                                                    fontSize = 22.sp,
-                                                    fontWeight = FontWeight.ExtraBold
-                                                )
+                                                item {
+                                                    Text(
+                                                        text = "Settings",
+                                                        color = Color.White,
+                                                        fontSize = 22.sp,
+                                                        fontWeight = FontWeight.ExtraBold
+                                                    )
+                                                }
 
-                                                SeparateBrowserDataToggleCard(
-                                                    checked = draftIsolateBrowser,
-                                                    onCheckedChange = { draftIsolateBrowser = it },
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
+                                                item {
+                                                    SeparateBrowserDataToggleCard(
+                                                        checked = draftIsolateBrowser,
+                                                        onCheckedChange = { draftIsolateBrowser = it },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
+
+                                                // Lock Profile (works with or without PIN, even without Parental Mode)
+                                                item {
+                                                    var lockFocused by remember { mutableStateOf(false) }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(18.dp),
+                                                        color = if (lockFocused) Color(0xFF242B44) else Color(0xFF1A2034),
+                                                        border = BorderStroke(
+                                                            width = if (lockFocused) 2.5.dp else 1.dp,
+                                                            color = if (lockFocused) CyanPrimary else Color(0x28FFFFFF)
+                                                        ),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .onFocusChanged { lockFocused = it.isFocused }
+                                                            .clickable { draftIsLocked = !draftIsLocked }
+                                                            .focusable()
+                                                            .testTag("profile_lock_toggle_card")
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (draftIsLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                                                contentDescription = "Lock Profile",
+                                                                tint = if (draftIsLocked) AmberAccent else Color(0xFF9EA6C4),
+                                                                modifier = Modifier.size(22.dp)
+                                                            )
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = "Lock Profile",
+                                                                    color = Color.White,
+                                                                    fontSize = 15.sp,
+                                                                    fontWeight = FontWeight.Bold
+                                                                )
+                                                                Text(
+                                                                    text = when {
+                                                                        !draftIsLocked -> "Off"
+                                                                        draftLockPinHash.isNotBlank() -> "PIN Protected"
+                                                                        else -> "Locked (No PIN)"
+                                                                    },
+                                                                    color = if (draftIsLocked) AmberAccent else Color(0xFF8C95B5),
+                                                                    fontSize = 12.sp
+                                                                )
+                                                            }
+                                                            Switch(
+                                                                checked = draftIsLocked,
+                                                                onCheckedChange = null,
+                                                                colors = SwitchDefaults.colors(
+                                                                    checkedThumbColor = Color(0xFF0E121D),
+                                                                    checkedTrackColor = CyanPrimary
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                if (draftIsLocked) {
+                                                    item {
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                            TvDpadDialogButton(
+                                                                text = if (draftLockPinHash.isBlank()) "Set PIN" else "Change PIN",
+                                                                icon = Icons.Default.Security,
+                                                                containerColor = Color(0xFF252D46),
+                                                                contentColor = CyanPrimary,
+                                                                onClick = {
+                                                                    openPinSetup("Set Profile PIN") { newPin ->
+                                                                        draftLockPinHash = TvParentalControlsEngine.hashPin(newPin)
+                                                                        pinDialogOnSuccess = null
+                                                                    }
+                                                                },
+                                                                modifier = Modifier.weight(1f),
+                                                                testTag = "profile_set_pin_btn"
+                                                            )
+                                                            if (draftLockPinHash.isNotBlank()) {
+                                                                TvDpadDialogButton(
+                                                                    text = "Remove PIN",
+                                                                    icon = Icons.Default.LockOpen,
+                                                                    containerColor = Color(0xFF2B2435),
+                                                                    contentColor = AmberAccent,
+                                                                    onClick = { draftLockPinHash = "" },
+                                                                    modifier = Modifier.weight(1f),
+                                                                    testTag = "profile_remove_pin_btn"
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Set as Parental Account toggle
+                                                item {
+                                                    var parentFocused by remember { mutableStateOf(false) }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(18.dp),
+                                                        color = if (parentFocused) Color(0xFF242B44) else Color(0xFF1A2034),
+                                                        border = BorderStroke(
+                                                            width = if (parentFocused) 2.5.dp else 1.dp,
+                                                            color = if (parentFocused) CyanPrimary else Color(0x28FFFFFF)
+                                                        ),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .onFocusChanged { parentFocused = it.isFocused }
+                                                            .clickable {
+                                                                if (!draftIsParentProfile) {
+                                                                    val cfg = TvParentalControlsEngine.loadConfig(context)
+                                                                    if (cfg.parentPinHash.isBlank()) {
+                                                                        openPinSetup("Set 4-Digit Parent PIN") { pin ->
+                                                                            val h = TvParentalControlsEngine.hashPin(pin)
+                                                                            TvParentalControlsEngine.saveConfig(
+                                                                                context,
+                                                                                cfg.copy(parentPinHash = h)
+                                                                            )
+                                                                            draftIsParentProfile = true
+                                                                            pinDialogOnSuccess = null
+                                                                            showAssignChildrenAfterParent = true
+                                                                        }
+                                                                    } else {
+                                                                        draftIsParentProfile = true
+                                                                        showAssignChildrenAfterParent = true
+                                                                    }
+                                                                } else {
+                                                                    draftIsParentProfile = false
+                                                                }
+                                                            }
+                                                            .focusable()
+                                                            .testTag("profile_parental_toggle_card")
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Shield,
+                                                                contentDescription = "Set as Parental Account",
+                                                                tint = if (draftIsParentProfile) CyanPrimary else Color(0xFF9EA6C4),
+                                                                modifier = Modifier.size(22.dp)
+                                                            )
+                                                            Text(
+                                                                text = "Set as Parental Account",
+                                                                color = Color.White,
+                                                                fontSize = 15.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Switch(
+                                                                checked = draftIsParentProfile,
+                                                                onCheckedChange = null,
+                                                                colors = SwitchDefaults.colors(
+                                                                    checkedThumbColor = Color(0xFF0E121D),
+                                                                    checkedTrackColor = CyanPrimary
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                if (draftIsParentProfile) {
+                                                    item {
+                                                        TvDpadDialogButton(
+                                                            text = "Assign Child Profiles",
+                                                            icon = Icons.Default.FamilyRestroom,
+                                                            containerColor = Color(0xFF252D46),
+                                                            contentColor = CyanPrimary,
+                                                            onClick = { showAssignChildrenAfterParent = true },
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            testTag = "profile_assign_children_btn"
+                                                        )
+                                                    }
+                                                }
 
                                                 if (editingProfile != null && profiles.size > 1) {
-                                                    Spacer(modifier = Modifier.height(8.dp))
-                                                    TvDpadDialogButton(
-                                                        text = "Delete Profile",
-                                                        icon = Icons.Default.DeleteOutline,
-                                                        containerColor = Color(0xFF3B1D26),
-                                                        contentColor = CoralAccent,
-                                                        onClick = {
-                                                            val target = editingProfile
-                                                            editingProfile = null
-                                                            flowMode = TvProfileFlowMode.WHO_IS_WATCHING
-                                                            if (target != null) {
-                                                                onDeleteProfile(target)
-                                                            }
-                                                        },
-                                                        testTag = "tv_profile_edit_bottom_delete_btn"
-                                                    )
+                                                    item {
+                                                        Spacer(modifier = Modifier.height(4.dp))
+                                                        TvDpadDialogButton(
+                                                            text = "Delete Profile",
+                                                            icon = Icons.Default.DeleteOutline,
+                                                            containerColor = Color(0xFF3B1D26),
+                                                            contentColor = CoralAccent,
+                                                            onClick = {
+                                                                val target = editingProfile
+                                                                editingProfile = null
+                                                                flowMode = TvProfileFlowMode.WHO_IS_WATCHING
+                                                                if (target != null) {
+                                                                    onDeleteProfile(target)
+                                                                }
+                                                            },
+                                                            testTag = "tv_profile_edit_bottom_delete_btn"
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // PIN Verification / Setup Modal
+            pinDialogOnSuccess?.let { callback ->
+                TvPinPadDialog(
+                    title = pinDialogTitle,
+                    isSettingNewPin = pinDialogIsSettingNew,
+                    expectedPinHash = pinDialogExpectedHash,
+                    onPinVerified = callback,
+                    onDismiss = { pinDialogOnSuccess = null }
+                )
+            }
+
+            // Assign Child Profiles Modal (shown immediately when turning on Parental Account)
+            if (showAssignChildrenAfterParent && editingProfile != null) {
+                TvAssignChildProfilesDialog(
+                    profiles = profiles,
+                    parentProfileId = editingProfile!!.id,
+                    onSaveChildAssignments = { childIds ->
+                        val updatedList = profiles.map { p ->
+                            if (p.id == editingProfile!!.id) {
+                                p.copy(isParentProfile = true, isChildProfile = false)
+                            } else if (p.isParentProfile) {
+                                p
+                            } else {
+                                p.copy(isChildProfile = p.id in childIds)
+                            }
+                        }
+                        if (onUpdateProfilesList != null) {
+                            onUpdateProfilesList(updatedList)
+                        } else {
+                            updatedList.forEach { onSaveProfile(it, false) }
+                        }
+                        showAssignChildrenAfterParent = false
+                    },
+                    onDismiss = { showAssignChildrenAfterParent = false }
+                )
+            }
+
+            // Locked Profile (No PIN) Confirmation Modal
+            pendingNoPinLockProfile?.let { lockedProf ->
+                Dialog(onDismissRequest = { pendingNoPinLockProfile = null }) {
+                    Card(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF151B2E)),
+                        border = BorderStroke(1.5.dp, AmberAccent)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Locked",
+                                tint = AmberAccent,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = "${lockedProf.name} is Locked",
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TvDpadDialogButton(
+                                    text = "Cancel",
+                                    icon = Icons.Default.Close,
+                                    containerColor = Color(0xFF252B3F),
+                                    contentColor = Color.White,
+                                    onClick = { pendingNoPinLockProfile = null }
+                                )
+                                TvDpadDialogButton(
+                                    text = "Unlock",
+                                    icon = Icons.Default.LockOpen,
+                                    containerColor = CyanPrimary,
+                                    contentColor = Color(0xFF0E121D),
+                                    onClick = {
+                                        pendingNoPinLockProfile = null
+                                        onSelectProfile(lockedProf)
+                                        onDismiss()
+                                    }
+                                )
                             }
                         }
                     }
@@ -2015,7 +2409,7 @@ private fun SeparateBrowserDataToggleCard(
 }
 
 @Composable
-private fun TvDpadDialogButton(
+internal fun TvDpadDialogButton(
     text: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     containerColor: Color,

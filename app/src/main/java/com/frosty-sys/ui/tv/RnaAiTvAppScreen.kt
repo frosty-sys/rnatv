@@ -471,8 +471,8 @@ internal data class ExplorePromptItem(
 internal val EXPLORE_PROMPTS = listOf(
     ExplorePromptItem(
         category = "TV ACTIONS",
-        title = "Search 4K nature videos on YouTube",
-        prompt = "Open YouTube in the RNA browser and search for 4K HDR nature documentaries",
+        title = "Search nature videos on YouTube",
+        prompt = "Open YouTube in the RNA browser and search for HDR nature documentaries",
         isActionOrAgent = true
     ),
     ExplorePromptItem(
@@ -499,8 +499,8 @@ internal val EXPLORE_PROMPTS = listOf(
     ),
     ExplorePromptItem(
         category = "DISPLAY",
-        title = "Calibrate 4K HDR & gaming settings",
-        prompt = "What are the best calibration settings for 4K HDR movies vs low-latency gaming on a modern TV?"
+        title = "Calibrate HDR & gaming settings",
+        prompt = "What are the best calibration settings for HDR movies vs low-latency gaming on a modern TV?"
     )
 )
 

@@ -895,7 +895,7 @@ internal fun TvControlPanelDialogContent(
                                     ) {
                                         Column(modifier = Modifier.padding(18.dp)) {
                                             Text(
-                                                text = "Auto 4K Ambient Mode Timer (${if (ambientIdleMinutes <= 0) "Off" else "${ambientIdleMinutes} min"})",
+                                                text = "Auto Ambient Mode Timer (${if (ambientIdleMinutes <= 0) "Off" else "${ambientIdleMinutes} min"})",
                                                 color = Color.White,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 15.sp
@@ -1211,7 +1211,7 @@ internal fun TvControlPanelDialogContent(
                                     add(
                                         ExpressiveFunctionSpec(
                                             title = "Wallpapers Gallery",
-                                            badge = "4K & LIVE",
+                                            badge = "STATIC & LIVE",
                                             icon = Icons.Default.Wallpaper,
                                             containerColor = Color(0xFF192E2B),
                                             iconContainerColor = Color(0xFF059669),
@@ -1234,7 +1234,7 @@ internal fun TvControlPanelDialogContent(
                                     )
                                     add(
                                         ExpressiveFunctionSpec(
-                                            title = "Launch 4K Ambient Mode",
+                                            title = "Launch Ambient Mode",
                                             badge = "SCREENSAVER",
                                             icon = Icons.Default.WbTwilight,
                                             containerColor = Color(0xFF2D251C),
@@ -1358,7 +1358,7 @@ internal fun TvControlPanelDialogContent(
                                                     Spacer(modifier = Modifier.width(14.dp))
                                                     Column {
                                                         Text(
-                                                            text = "Live 4K Network Speed Test",
+                                                            text = "Live Network Speed Test",
                                                             color = Color.White,
                                                             fontWeight = FontWeight.ExtraBold,
                                                             fontSize = 15.sp

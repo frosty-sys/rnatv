@@ -832,14 +832,14 @@ private fun MobileHomeTab(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Terminal,
-                            contentDescription = "ADB Settings",
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Tools",
                             tint = palette.accent,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                     Text(
-                        text = "ADB Settings",
+                        text = "Tools",
                         color = palette.textPrimary,
                         fontFamily = BodyFontFamily,
                         fontWeight = FontWeight.SemiBold,
