@@ -94,8 +94,31 @@ import com.frostysys.ui.theme.CyanPrimary
 import com.frostysys.ui.theme.DisplayFontFamily
 import com.frostysys.ui.theme.EmeraldSuccess
 import com.frostysys.ui.theme.MonoFontFamily
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Environment
+import android.util.Base64
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.window.DialogProperties
 import com.frostysys.ui.wizard.AppCreationWizardContent
 import com.frostysys.ui.wizard.decodeDataUriToImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 private val StudioCanvas = Color(0xFF070A12)
 private val StudioRail = Color(0xFF0B0F1A)
@@ -475,66 +498,146 @@ private fun TvStudioManageStage(
     editingApp?.let { target ->
         var draftTitle by remember(target.id) { mutableStateOf(target.title) }
         var draftSource by remember(target.id) { mutableStateOf(target.sourceUriOrContent) }
-        Dialog(onDismissRequest = { editingApp = null }) {
+        var draftIconBase64 by remember(target.id) { mutableStateOf(target.iconBase64) }
+        var activeStudioPopup by remember(target.id) { mutableStateOf<String?>(null) } // "NAME", "LOGO", "SOURCE"
+        var localImages by remember { mutableStateOf<List<File>>(emptyList()) }
+
+        LaunchedEffect(activeStudioPopup) {
+            if (activeStudioPopup == "LOGO" && localImages.isEmpty()) {
+                localImages = withContext(Dispatchers.IO) {
+                    val roots = listOfNotNull(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                        Environment.getExternalStorageDirectory()
+                    ).distinctBy { it.absolutePath }
+                    val found = mutableListOf<File>()
+                    val exts = setOf("png", "jpg", "jpeg", "webp")
+                    for (root in roots) {
+                        if (!root.exists() || !root.canRead()) continue
+                        runCatching {
+                            root.walkTopDown().maxDepth(3).forEach { f ->
+                                if (found.size < 36 && f.isFile && f.extension.lowercase() in exts && f.length() in 512L..(15L * 1024L * 1024L)) {
+                                    if (found.none { it.absolutePath == f.absolutePath }) found.add(f)
+                                }
+                            }
+                        }
+                    }
+                    found
+                }
+            }
+        }
+
+        val liveIconBitmap = remember(draftIconBase64) {
+            val raw = draftIconBase64
+            if (!raw.isNullOrBlank() && !raw.startsWith("http")) decodeDataUriToImageBitmap(raw) else null
+        }
+
+        Dialog(
+            onDismissRequest = { editingApp = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = StudioCard,
-                border = BorderStroke(1.dp, Color(0x28FFFFFF)),
-                modifier = Modifier.widthIn(min = 420.dp, max = 520.dp)
+                border = BorderStroke(1.2.dp, Color(0x3838BDF8)),
+                modifier = Modifier
+                    .widthIn(min = 420.dp, max = 560.dp)
+                    .testTag("studio_edit_app_dialog")
             ) {
                 Column(
                     modifier = Modifier.padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "EDIT PACKAGE",
-                            color = CyanPrimary,
-                            fontFamily = MonoFontFamily,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.2.sp
-                        )
-                        Text(
-                            text = target.title,
-                            color = StudioTextPrimary,
-                            fontFamily = DisplayFontFamily,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    // Header Preview
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(StudioCardElevated)
+                                .border(1.dp, StudioBorder, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                liveIconBitmap != null -> Image(
+                                    bitmap = liveIconBitmap,
+                                    contentDescription = draftTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                draftIconBase64?.startsWith("http") == true -> AsyncImage(
+                                    model = draftIconBase64,
+                                    contentDescription = draftTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Default.Language,
+                                    contentDescription = null,
+                                    tint = CyanPrimary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = draftTitle.ifBlank { target.title },
+                                color = StudioTextPrimary,
+                                fontFamily = DisplayFontFamily,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (target.sourceType.equals("URL", ignoreCase = true)) draftSource else "Offline HTML5 App",
+                                color = StudioTextSecondary,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
-                    OutlinedTextField(
-                        value = draftTitle,
-                        onValueChange = { draftTitle = it },
-                        label = { Text("App Name", fontFamily = BodyFontFamily) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = StudioTextPrimary,
-                            unfocusedTextColor = StudioTextPrimary,
-                            focusedBorderColor = CyanPrimary,
-                            unfocusedBorderColor = StudioBorder,
-                            focusedLabelColor = CyanPrimary,
-                            unfocusedLabelColor = StudioTextSecondary
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    HorizontalDivider(color = StudioBorder)
 
-                    if (target.sourceType.equals("URL", ignoreCase = true)) {
-                        OutlinedTextField(
-                            value = draftSource,
-                            onValueChange = { draftSource = it },
-                            label = { Text("Website URL", fontFamily = BodyFontFamily) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = StudioTextPrimary,
-                                unfocusedTextColor = StudioTextPrimary,
-                                focusedBorderColor = CyanPrimary,
-                                unfocusedBorderColor = StudioBorder,
-                                focusedLabelColor = CyanPrimary,
-                                unfocusedLabelColor = StudioTextSecondary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                    // Select-first sleek tiles
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvStudioEditSelectorTile(
+                            title = "App Name",
+                            value = draftTitle.ifBlank { target.title },
+                            icon = Icons.Default.Edit,
+                            accent = CyanPrimary,
+                            edited = draftTitle.trim() != target.title,
+                            testTag = "studio_edit_tile_name",
+                            onClick = { activeStudioPopup = "NAME" }
+                        )
+                        TvStudioEditSelectorTile(
+                            title = "App Logo",
+                            value = when {
+                                draftIconBase64 != target.iconBase64 -> "Custom Logo Selected"
+                                !draftIconBase64.isNullOrBlank() -> "Current Logo"
+                                else -> "Default Icon"
+                            },
+                            icon = Icons.Default.Image,
+                            accent = Color(0xFFA78BFA),
+                            edited = draftIconBase64 != target.iconBase64,
+                            testTag = "studio_edit_tile_logo",
+                            onClick = { activeStudioPopup = "LOGO" }
+                        )
+                        TvStudioEditSelectorTile(
+                            title = if (target.sourceType.equals("URL", ignoreCase = true)) "Website URL" else "HTML Source",
+                            value = if (target.sourceType.equals("URL", ignoreCase = true)) draftSource else "${draftSource.length} chars",
+                            icon = if (target.sourceType.equals("URL", ignoreCase = true)) Icons.Default.Language else Icons.Default.Code,
+                            accent = EmeraldSuccess,
+                            edited = draftSource.trim() != target.sourceUriOrContent,
+                            testTag = "studio_edit_tile_source",
+                            onClick = { activeStudioPopup = "SOURCE" }
                         )
                     }
 
@@ -553,7 +656,8 @@ private fun TvStudioManageStage(
                             onClick = {
                                 val updated = target.copy(
                                     title = draftTitle.trim().ifBlank { target.title },
-                                    sourceUriOrContent = draftSource.trim().ifBlank { target.sourceUriOrContent }
+                                    sourceUriOrContent = draftSource.trim().ifBlank { target.sourceUriOrContent },
+                                    iconBase64 = draftIconBase64
                                 )
                                 onUpdateApp(updated, target.assignedSlot, target.isInstalled)
                                 editingApp = null
@@ -562,13 +666,352 @@ private fun TvStudioManageStage(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = CyanPrimary,
                                 contentColor = StudioCanvas
-                            )
+                            ),
+                            modifier = Modifier.testTag("studio_edit_save_btn")
                         ) {
                             Text("Save Changes", fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
+        }
+
+        // Focused Pop-up Editors for Studio App fields
+        when (activeStudioPopup) {
+            "NAME" -> {
+                var fieldDraft by remember(draftTitle) { mutableStateOf(draftTitle) }
+                Dialog(onDismissRequest = { activeStudioPopup = null }) {
+                    EnableSystemKeyboardInDialog()
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = StudioCard,
+                        border = BorderStroke(1.5.dp, CyanPrimary.copy(alpha = 0.6f)),
+                        modifier = Modifier.widthIn(min = 340.dp, max = 460.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text("Edit App Name", color = StudioTextPrimary, fontFamily = DisplayFontFamily, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            OutlinedTextField(
+                                value = fieldDraft,
+                                onValueChange = { fieldDraft = it },
+                                label = { Text("App Name", fontFamily = BodyFontFamily) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = StudioTextPrimary,
+                                    unfocusedTextColor = StudioTextPrimary,
+                                    focusedBorderColor = CyanPrimary,
+                                    unfocusedBorderColor = StudioBorder,
+                                    focusedLabelColor = CyanPrimary,
+                                    unfocusedLabelColor = StudioTextSecondary
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                            ) {
+                                OutlinedButton(onClick = { activeStudioPopup = null }, shape = RoundedCornerShape(12.dp)) {
+                                    Text("Cancel", color = StudioTextSecondary)
+                                }
+                                Button(
+                                    onClick = {
+                                        draftTitle = fieldDraft.trim().ifBlank { target.title }
+                                        activeStudioPopup = null
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary, contentColor = StudioCanvas)
+                                ) {
+                                    Text("Apply", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            "SOURCE" -> {
+                var fieldDraft by remember(draftSource) { mutableStateOf(draftSource) }
+                val isUrl = target.sourceType.equals("URL", ignoreCase = true)
+                Dialog(onDismissRequest = { activeStudioPopup = null }) {
+                    EnableSystemKeyboardInDialog()
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = StudioCard,
+                        border = BorderStroke(1.5.dp, EmeraldSuccess.copy(alpha = 0.6f)),
+                        modifier = Modifier.widthIn(min = 360.dp, max = 520.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text(
+                                text = if (isUrl) "Edit Website URL" else "Edit HTML Source",
+                                color = StudioTextPrimary,
+                                fontFamily = DisplayFontFamily,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            OutlinedTextField(
+                                value = fieldDraft,
+                                onValueChange = { fieldDraft = it },
+                                label = { Text(if (isUrl) "Website URL" else "HTML", fontFamily = BodyFontFamily) },
+                                singleLine = isUrl,
+                                maxLines = if (isUrl) 1 else 6,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = StudioTextPrimary,
+                                    unfocusedTextColor = StudioTextPrimary,
+                                    focusedBorderColor = EmeraldSuccess,
+                                    unfocusedBorderColor = StudioBorder,
+                                    focusedLabelColor = EmeraldSuccess,
+                                    unfocusedLabelColor = StudioTextSecondary
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                            ) {
+                                OutlinedButton(onClick = { activeStudioPopup = null }, shape = RoundedCornerShape(12.dp)) {
+                                    Text("Cancel", color = StudioTextSecondary)
+                                }
+                                Button(
+                                    onClick = {
+                                        draftSource = fieldDraft.trim().ifBlank { target.sourceUriOrContent }
+                                        activeStudioPopup = null
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = StudioCanvas)
+                                ) {
+                                    Text("Apply", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            "LOGO" -> {
+                var logoUrlDraft by remember(draftIconBase64) {
+                    mutableStateOf(if (draftIconBase64?.startsWith("http") == true) draftIconBase64.orEmpty() else "")
+                }
+                Dialog(
+                    onDismissRequest = { activeStudioPopup = null },
+                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                    EnableSystemKeyboardInDialog()
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = StudioCard,
+                        border = BorderStroke(1.5.dp, Color(0x88A78BFA)),
+                        modifier = Modifier.widthIn(min = 360.dp, max = 540.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Edit App Logo", color = StudioTextPrimary, fontFamily = DisplayFontFamily, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                if (draftIconBase64 != target.iconBase64) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            draftIconBase64 = target.iconBase64
+                                            activeStudioPopup = null
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reset", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
+                            if (localImages.isNotEmpty()) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(localImages, key = { it.absolutePath }) { imgFile ->
+                                        val thumb = remember(imgFile.absolutePath) {
+                                            runCatching {
+                                                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                                BitmapFactory.decodeFile(imgFile.absolutePath, opts)?.asImageBitmap()
+                                            }.getOrNull()
+                                        }
+                                        val src = remember { MutableInteractionSource() }
+                                        val focused by src.collectIsFocusedAsState()
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .width(80.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (focused) Color(0xFF1E3A5F) else StudioCardElevated)
+                                                .border(
+                                                    width = if (focused) 2.dp else 1.dp,
+                                                    color = if (focused) Color.White else StudioBorder,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable(interactionSource = src, indication = null) {
+                                                    runCatching {
+                                                        val decoded = BitmapFactory.decodeFile(imgFile.absolutePath)
+                                                        if (decoded != null) {
+                                                            val scaled = Bitmap.createScaledBitmap(decoded, 192, 192, true)
+                                                            val baos = ByteArrayOutputStream()
+                                                            scaled.compress(Bitmap.CompressFormat.PNG, 90, baos)
+                                                            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                                            draftIconBase64 = "data:image/png;base64,$b64"
+                                                        }
+                                                    }
+                                                    activeStudioPopup = null
+                                                }
+                                                .focusable(interactionSource = src)
+                                                .padding(6.dp)
+                                        ) {
+                                            if (thumb != null) {
+                                                Image(
+                                                    bitmap = thumb,
+                                                    contentDescription = imgFile.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(52.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                )
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(imgFile.name, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = logoUrlDraft,
+                                onValueChange = { logoUrlDraft = it },
+                                label = { Text("Logo Image URL (optional)", fontFamily = BodyFontFamily) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = StudioTextPrimary,
+                                    unfocusedTextColor = StudioTextPrimary,
+                                    focusedBorderColor = Color(0xFFA78BFA),
+                                    unfocusedBorderColor = StudioBorder,
+                                    focusedLabelColor = Color(0xFFA78BFA),
+                                    unfocusedLabelColor = StudioTextSecondary
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                            ) {
+                                OutlinedButton(onClick = { activeStudioPopup = null }, shape = RoundedCornerShape(12.dp)) {
+                                    Text("Cancel", color = StudioTextSecondary)
+                                }
+                                Button(
+                                    onClick = {
+                                        if (logoUrlDraft.isNotBlank()) {
+                                            draftIconBase64 = logoUrlDraft.trim()
+                                        }
+                                        activeStudioPopup = null
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFA78BFA), contentColor = StudioCanvas)
+                                ) {
+                                    Text("Apply URL", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvStudioEditSelectorTile(
+    title: String,
+    value: String,
+    icon: ImageVector,
+    accent: Color,
+    edited: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val src = remember { MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = when {
+            focused -> Color.White
+            edited -> accent.copy(alpha = 0.14f)
+            else -> StudioCardElevated
+        },
+        border = BorderStroke(
+            width = if (focused) 2.dp else 1.dp,
+            color = when {
+                focused -> Color.White
+                edited -> accent.copy(alpha = 0.65f)
+                else -> StudioBorder
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .focusable(interactionSource = src)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (focused) StudioCanvas else accent.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = if (focused) Color.White else accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = if (focused) StudioCanvas else StudioTextPrimary,
+                    fontFamily = DisplayFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = value,
+                    color = if (focused) Color(0xFF334155) else StudioTextSecondary,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = if (focused) StudioCanvas else StudioTextMuted,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

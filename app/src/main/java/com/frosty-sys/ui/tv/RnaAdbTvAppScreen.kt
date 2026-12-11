@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1107,7 +1108,7 @@ private fun AdbTvShellTab(
             listOf(
                 AdbAgentMessage(
                     role = AdbAgentRole.ASSISTANT,
-                    text = "Describe what you want to do on your TV. I can run commands, write and modify scripts, inspect outputs, and iterate with you."
+                    text = "Describe what you want to do on your TV. I can run commands, write and modify scripts, inspect outputs, and remember your setup automatically."
                 )
             )
         )
@@ -1115,6 +1116,20 @@ private fun AdbTvShellTab(
     var agentInput by remember { mutableStateOf("") }
     var isAgentWorking by remember { mutableStateOf(false) }
     var agentStatusText by remember { mutableStateOf("") }
+    var showMemoryDialog by remember { mutableStateOf(false) }
+
+    val memoryRevision by RnaAdbAiMemoryStore.revision.collectAsState()
+    val savedMemories = remember(memoryRevision) { RnaAdbAiMemoryStore.getMemories(context) }
+    val autoMemoryEnabled = remember(memoryRevision) { RnaAdbAiMemoryStore.isAutoMemoryEnabled(context) }
+
+    val agentListState = rememberLazyListState()
+    val shellListState = rememberLazyListState()
+
+    LaunchedEffect(agentMessages.size) {
+        if (agentMessages.isNotEmpty()) {
+            runCatching { agentListState.animateScrollToItem(agentMessages.lastIndex) }
+        }
+    }
 
     suspend fun runShellRaw(cmd: String): AdbCommandResult {
         return if (adbConnected) {
@@ -1217,6 +1232,13 @@ private fun AdbTvShellTab(
                 }
                 if (shellSubMode == 0) {
                     AdbActionChip(
+                        label = if (savedMemories.isNotEmpty()) "Memory (${savedMemories.size})" else "Memory",
+                        icon = Icons.Default.Psychology,
+                        accent = if (autoMemoryEnabled) VioletSecondary else Color(0xFF64748B),
+                        testTag = "adb_agent_memory_btn",
+                        onClick = { showMemoryDialog = true }
+                    )
+                    AdbActionChip(
                         label = "New Chat",
                         icon = Icons.Default.Refresh,
                         accent = Color(0xFF64748B),
@@ -1260,121 +1282,139 @@ private fun AdbTvShellTab(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(agentMessages, key = { it.id }) { msg ->
-                        when (msg.role) {
-                            AdbAgentRole.USER -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = CyanPrimary.copy(alpha = 0.22f),
-                                        border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.55f)),
-                                        modifier = Modifier.widthIn(max = 560.dp)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = agentListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 72.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(agentMessages, key = { it.id }) { msg ->
+                            when (msg.role) {
+                                AdbAgentRole.USER -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
                                     ) {
-                                        Text(
-                                            text = msg.text,
-                                            color = Color.White,
-                                            fontSize = 13.5.sp,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            AdbAgentRole.TOOL_EXEC -> {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFF0B1222),
-                                    border = BorderStroke(1.dp, if (msg.isError) Color(0xFFF87171).copy(alpha = 0.5f) else EmeraldSuccess.copy(alpha = 0.35f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        if (msg.text.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = CyanPrimary.copy(alpha = 0.22f),
+                                            border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.55f)),
+                                            modifier = Modifier.widthIn(max = 560.dp)
+                                        ) {
                                             Text(
                                                 text = msg.text,
-                                                color = Color(0xFFCBD5E1),
-                                                fontSize = 11.5.sp
+                                                color = Color.White,
+                                                fontSize = 13.5.sp,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                             )
                                         }
-                                        Text(
-                                            text = "$ ${msg.command}",
-                                            color = CyanPrimary,
-                                            fontFamily = MonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
-                                        )
-                                        Text(
-                                            text = msg.commandOutput,
-                                            color = if (msg.isError) Color(0xFFF87171) else Color(0xFF86EFAC),
-                                            fontFamily = MonoFontFamily,
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 16.sp
-                                        )
+                                    }
+                                }
+                                AdbAgentRole.TOOL_EXEC -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFF0B1222),
+                                        border = BorderStroke(1.dp, if (msg.isError) Color(0xFFF87171).copy(alpha = 0.5f) else EmeraldSuccess.copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (msg.text.isNotBlank()) {
+                                                RnaMarkdownInlineText(
+                                                    markdown = msg.text,
+                                                    color = Color(0xFFCBD5E1),
+                                                    boldColor = Color.White,
+                                                    accentColor = CyanPrimary,
+                                                    fontSize = 11.5.sp,
+                                                    lineHeight = 16.sp
+                                                )
+                                            }
+                                            Text(
+                                                text = "$ ${msg.command}",
+                                                color = CyanPrimary,
+                                                fontFamily = MonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp
+                                            )
+                                            Text(
+                                                text = msg.commandOutput,
+                                                color = if (msg.isError) Color(0xFFF87171) else Color(0xFF86EFAC),
+                                                fontFamily = MonoFontFamily,
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 16.sp
+                                            )
+                                        }
+                                    }
+                                }
+                                AdbAgentRole.ASSISTANT -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = AdbCardBg,
+                                        border = BorderStroke(1.dp, if (msg.isError) Color(0xFFF87171).copy(alpha = 0.5f) else VioletSecondary.copy(alpha = 0.4f)),
+                                        modifier = Modifier.widthIn(max = 640.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            RnaMarkdownBlockView(
+                                                markdown = msg.text,
+                                                textColor = if (msg.isError) Color(0xFFF87171) else Color(0xFFE2E8F0),
+                                                headingColor = if (msg.isError) Color(0xFFFCA5A5) else Color.White,
+                                                accentColor = CyanPrimary,
+                                                fontSize = 13.5.sp,
+                                                lineHeight = 19.5.sp,
+                                                blockSpacing = 6.dp
+                                            )
+                                            if (msg.modelUsed.isNotBlank()) {
+                                                Text(
+                                                    text = msg.modelUsed,
+                                                    color = Color(0xFF64748B),
+                                                    fontFamily = MonoFontFamily,
+                                                    fontSize = 10.sp
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            AdbAgentRole.ASSISTANT -> {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = AdbCardBg,
-                                    border = BorderStroke(1.dp, if (msg.isError) Color(0xFFF87171).copy(alpha = 0.5f) else VioletSecondary.copy(alpha = 0.4f)),
-                                    modifier = Modifier.widthIn(max = 640.dp)
+                        }
+
+                        if (isAgentWorking && agentStatusText.isNotBlank()) {
+                            item(key = "agent_working_status") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(vertical = 4.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = msg.text,
-                                            color = if (msg.isError) Color(0xFFF87171) else Color.White,
-                                            fontSize = 13.5.sp,
-                                            lineHeight = 19.sp
-                                        )
-                                        if (msg.modelUsed.isNotBlank()) {
-                                            Text(
-                                                text = msg.modelUsed,
-                                                color = Color(0xFF64748B),
-                                                fontFamily = MonoFontFamily,
-                                                fontSize = 10.sp
-                                            )
-                                        }
-                                    }
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = VioletSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = agentStatusText,
+                                        color = VioletSecondary,
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 12.sp
+                                    )
                                 }
                             }
                         }
                     }
 
-                    if (isAgentWorking && agentStatusText.isNotBlank()) {
-                        item(key = "agent_working_status") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    color = VioletSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = agentStatusText,
-                                    color = VioletSecondary,
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                    }
+                    TvRightSideScrollArrows(
+                        listState = agentListState,
+                        accentColor = VioletSecondary,
+                        upTestTag = "adb_agent_scroll_up_btn",
+                        downTestTag = "adb_agent_scroll_down_btn",
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 10.dp)
+                    )
                 }
             }
 
@@ -1471,42 +1511,246 @@ private fun AdbTvShellTab(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(logs, key = { it.id }) { entry ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = if (entry.isAiGenerated) "AI $" else "$",
-                                    color = if (entry.isAiGenerated) VioletSecondary else CyanPrimary,
-                                    fontFamily = MonoFontFamily,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    text = entry.command,
-                                    color = Color.White,
-                                    fontFamily = MonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
-                                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = shellListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 72.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(logs, key = { it.id }) { entry ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (entry.isAiGenerated) "AI $" else "$",
+                                        color = if (entry.isAiGenerated) VioletSecondary else CyanPrimary,
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = entry.command,
+                                        color = Color.White,
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                                val hasMarkdown = remember(entry.output, entry.isAiGenerated) {
+                                    entry.isAiGenerated ||
+                                        entry.output.contains("**") ||
+                                        entry.output.contains("```") ||
+                                        entry.output.contains("\n# ") ||
+                                        entry.output.startsWith("# ") ||
+                                        entry.output.contains("\n## ") ||
+                                        entry.output.startsWith("## ") ||
+                                        entry.output.contains("`")
+                                }
+                                if (hasMarkdown) {
+                                    RnaMarkdownBlockView(
+                                        markdown = entry.output,
+                                        textColor = if (entry.isError) Color(0xFFF87171) else Color(0xFF86EFAC),
+                                        headingColor = if (entry.isError) Color(0xFFFCA5A5) else Color.White,
+                                        accentColor = CyanPrimary,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                        blockSpacing = 5.dp
+                                    )
+                                } else {
+                                    Text(
+                                        text = entry.output,
+                                        color = if (entry.isError) Color(0xFFF87171) else Color(0xFF86EFAC),
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp
+                                    )
+                                }
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                             }
-                            Text(
-                                text = entry.output,
-                                color = if (entry.isError) Color(0xFFF87171) else Color(0xFF86EFAC),
-                                fontFamily = MonoFontFamily,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp
-                            )
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                         }
+                    }
+
+                    TvRightSideScrollArrows(
+                        listState = shellListState,
+                        accentColor = CyanPrimary,
+                        upTestTag = "adb_shell_scroll_up_btn",
+                        downTestTag = "adb_shell_scroll_down_btn",
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 10.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showMemoryDialog) {
+        AdbAiMemoryManagerDialog(
+            onDismiss = { showMemoryDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun AdbAiMemoryManagerDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val memoryRevision by RnaAdbAiMemoryStore.revision.collectAsState()
+    val autoEnabled = remember(memoryRevision) { RnaAdbAiMemoryStore.isAutoMemoryEnabled(context) }
+    val memories = remember(memoryRevision) { RnaAdbAiMemoryStore.getMemories(context) }
+    val listState = rememberLazyListState()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF0E1526),
+            border = BorderStroke(1.5.dp, VioletSecondary.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .widthIn(min = 520.dp, max = 660.dp)
+                .heightIn(max = 540.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Psychology,
+                            contentDescription = null,
+                            tint = VioletSecondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = "ADB AI Memory",
+                            color = Color.White,
+                            fontFamily = DisplayFontFamily,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    AdbActionChip(
+                        label = "Close",
+                        icon = Icons.Default.Close,
+                        accent = Color(0xFF64748B),
+                        testTag = "adb_memory_dialog_close_btn",
+                        onClick = onDismiss
+                    )
+                }
+
+                AdbAdvancedToggleRow(
+                    title = "Automatic AI Memory",
+                    description = "Automatically saves scripts, device setup, and preferences across sessions",
+                    icon = Icons.Default.AutoAwesome,
+                    checked = autoEnabled,
+                    accent = VioletSecondary,
+                    testTag = "adb_memory_dialog_auto_toggle",
+                    onToggle = { next ->
+                        RnaAdbAiMemoryStore.setAutoMemoryEnabled(context, next)
+                    }
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF070B14),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    if (memories.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No saved memories yet",
+                                color = Color(0xFF64748B),
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 66.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(memories, key = { it.id }) { item ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = AdbCardBg,
+                                        border = BorderStroke(1.dp, AdbCardBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            AdbMiniBadge(item.category, VioletSecondary)
+                                            Text(
+                                                text = item.text,
+                                                color = Color(0xFFE2E8F0),
+                                                fontSize = 12.5.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            AdbActionChip(
+                                                label = "Delete",
+                                                icon = Icons.Default.Delete,
+                                                accent = Color(0xFFF87171),
+                                                testTag = "adb_memory_delete_${item.id.take(8)}",
+                                                onClick = { RnaAdbAiMemoryStore.removeMemory(context, item.id) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            TvRightSideScrollArrows(
+                                listState = listState,
+                                accentColor = VioletSecondary,
+                                upTestTag = "adb_memory_scroll_up_btn",
+                                downTestTag = "adb_memory_scroll_down_btn",
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 8.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (memories.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        AdbActionChip(
+                            label = "Clear All (${memories.size})",
+                            icon = Icons.Default.DeleteSweep,
+                            accent = Color(0xFFF87171),
+                            testTag = "adb_memory_clear_all_btn",
+                            onClick = {
+                                RnaAdbAiMemoryStore.clearAll(context)
+                                Toast.makeText(context, "ADB AI memory cleared", Toast.LENGTH_SHORT).show()
+                            }
+                        )
                     }
                 }
             }
@@ -1555,6 +1799,57 @@ private fun AdbTvNormalSettingsTab(
             fontSize = 24.sp,
             fontWeight = FontWeight.ExtraBold
         )
+
+        // Automatic ADB AI Memory (menu options)
+        val memoryRevision by RnaAdbAiMemoryStore.revision.collectAsState()
+        val autoAiMemory = remember(memoryRevision) { RnaAdbAiMemoryStore.isAutoMemoryEnabled(context) }
+        val savedAiMemories = remember(memoryRevision) { RnaAdbAiMemoryStore.getMemories(context) }
+        var showMemoryManager by remember { mutableStateOf(false) }
+
+        AdbSettingSectionCard(
+            title = "ADB AI Memory",
+            description = if (savedAiMemories.isEmpty()) "Automatically remembers scripts, device settings, and preferences." else "${savedAiMemories.size} saved items in memory",
+            icon = Icons.Default.Psychology,
+            accent = VioletSecondary
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AdbAdvancedToggleRow(
+                    title = "Auto-Save AI Memory",
+                    description = "AI remembers scripts & device tweaks automatically",
+                    icon = Icons.Default.AutoAwesome,
+                    checked = autoAiMemory,
+                    accent = VioletSecondary,
+                    testTag = "adb_ai_auto_memory_toggle",
+                    onToggle = { next ->
+                        RnaAdbAiMemoryStore.setAutoMemoryEnabled(context, next)
+                    }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AdbActionChip(
+                        label = "View Memory (${savedAiMemories.size})",
+                        icon = Icons.Default.List,
+                        accent = VioletSecondary,
+                        testTag = "adb_settings_view_memory_btn",
+                        onClick = { showMemoryManager = true }
+                    )
+                    if (savedAiMemories.isNotEmpty()) {
+                        AdbActionChip(
+                            label = "Clear Memory",
+                            icon = Icons.Default.DeleteSweep,
+                            accent = Color(0xFFF87171),
+                            testTag = "adb_settings_clear_memory_btn",
+                            onClick = {
+                                RnaAdbAiMemoryStore.clearAll(context)
+                                Toast.makeText(context, "ADB AI memory cleared", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        if (showMemoryManager) {
+            AdbAiMemoryManagerDialog(onDismiss = { showMemoryManager = false })
+        }
 
         // Default System Home App Card (with optional Force Replace Stock Launcher)
         var forceReplaceLauncher by remember { mutableStateOf(RnaAdbEngine.isForceReplaceLauncherEnabled(context)) }

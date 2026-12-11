@@ -2,7 +2,13 @@ package com.frostysys.ui.tv
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 data class AdbAiShellSuggestion(
@@ -17,6 +23,156 @@ data class AdbQuickCommandPreset(
     val command: String,
     val category: String
 )
+
+data class AdbAiMemoryItem(
+    val id: String,
+    val text: String,
+    val category: String = "General",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Automatic persistent memory store for the RNA ADB AI Agent.
+ * Automatically saves scripts created, device configuration tweaks, preferences,
+ * and AI-emitted MEMORY facts across sessions. Users can toggle auto-save,
+ * view, remove individual items, or clear memory from the ADB menu.
+ */
+object RnaAdbAiMemoryStore {
+    private const val PREFS_NAME = "rna_adb_ai_memory_prefs"
+    private const val KEY_AUTO_MEMORY_ENABLED = "adb_ai_auto_memory_enabled"
+    private const val KEY_MEMORY_ITEMS_V1 = "adb_ai_memory_items_v1"
+    private const val MAX_MEMORY_ITEMS = 40
+
+    private val _revision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isAutoMemoryEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_MEMORY_ENABLED, true)
+
+    fun setAutoMemoryEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_MEMORY_ENABLED, enabled).apply()
+        _revision.value = _revision.value + 1L
+    }
+
+    fun getMemories(context: Context): List<AdbAiMemoryItem> {
+        val raw = prefs(context).getString(KEY_MEMORY_ITEMS_V1, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val text = obj.optString("text").trim()
+                    if (text.isBlank()) continue
+                    add(
+                        AdbAiMemoryItem(
+                            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            text = text,
+                            category = obj.optString("category", "General").ifBlank { "General" },
+                            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveMemories(context: Context, items: List<AdbAiMemoryItem>) {
+        val arr = JSONArray()
+        items.take(MAX_MEMORY_ITEMS).forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("text", item.text)
+                    put("category", item.category)
+                    put("updatedAt", item.updatedAt)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_MEMORY_ITEMS_V1, arr.toString()).apply()
+        _revision.value = _revision.value + 1L
+    }
+
+    @Synchronized
+    fun addOrUpdateMemory(
+        context: Context,
+        rawText: String,
+        category: String = "General"
+    ): Boolean {
+        val clean = rawText.trim().replace(Regex("\\s+"), " ").take(240)
+        if (clean.length < 4) return false
+
+        val normalized = clean.lowercase()
+        val current = getMemories(context).toMutableList()
+        val existingIdx = current.indexOfFirst {
+            it.text.lowercase() == normalized ||
+                (it.category.equals(category, ignoreCase = true) &&
+                    it.text.substringBefore(":").equals(clean.substringBefore(":"), ignoreCase = true) &&
+                    clean.contains(":"))
+        }
+
+        val item = AdbAiMemoryItem(
+            id = if (existingIdx >= 0) current[existingIdx].id else UUID.randomUUID().toString(),
+            text = clean,
+            category = category.ifBlank { "General" },
+            updatedAt = System.currentTimeMillis()
+        )
+        if (existingIdx >= 0) {
+            current.removeAt(existingIdx)
+        }
+        current.add(0, item)
+        saveMemories(context, current.take(MAX_MEMORY_ITEMS))
+        return true
+    }
+
+    @Synchronized
+    fun removeMemory(context: Context, id: String) {
+        val updated = getMemories(context).filterNot { it.id == id }
+        saveMemories(context, updated)
+    }
+
+    @Synchronized
+    fun clearAll(context: Context) {
+        prefs(context).edit().remove(KEY_MEMORY_ITEMS_V1).apply()
+        _revision.value = _revision.value + 1L
+    }
+
+    /**
+     * Automatically captures durable facts from executed ADB shell commands (scripts written,
+     * DPI/animation tweaks, disabled/enabled apps) so the AI remembers device state reliably.
+     */
+    fun extractAndSaveFromShellAction(
+        context: Context,
+        command: String,
+        output: String,
+        success: Boolean
+    ) {
+        if (!success || !isAutoMemoryEnabled(context)) return
+        val cmd = command.trim()
+        val scriptMatch = Regex("/data/local/tmp/[A-Za-z0-9_.-]+\\.sh").find(cmd)
+        if (scriptMatch != null && (cmd.contains(">") || cmd.contains("chmod") || cmd.contains("cat "))) {
+            addOrUpdateMemory(context, "Script: ${scriptMatch.value}", category = "Scripts")
+        }
+        Regex("""wm\s+density\s+(\d+|reset)""", RegexOption.IGNORE_CASE).find(cmd)?.let { m ->
+            addOrUpdateMemory(context, "Display DPI: ${m.groupValues[1]}", category = "Display")
+        }
+        Regex("""animator_duration_scale\s+([0-9.]+)""", RegexOption.IGNORE_CASE).find(cmd)?.let { m ->
+            addOrUpdateMemory(context, "Animation Scale: ${m.groupValues[1]}x", category = "Display")
+        }
+        Regex("""pm\s+(disable-user|enable)\s+(?:--user\s+\d+\s+)?([A-Za-z0-9_.]+)""").find(cmd)?.let { m ->
+            val action = if (m.groupValues[1].startsWith("disable")) "Disabled" else "Enabled"
+            addOrUpdateMemory(context, "App ${m.groupValues[2]}: $action via ADB", category = "Apps")
+        }
+        if (cmd.contains("ro.product.model") && output.isNotBlank()) {
+            val firstLine = output.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            if (firstLine.length in 2..64 && !firstLine.startsWith("(")) {
+                addOrUpdateMemory(context, "TV Model: $firstLine", category = "Device")
+            }
+        }
+    }
+}
 
 enum class AdbAgentRole {
     USER,
@@ -43,8 +199,8 @@ data class AdbAgentMessage(
  * Conversational Agentic ADB AI Assistant.
  *
  * Uses `RnaFreeAiRouter.generateTextOrVision(...)` with a dedicated, compact ADB-only agent prompt.
- * Supports multi-turn conversation, autonomous script authoring/editing (`/data/local/tmp/...`),
- * command execution, inspecting live stdout/stderr, self-correction, and iterative user refinements.
+ * Supports multi-turn conversation, persistent automatic AI Memory, autonomous script authoring/editing
+ * (`/data/local/tmp/...`), command execution, inspecting live stdout/stderr, self-correction, and Markdown replies.
  */
 object RnaAdbAiAssistant {
 
@@ -52,20 +208,24 @@ object RnaAdbAiAssistant {
 You are RNA ADB Agent for Android TV and Android devices.
 You can converse with the user, inspect the device, write or modify shell scripts in /data/local/tmp/, execute ADB shell commands, read the real output, fix issues, and verify changes.
 
-STRICT OUTPUT PROTOCOL (no markdown fences):
+STRICT OUTPUT PROTOCOL:
 When you need to inspect, write a script, modify a previous script, or run a command, output:
 THOUGHT: <short 1-line plan>
 RUN: <exact single-line sh/adb command without "adb shell " prefix>
 
 After you run a command, the system will return the real command output to you so you can inspect it, edit/fix scripts if needed, or run the next step.
 
+Whenever you learn an important durable fact worth remembering across sessions (such as a script path & purpose you created, device model/settings, user preferences, or recurring fixes), optionally include one or more lines:
+MEMORY: <short concise fact to remember>
+
 When you have finished the user's request (or if you just need to answer/clarify without running anything), output:
-REPLY: <clear, concise conversational response explaining what you did or found>
+REPLY: <clear, concise conversational response formatted in clean Markdown (**bold**, *italic*, bullets, `code`, fenced code blocks) explaining what you did or found>
 
 RULES:
 - You may write/update scripts with: cat <<'EOF' > /data/local/tmp/myscript.sh ... EOF && chmod +x /data/local/tmp/myscript.sh
 - Never run catastrophic destructive commands (rm -rf /, mkfs, dd to /dev/block, wipe data, reboot bootloader).
-- Keep replies concise, helpful, and direct. Remember scripts/changes from earlier turns in the conversation so you can modify or undo them when asked.
+- Use saved PERSISTENT_MEMORY facts when relevant so the user never has to repeat preferences or script locations.
+- Keep replies concise, helpful, and direct.
 """.trimIndent()
 
     private val ADB_SINGLE_SHOT_PROMPT = """
@@ -118,8 +278,9 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
     /**
      * Runs a multi-step conversational ADB Agent turn:
      * 1. Appends the user's message to the thread.
-     * 2. Loops up to [maxSteps] allowing the AI to RUN commands/scripts, observe stdout/stderr,
-     *    edit scripts or retry if something fails, and finally REPLY conversationally.
+     * 2. Injects persistent ADB AI Memory (if enabled).
+     * 3. Loops up to [maxSteps] allowing the AI to RUN commands/scripts, observe stdout/stderr,
+     *    auto-save durable facts to memory, edit scripts or retry if needed, and finally REPLY in Markdown.
      */
     suspend fun runAgentTurn(
         context: Context,
@@ -138,13 +299,19 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
         thread.add(userMsg)
         withContext(Dispatchers.Main) { onMessageAppended(userMsg) }
 
+        val autoMemoryEnabled = RnaAdbAiMemoryStore.isAutoMemoryEnabled(context)
         var lastModelUsed = ""
         for (step in 1..maxSteps) {
             withContext(Dispatchers.Main) {
                 onStatusChanged(if (step == 1) "Thinking..." else "Analyzing output (step $step/$maxSteps)...")
             }
 
-            val conversationText = buildConversationPrompt(thread, step == maxSteps)
+            val savedMemories = if (autoMemoryEnabled) {
+                RnaAdbAiMemoryStore.getMemories(context)
+            } else {
+                emptyList()
+            }
+            val conversationText = buildConversationPrompt(thread, savedMemories, step == maxSteps)
             val outcome = try {
                 RnaFreeAiRouter.generateTextOrVision(
                     context = context,
@@ -180,6 +347,11 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
             }
 
             val parsed = parseAgentStep(raw)
+            if (autoMemoryEnabled && parsed.memoriesToSave.isNotEmpty()) {
+                parsed.memoriesToSave.forEach { fact ->
+                    RnaAdbAiMemoryStore.addOrUpdateMemory(context, fact, category = "AI Memory")
+                }
+            }
 
             if (parsed.command != null && step < maxSteps) {
                 val cmdToRun = parsed.command
@@ -191,6 +363,15 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
                     AdbCommandResult(false, "", "Safety guard blocked destructive command.")
                 } else {
                     shellExecutor(cmdToRun)
+                }
+
+                if (autoMemoryEnabled) {
+                    RnaAdbAiMemoryStore.extractAndSaveFromShellAction(
+                        context = context,
+                        command = cmdToRun,
+                        output = execResult.output,
+                        success = execResult.success
+                    )
                 }
 
                 val outText = buildString {
@@ -227,7 +408,7 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
             } else {
                 val finalReply = parsed.reply
                     ?: parsed.thought.takeIf { it.isNotBlank() }
-                    ?: raw.replace("```", "").trim()
+                    ?: raw.trim()
                 val replyMsg = AdbAgentMessage(
                     role = AdbAgentRole.ASSISTANT,
                     text = finalReply,
@@ -252,19 +433,24 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
     private data class ParsedAgentStep(
         val thought: String,
         val command: String?,
-        val reply: String?
+        val reply: String?,
+        val memoriesToSave: List<String> = emptyList()
     )
 
     private fun parseAgentStep(raw: String): ParsedAgentStep {
-        val cleaned = raw
-            .replace("```bash", "")
-            .replace("```sh", "")
-            .replace("```", "")
-            .trim()
+        // Strip outer wrapper fence only if the entire payload is wrapped in a single block
+        val cleaned = raw.trim().let { text ->
+            if (text.startsWith("```") && text.endsWith("```") && text.indexOf("```", 3) == text.length - 3) {
+                text.substringAfter("\n").removeSuffix("```").trim()
+            } else {
+                text
+            }
+        }
 
         var thought = ""
         var runCmd: String? = null
         val replyLines = mutableListOf<String>()
+        val memories = mutableListOf<String>()
         var inReply = false
 
         for (line in cleaned.lines()) {
@@ -274,12 +460,10 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
                 continue
             }
             when {
-                trimmed.startsWith("THOUGHT:", ignoreCase = true) -> {
-                    inReply = false
+                !inReply && trimmed.startsWith("THOUGHT:", ignoreCase = true) -> {
                     thought = trimmed.substringAfter(":").trim()
                 }
-                trimmed.startsWith("RUN:", ignoreCase = true) || trimmed.startsWith("CMD:", ignoreCase = true) -> {
-                    inReply = false
+                !inReply && (trimmed.startsWith("RUN:", ignoreCase = true) || trimmed.startsWith("CMD:", ignoreCase = true)) -> {
                     if (runCmd == null) {
                         val c = trimmed.substringAfter(":").trim()
                             .removePrefix("adb shell ")
@@ -289,22 +473,42 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
                         if (c.isNotBlank()) runCmd = c
                     }
                 }
+                trimmed.startsWith("MEMORY:", ignoreCase = true) -> {
+                    val m = trimmed.substringAfter(":").trim()
+                    if (m.isNotBlank()) memories.add(m)
+                }
                 trimmed.startsWith("REPLY:", ignoreCase = true) || trimmed.startsWith("DONE:", ignoreCase = true) -> {
                     inReply = true
                     val r = trimmed.substringAfter(":").trim()
                     if (r.isNotBlank()) replyLines.add(r)
                 }
-                inReply -> replyLines.add(trimmed)
+                inReply -> replyLines.add(line)
             }
         }
 
         val reply = replyLines.joinToString("\n").trim().takeIf { it.isNotBlank() }
-        return ParsedAgentStep(thought = thought, command = runCmd, reply = reply)
+        return ParsedAgentStep(
+            thought = thought,
+            command = runCmd,
+            reply = reply,
+            memoriesToSave = memories
+        )
     }
 
-    private fun buildConversationPrompt(thread: List<AdbAgentMessage>, forceFinalReply: Boolean): String {
+    private fun buildConversationPrompt(
+        thread: List<AdbAgentMessage>,
+        savedMemories: List<AdbAiMemoryItem>,
+        forceFinalReply: Boolean
+    ): String {
         val recent = thread.takeLast(14)
         return buildString {
+            if (savedMemories.isNotEmpty()) {
+                appendLine("PERSISTENT_MEMORY (saved automatically from prior turns/sessions):")
+                savedMemories.take(20).forEach { mem ->
+                    appendLine("- [${mem.category}] ${mem.text}")
+                }
+                appendLine()
+            }
             appendLine("Conversation so far:")
             for (msg in recent) {
                 when (msg.role) {
@@ -318,9 +522,9 @@ CMD: <exact single-line android adb shell command without "adb shell " prefix>
                 }
             }
             if (forceFinalReply) {
-                appendLine("SYSTEM: Final step reached. Summarize what you did using REPLY: now.")
+                appendLine("SYSTEM: Final step reached. Summarize what you did using REPLY: (Markdown supported) now.")
             } else {
-                appendLine("Respond with THOUGHT: + RUN: to execute the next step, or REPLY: to answer the user.")
+                appendLine("Respond with THOUGHT: + RUN: to execute the next step, optional MEMORY: <fact>, or REPLY: (Markdown supported) to answer the user.")
             }
         }
     }

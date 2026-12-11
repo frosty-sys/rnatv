@@ -380,7 +380,9 @@ private fun isValidServerTextPayload(raw: String): Boolean {
 
 private fun cleanRawDescriptionText(raw: String): String {
     val trimmed = raw.trim()
-    return if (trimmed.contains("<") && trimmed.contains(">")) {
+    val hasRealHtmlTags = Regex("<(?:html|body|p|br|div|span|h[1-6]|ul|ol|li|b|i|strong|em|a)\\b[^>]*>", RegexOption.IGNORE_CASE)
+        .containsMatchIn(trimmed)
+    return if (hasRealHtmlTags) {
         val parsed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             Html.fromHtml(trimmed, Html.FROM_HTML_MODE_COMPACT).toString()
         } else {
@@ -1704,9 +1706,11 @@ private fun RnaMainUpdaterContent(
                             )
                         }
                     }
-                    Text(
-                        text = summaryText,
+                    RnaMarkdownInlineText(
+                        markdown = summaryText,
                         color = Color(0xFFE4E6F0),
+                        boldColor = Color.White,
+                        accentColor = CyanPrimary,
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp
                     )

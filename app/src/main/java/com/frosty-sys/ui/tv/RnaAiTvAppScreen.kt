@@ -1427,47 +1427,52 @@ fun RnaAiTvAppScreen(
                                     }
                                 }
                             } else {
-                                LazyColumn(
-                                    state = listState,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .testTag("rna_ai_chat_stream"),
-                                    verticalArrangement = Arrangement.spacedBy(22.dp),
-                                    contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp)
-                                ) {
-                                    items(activeMessages, key = { it.id }) { msg ->
-                                        if (msg.role == "user") {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.End
-                                            ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(20.dp),
-                                                    color = AiSurfaceElevated,
-                                                    border = BorderStroke(1.dp, AiBorder),
-                                                    modifier = Modifier.widthIn(max = 580.dp)
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    LazyColumn(
+                                        state = listState,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("rna_ai_chat_stream"),
+                                        verticalArrangement = Arrangement.spacedBy(22.dp),
+                                        contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp, end = 64.dp)
+                                    ) {
+                                        items(activeMessages, key = { it.id }) { msg ->
+                                            if (msg.role == "user") {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End
                                                 ) {
-                                                    Text(
-                                                        text = msg.text,
-                                                        color = AiInkPrimary,
-                                                        fontFamily = BodyFontFamily,
-                                                        fontWeight = FontWeight.Medium,
-                                                        fontSize = 15.5.sp,
-                                                        lineHeight = 22.sp,
-                                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
-                                                    )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(20.dp),
+                                                        color = AiSurfaceElevated,
+                                                        border = BorderStroke(1.dp, AiBorder),
+                                                        modifier = Modifier.widthIn(max = 580.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = msg.text,
+                                                            color = AiInkPrimary,
+                                                            fontFamily = BodyFontFamily,
+                                                            fontWeight = FontWeight.Medium,
+                                                            fontSize = 15.5.sp,
+                                                            lineHeight = 22.sp,
+                                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                                                        )
+                                                    }
                                                 }
-                                            }
-                                        } else {
-                                            Column(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                // Editorial full-width AI response
-                                                RnaFormattedMarkdownText(
-                                                    markdown = msg.text,
-                                                    accentColor = accentColor
-                                                )
+                                            } else {
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    // Editorial full-width AI response (full Markdown)
+                                                    RnaMarkdownBlockView(
+                                                        markdown = msg.text,
+                                                        textColor = Color(0xFFE2E8F0),
+                                                        headingColor = AiInkPrimary,
+                                                        accentColor = accentColor,
+                                                        fontSize = 15.5.sp,
+                                                        lineHeight = 23.5.sp
+                                                    )
 
                                                 // Subtle footer metadata: compact provider·model chip + action chip + Listen button
                                                 Row(
@@ -1567,8 +1572,19 @@ fun RnaAiTvAppScreen(
                                                     fontSize = 12.sp
                                                 )
                                             }
+                                            }
                                         }
                                     }
+
+                                    TvRightSideScrollArrows(
+                                        listState = listState,
+                                        accentColor = accentColor,
+                                        upTestTag = "rna_ai_scroll_up_btn",
+                                        downTestTag = "rna_ai_scroll_down_btn",
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .padding(end = 4.dp)
+                                    )
                                 }
                             }
                         }
@@ -2742,211 +2758,7 @@ private fun AiSettingsCard(
     }
 }
 
-// ════════════════════════════════════════════════════════════════════════════════
-// CLEAN EDITORIAL MARKDOWN RENDERER
-// ════════════════════════════════════════════════════════════════════════════════
-
-private sealed interface MarkdownBlock {
-    data class Heading(val level: Int, val text: String) : MarkdownBlock
-    data class Bullet(val marker: String, val text: String) : MarkdownBlock
-    data class CodeBlock(val language: String, val code: String) : MarkdownBlock
-    data class Paragraph(val text: String) : MarkdownBlock
-}
-
-private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
-    val result = mutableListOf<MarkdownBlock>()
-    val lines = raw.replace("\r\n", "\n").lines()
-    var i = 0
-    while (i < lines.size) {
-        val line = lines[i]
-        val trimmed = line.trim()
-        when {
-            trimmed.startsWith("```") -> {
-                val lang = trimmed.removePrefix("```").trim()
-                val sb = StringBuilder()
-                i++
-                while (i < lines.size && !lines[i].trim().startsWith("```")) {
-                    if (sb.isNotEmpty()) sb.append("\n")
-                    sb.append(lines[i])
-                    i++
-                }
-                result.add(MarkdownBlock.CodeBlock(lang, sb.toString()))
-                i++
-            }
-            trimmed.startsWith("### ") -> {
-                result.add(MarkdownBlock.Heading(3, trimmed.removePrefix("### ").trim()))
-                i++
-            }
-            trimmed.startsWith("## ") -> {
-                result.add(MarkdownBlock.Heading(2, trimmed.removePrefix("## ").trim()))
-                i++
-            }
-            trimmed.startsWith("# ") -> {
-                result.add(MarkdownBlock.Heading(1, trimmed.removePrefix("# ").trim()))
-                i++
-            }
-            trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ") -> {
-                result.add(MarkdownBlock.Bullet("•", trimmed.drop(2).trim()))
-                i++
-            }
-            Regex("^\\d+\\.\\s+.*").matches(trimmed) -> {
-                val marker = trimmed.substringBefore(".") + "."
-                val content = trimmed.substringAfter(". ").trim()
-                result.add(MarkdownBlock.Bullet(marker, content))
-                i++
-            }
-            trimmed.isBlank() -> {
-                i++
-            }
-            else -> {
-                result.add(MarkdownBlock.Paragraph(trimmed))
-                i++
-            }
-        }
-    }
-    return result
-}
-
-private fun formatInlineMarkdown(text: String, accentColor: Color): AnnotatedString {
-    return buildAnnotatedString {
-        var idx = 0
-        while (idx < text.length) {
-            when {
-                text.startsWith("**", idx) -> {
-                    val end = text.indexOf("**", idx + 2)
-                    if (end > idx + 2) {
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = AiInkPrimary)) {
-                            append(text.substring(idx + 2, end))
-                        }
-                        idx = end + 2
-                    } else {
-                        append(text[idx++])
-                    }
-                }
-                text[idx] == '`' -> {
-                    val end = text.indexOf('`', idx + 1)
-                    if (end > idx + 1) {
-                        withStyle(
-                            SpanStyle(
-                                fontFamily = MonoFontFamily,
-                                color = accentColor,
-                                background = Color(0xFF151E32)
-                            )
-                        ) {
-                            append(" ${text.substring(idx + 1, end)} ")
-                        }
-                        idx = end + 1
-                    } else {
-                        append(text[idx++])
-                    }
-                }
-                text[idx] == '*' && (idx + 1 < text.length && text[idx + 1] != '*') -> {
-                    val end = text.indexOf('*', idx + 1)
-                    if (end > idx + 1) {
-                        withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = Color(0xFFE2E8F0))) {
-                            append(text.substring(idx + 1, end))
-                        }
-                        idx = end + 1
-                    } else {
-                        append(text[idx++])
-                    }
-                }
-                else -> append(text[idx++])
-            }
-        }
-    }
-}
-
-@Composable
-private fun RnaFormattedMarkdownText(
-    markdown: String,
-    accentColor: Color
-) {
-    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEach { block ->
-            when (block) {
-                is MarkdownBlock.CodeBlock -> {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF0A0F1C),
-                        border = BorderStroke(1.dp, AiBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            if (block.language.isNotBlank()) {
-                                Text(
-                                    text = block.language.uppercase(Locale.US),
-                                    color = accentColor,
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 1.sp,
-                                    modifier = Modifier.padding(bottom = 6.dp)
-                                )
-                            }
-                            Text(
-                                text = block.code,
-                                color = Color(0xFFE2E8F0),
-                                fontFamily = MonoFontFamily,
-                                fontSize = 12.5.sp,
-                                lineHeight = 19.sp
-                            )
-                        }
-                    }
-                }
-                is MarkdownBlock.Heading -> {
-                    Text(
-                        text = formatInlineMarkdown(block.text, accentColor),
-                        color = AiInkPrimary,
-                        fontFamily = DisplayFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = when (block.level) {
-                            1 -> 22.sp
-                            2 -> 18.5.sp
-                            else -> 16.5.sp
-                        },
-                        lineHeight = 26.sp,
-                        letterSpacing = (-0.3).sp
-                    )
-                }
-                is MarkdownBlock.Bullet -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Text(
-                            text = block.marker,
-                            color = accentColor,
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-                        Text(
-                            text = formatInlineMarkdown(block.text, accentColor),
-                            color = Color(0xFFE2E8F0),
-                            fontFamily = BodyFontFamily,
-                            fontSize = 15.5.sp,
-                            lineHeight = 23.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                is MarkdownBlock.Paragraph -> {
-                    Text(
-                        text = formatInlineMarkdown(block.text, accentColor),
-                        color = Color(0xFFE2E8F0),
-                        fontFamily = BodyFontFamily,
-                        fontSize = 15.5.sp,
-                        lineHeight = 23.5.sp
-                    )
-                }
-            }
-        }
-    }
-}
+// Markdown rendering is provided by shared RnaMarkdownBlockView in RnaMarkdownText.kt
 
 // ════════════════════════════════════════════════════════════════════════════════
 // AI GENERATION & TOOLS ENGINE PIPELINE

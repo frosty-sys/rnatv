@@ -963,27 +963,40 @@ fun TvVoiceAssistantOverlay(
                                     )
                                 }
 
-                                // Full-Width Editorial AI Reply Body (clean Markdown bolding, never truncated)
-                                val formattedReply = remember(savedAiReplyText) {
-                                    formatVoiceAiRichText(savedAiReplyText)
-                                }
+                                // Full-Width Editorial AI Reply Body (full Markdown + right-side TV scroll arrows)
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(max = 196.dp)
-                                        .verticalScroll(replyScrollState)
+                                        .heightIn(max = 210.dp)
                                 ) {
-                                    Text(
-                                        text = formattedReply,
-                                        style = typography.bodyLarge.copy(
-                                            fontSize = 18.sp,
-                                            lineHeight = 27.sp,
-                                            fontWeight = FontWeight.Normal,
-                                            letterSpacing = (-0.15).sp
-                                        ),
-                                        color = Color(0xFFF1F5F9),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .verticalScroll(replyScrollState)
+                                            .padding(end = if (replyScrollState.maxValue > 0) 60.dp else 0.dp)
+                                    ) {
+                                        RnaMarkdownBlockView(
+                                            markdown = savedAiReplyText,
+                                            textColor = Color(0xFFF1F5F9),
+                                            headingColor = Color.White,
+                                            accentColor = CyanPrimary,
+                                            fontSize = 16.5.sp,
+                                            lineHeight = 25.sp,
+                                            blockSpacing = 6.dp,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                    if (replyScrollState.maxValue > 0) {
+                                        TvRightSideScrollArrows(
+                                            scrollState = replyScrollState,
+                                            accentColor = CyanPrimary,
+                                            upTestTag = "voice_ai_scroll_up_btn",
+                                            downTestTag = "voice_ai_scroll_down_btn",
+                                            modifier = Modifier
+                                                .align(Alignment.CenterEnd)
+                                                .padding(end = 2.dp)
+                                        )
+                                    }
                                 }
                             }
 

@@ -588,10 +588,17 @@ object RnaApkEditorEngine {
     }
 }
 
+private enum class ApkEditPopupField {
+    NAME,
+    LOGO,
+    PACKAGE,
+    VERSION
+}
+
 /**
- * Shared aesthetic APK Editor Dialog used in both RNA ADB → Apps tab AND RNA File Explorer → Apps.
- * Lets users edit App Name, Package Name, Version Name, Version Code, and optional custom Logo PNG,
- * then builds and signs a new installable `.apk` file in Downloads/RNA_Edited_APKs/.
+ * Shared sleek TV-first APK Editor Dialog used in both ADB Tools → Apps AND File Explorer → Apps.
+ * Displays a clean 2x2 grid of selectable fields (App Name, App Logo, Package Name, Version).
+ * Clicking any field opens a focused pop-up dialog for editing just that attribute.
  */
 @Composable
 fun RnaApkEditorDialog(
@@ -607,8 +614,10 @@ fun RnaApkEditorDialog(
     var newVersionName by remember(target.packageName) { mutableStateOf(target.versionName.ifBlank { "1.0" }) }
     var newVersionCodeText by remember(target.packageName) { mutableStateOf(target.versionCode.coerceAtLeast(1L).toString()) }
     var selectedLogoFile by remember(target.packageName) { mutableStateOf<File?>(null) }
-    var showLogoPicker by remember { mutableStateOf(false) }
+
+    var activePopup by remember { mutableStateOf<ApkEditPopupField?>(null) }
     var localImageFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var isScanningImages by remember { mutableStateOf(false) }
 
     var isBuilding by remember { mutableStateOf(false) }
     var buildStageText by remember { mutableStateOf("") }
@@ -616,14 +625,22 @@ fun RnaApkEditorDialog(
     var builtApkFile by remember { mutableStateOf<File?>(null) }
     var buildError by remember { mutableStateOf<String?>(null) }
 
+    val firstTileFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(60L)
+        runCatching { firstTileFocus.requestFocus() }
+    }
+
     val selectedLogoBitmap = remember(selectedLogoFile?.absolutePath) {
         selectedLogoFile?.let { f ->
             runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
         }
     }
 
-    LaunchedEffect(showLogoPicker) {
-        if (showLogoPicker && localImageFiles.isEmpty()) {
+    LaunchedEffect(activePopup) {
+        if (activePopup == ApkEditPopupField.LOGO && localImageFiles.isEmpty()) {
+            isScanningImages = true
             localImageFiles = withContext(Dispatchers.IO) {
                 val roots = listOfNotNull(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -636,7 +653,7 @@ fun RnaApkEditorDialog(
                     if (!root.exists() || !root.canRead()) continue
                     runCatching {
                         root.walkTopDown().maxDepth(3).forEach { f ->
-                            if (found.size < 36 && f.isFile && f.extension.lowercase() in exts && f.length() in 512L..(15L * 1024L * 1024L)) {
+                            if (found.size < 40 && f.isFile && f.extension.lowercase() in exts && f.length() in 512L..(15L * 1024L * 1024L)) {
                                 if (found.none { it.absolutePath == f.absolutePath }) found.add(f)
                             }
                         }
@@ -644,30 +661,37 @@ fun RnaApkEditorDialog(
                 }
                 found
             }
+            isScanningImages = false
         }
     }
+
+    val isNameEdited = newAppName.trim() != target.appName
+    val isLogoEdited = selectedLogoFile != null
+    val isPkgEdited = newPackageName.trim() != target.packageName
+    val isVersionEdited = newVersionName.trim() != target.versionName.ifBlank { "1.0" } ||
+        newVersionCodeText.trim() != target.versionCode.coerceAtLeast(1L).toString()
+    val editedCount = listOf(isNameEdited, isLogoEdited, isPkgEdited, isVersionEdited).count { it }
 
     Dialog(
         onDismissRequest = { if (!isBuilding) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        EnableSystemKeyboardInDialog()
         Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = Color(0xFF0C1220),
-            border = BorderStroke(1.5.dp, Color(0x4438BDF8)),
+            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFF0A0F1C),
+            border = BorderStroke(1.2.dp, Color(0x3838BDF8)),
             modifier = Modifier
-                .widthIn(min = 340.dp, max = 640.dp)
+                .widthIn(min = 360.dp, max = 660.dp)
                 .fillMaxWidth(0.92f)
-                .heightIn(max = 620.dp)
+                .testTag("apk_editor_root_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .padding(24.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header
+                // Sleek Live App Preview Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -675,10 +699,14 @@ fun RnaApkEditorDialog(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF162036))
-                            .border(1.dp, Color(0x3338BDF8), RoundedCornerShape(14.dp)),
+                            .size(58.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF141E33))
+                            .border(
+                                width = 1.2.dp,
+                                color = if (isLogoEdited) EmeraldSuccess else Color(0x3338BDF8),
+                                shape = RoundedCornerShape(16.dp)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         val previewBmp = selectedLogoBitmap ?: target.iconBitmap
@@ -698,19 +726,47 @@ fun RnaApkEditorDialog(
                             )
                         }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = newAppName.ifBlank { target.appName },
+                                color = Color.White,
+                                fontFamily = DisplayFontFamily,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (editedCount > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = EmeraldSuccess.copy(alpha = 0.18f),
+                                    border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = "$editedCount edited",
+                                        color = EmeraldSuccess,
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            text = "APK Editor & Repackager",
-                            color = Color.White,
-                            fontFamily = DisplayFontFamily,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = target.packageName,
+                            text = "${newPackageName.ifBlank { target.packageName }}  •  v${newVersionName.ifBlank { "1.0" }} (${newVersionCodeText.ifBlank { "1" }})",
                             color = Color(0xFF94A3B8),
                             fontFamily = MonoFontFamily,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -737,7 +793,7 @@ fun RnaApkEditorDialog(
                             ) {
                                 Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldSuccess)
                                 Text(
-                                    text = "Signed APK Ready!",
+                                    text = "Signed APK Ready",
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp
@@ -772,7 +828,7 @@ fun RnaApkEditorDialog(
                                     isBuilding = false
                                     Toast.makeText(
                                         context,
-                                        if (res.success) "Installed ${newAppName} via ADB!" else "ADB install: ${res.error}",
+                                        if (res.success) "Installed $newAppName via ADB" else "ADB install: ${res.error}",
                                         Toast.LENGTH_LONG
                                     ).show()
                                 }
@@ -791,175 +847,63 @@ fun RnaApkEditorDialog(
                         }
                     }
                 } else {
-                    // Editable Fields
-                    val tfColors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CyanPrimary,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedLabelColor = CyanPrimary,
-                        unfocusedLabelColor = Color(0xFF94A3B8)
-                    )
-
-                    OutlinedTextField(
-                        value = newAppName,
-                        onValueChange = { newAppName = it },
-                        label = { Text("App Name") },
-                        singleLine = true,
-                        colors = tfColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("apk_editor_app_name_input")
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = newPackageName,
-                            onValueChange = { newPackageName = it.replace(" ", "") },
-                            label = { Text("Package Name") },
-                            singleLine = true,
-                            colors = tfColors,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("apk_editor_pkg_input")
-                        )
-                        ApkEditorActionButton(
-                            label = "Clone ID",
-                            icon = Icons.Default.ContentCopy,
-                            accent = Color(0xFF8B5CF6),
-                            testTag = "apk_editor_clone_pkg_btn"
+                    // Sleek 2x2 Field Selector Grid (click any tile to open its focused pop-up)
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            if (!newPackageName.endsWith(".clone")) {
-                                newPackageName = "${target.packageName}.clone"
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = newVersionName,
-                            onValueChange = { newVersionName = it },
-                            label = { Text("Version Name") },
-                            singleLine = true,
-                            colors = tfColors,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("apk_editor_ver_name_input")
-                        )
-                        OutlinedTextField(
-                            value = newVersionCodeText,
-                            onValueChange = { newVersionCodeText = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Version Code") },
-                            singleLine = true,
-                            colors = tfColors,
-                            modifier = Modifier
-                                .weight(0.8f)
-                                .testTag("apk_editor_ver_code_input")
-                        )
-                    }
-
-                    // Custom App Logo Picker Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("App Logo / Icon", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = selectedLogoFile?.name ?: "Keep original icon",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (selectedLogoFile != null) {
-                                ApkEditorActionButton(
-                                    label = "Reset",
-                                    icon = Icons.Default.RestartAlt,
-                                    accent = Color(0xFF64748B),
-                                    testTag = "apk_editor_reset_logo_btn"
-                                ) { selectedLogoFile = null }
-                            }
-                            ApkEditorActionButton(
-                                label = if (showLogoPicker) "Hide Images" else "Change Logo",
-                                icon = Icons.Default.Image,
+                            ApkEditorSelectorTile(
+                                title = "App Name",
+                                value = newAppName.ifBlank { target.appName },
+                                icon = Icons.Default.Edit,
                                 accent = CyanPrimary,
-                                testTag = "apk_editor_pick_logo_btn"
-                            ) { showLogoPicker = !showLogoPicker }
-                        }
-                    }
-
-                    if (showLogoPicker) {
-                        if (localImageFiles.isEmpty()) {
-                            Text(
-                                text = "Place a PNG/JPG image in Downloads or Pictures to pick it as the new app icon.",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 12.sp
+                                edited = isNameEdited,
+                                testTag = "apk_editor_tile_name",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(firstTileFocus),
+                                onClick = { if (!isBuilding) activePopup = ApkEditPopupField.NAME }
                             )
-                        } else {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(localImageFiles, key = { it.absolutePath }) { imgFile ->
-                                    val thumb = remember(imgFile.absolutePath) {
-                                        runCatching {
-                                            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                                            BitmapFactory.decodeFile(imgFile.absolutePath, opts)?.asImageBitmap()
-                                        }.getOrNull()
-                                    }
-                                    val isChosen = selectedLogoFile?.absolutePath == imgFile.absolutePath
-                                    val src = remember { MutableInteractionSource() }
-                                    val focused by src.collectIsFocusedAsState()
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier
-                                            .width(74.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (focused || isChosen) Color(0xFF1E3A5F) else Color(0xFF141B2D))
-                                            .border(
-                                                width = if (focused || isChosen) 2.dp else 1.dp,
-                                                color = if (focused) Color.White else if (isChosen) EmeraldSuccess else Color.White.copy(alpha = 0.12f),
-                                                shape = RoundedCornerShape(12.dp)
-                                            )
-                                            .clickable(interactionSource = src, indication = null) {
-                                                selectedLogoFile = imgFile
-                                                showLogoPicker = false
-                                            }
-                                            .focusable(interactionSource = src)
-                                            .padding(6.dp)
-                                    ) {
-                                        if (thumb != null) {
-                                            Image(
-                                                bitmap = thumb,
-                                                contentDescription = imgFile.name,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = imgFile.name,
-                                            color = Color.White,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
+                            ApkEditorSelectorTile(
+                                title = "App Logo",
+                                value = selectedLogoFile?.name ?: "Original Icon",
+                                icon = Icons.Default.Image,
+                                accent = Color(0xFFA78BFA),
+                                edited = isLogoEdited,
+                                previewBitmap = selectedLogoBitmap ?: target.iconBitmap,
+                                testTag = "apk_editor_tile_logo",
+                                modifier = Modifier.weight(1f),
+                                onClick = { if (!isBuilding) activePopup = ApkEditPopupField.LOGO }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ApkEditorSelectorTile(
+                                title = "Package Name",
+                                value = newPackageName.ifBlank { target.packageName },
+                                icon = Icons.Default.Apps,
+                                accent = Color(0xFFFBBF24),
+                                edited = isPkgEdited,
+                                monoValue = true,
+                                testTag = "apk_editor_tile_package",
+                                modifier = Modifier.weight(1f),
+                                onClick = { if (!isBuilding) activePopup = ApkEditPopupField.PACKAGE }
+                            )
+                            ApkEditorSelectorTile(
+                                title = "Version",
+                                value = "v${newVersionName.ifBlank { "1.0" }}  •  Code ${newVersionCodeText.ifBlank { "1" }}",
+                                icon = Icons.Default.Tag,
+                                accent = EmeraldSuccess,
+                                edited = isVersionEdited,
+                                monoValue = true,
+                                testTag = "apk_editor_tile_version",
+                                modifier = Modifier.weight(1f),
+                                onClick = { if (!isBuilding) activePopup = ApkEditPopupField.VERSION }
+                            )
                         }
                     }
 
@@ -1036,6 +980,442 @@ fun RnaApkEditorDialog(
                             onDismiss()
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Focused Field Pop-up Dialogs
+    when (activePopup) {
+        ApkEditPopupField.NAME -> {
+            var draft by remember(newAppName) { mutableStateOf(newAppName) }
+            ApkEditorFieldPopupDialog(
+                title = "Edit App Name",
+                icon = Icons.Default.Edit,
+                accent = CyanPrimary,
+                onDismiss = { activePopup = null },
+                onSave = {
+                    newAppName = draft.trim().ifBlank { target.appName }
+                    activePopup = null
+                }
+            ) { tfColors ->
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("App Name") },
+                    singleLine = true,
+                    colors = tfColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("apk_editor_app_name_input")
+                )
+            }
+        }
+
+        ApkEditPopupField.PACKAGE -> {
+            var draft by remember(newPackageName) { mutableStateOf(newPackageName) }
+            ApkEditorFieldPopupDialog(
+                title = "Edit Package Name",
+                icon = Icons.Default.Apps,
+                accent = Color(0xFFFBBF24),
+                onDismiss = { activePopup = null },
+                onSave = {
+                    newPackageName = draft.trim().ifBlank { target.packageName }
+                    activePopup = null
+                }
+            ) { tfColors ->
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.replace(" ", "") },
+                    label = { Text("Package ID") },
+                    singleLine = true,
+                    colors = tfColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("apk_editor_pkg_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ApkEditorActionButton(
+                        label = "Clone ID (.clone)",
+                        icon = Icons.Default.ContentCopy,
+                        accent = Color(0xFF8B5CF6),
+                        modifier = Modifier.weight(1f),
+                        testTag = "apk_editor_clone_pkg_btn"
+                    ) {
+                        if (!draft.endsWith(".clone")) {
+                            draft = "${target.packageName}.clone"
+                        }
+                    }
+                    ApkEditorActionButton(
+                        label = "Reset",
+                        icon = Icons.Default.RestartAlt,
+                        accent = Color(0xFF64748B),
+                        testTag = "apk_editor_reset_pkg_btn"
+                    ) {
+                        draft = target.packageName
+                    }
+                }
+            }
+        }
+
+        ApkEditPopupField.VERSION -> {
+            var draftVerName by remember(newVersionName) { mutableStateOf(newVersionName) }
+            var draftVerCode by remember(newVersionCodeText) { mutableStateOf(newVersionCodeText) }
+            ApkEditorFieldPopupDialog(
+                title = "Edit Version",
+                icon = Icons.Default.Tag,
+                accent = EmeraldSuccess,
+                onDismiss = { activePopup = null },
+                onSave = {
+                    newVersionName = draftVerName.trim().ifBlank { target.versionName.ifBlank { "1.0" } }
+                    newVersionCodeText = draftVerCode.filter { it.isDigit() }.ifBlank { target.versionCode.coerceAtLeast(1L).toString() }
+                    activePopup = null
+                }
+            ) { tfColors ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = draftVerName,
+                        onValueChange = { draftVerName = it },
+                        label = { Text("Version Name") },
+                        singleLine = true,
+                        colors = tfColors,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("apk_editor_ver_name_input")
+                    )
+                    OutlinedTextField(
+                        value = draftVerCode,
+                        onValueChange = { draftVerCode = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Version Code") },
+                        singleLine = true,
+                        colors = tfColors,
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .testTag("apk_editor_ver_code_input")
+                    )
+                }
+            }
+        }
+
+        ApkEditPopupField.LOGO -> {
+            Dialog(
+                onDismissRequest = { activePopup = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color(0xFF0E1525),
+                    border = BorderStroke(1.5.dp, Color(0x66A78BFA)),
+                    modifier = Modifier
+                        .widthIn(min = 340.dp, max = 580.dp)
+                        .fillMaxWidth(0.88f)
+                        .testTag("apk_editor_logo_popup")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.Image, contentDescription = null, tint = Color(0xFFA78BFA), modifier = Modifier.size(22.dp))
+                                Text(
+                                    text = "Edit App Logo",
+                                    color = Color.White,
+                                    fontFamily = DisplayFontFamily,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (selectedLogoFile != null) {
+                                ApkEditorActionButton(
+                                    label = "Reset",
+                                    icon = Icons.Default.RestartAlt,
+                                    accent = Color(0xFF64748B),
+                                    testTag = "apk_editor_reset_logo_btn"
+                                ) {
+                                    selectedLogoFile = null
+                                    activePopup = null
+                                }
+                            }
+                        }
+
+                        when {
+                            isScanningImages -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(110.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = Color(0xFFA78BFA), modifier = Modifier.size(28.dp))
+                                }
+                            }
+                            localImageFiles.isEmpty() -> {
+                                Text(
+                                    text = "No PNG/JPG images found in Downloads or Pictures.",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 13.sp
+                                )
+                            }
+                            else -> {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(localImageFiles, key = { it.absolutePath }) { imgFile ->
+                                        val thumb = remember(imgFile.absolutePath) {
+                                            runCatching {
+                                                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                                BitmapFactory.decodeFile(imgFile.absolutePath, opts)?.asImageBitmap()
+                                            }.getOrNull()
+                                        }
+                                        val isChosen = selectedLogoFile?.absolutePath == imgFile.absolutePath
+                                        val src = remember { MutableInteractionSource() }
+                                        val focused by src.collectIsFocusedAsState()
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .width(86.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(if (focused || isChosen) Color(0xFF1E3A5F) else Color(0xFF141B2D))
+                                                .border(
+                                                    width = if (focused || isChosen) 2.dp else 1.dp,
+                                                    color = if (focused) Color.White else if (isChosen) EmeraldSuccess else Color.White.copy(alpha = 0.12f),
+                                                    shape = RoundedCornerShape(14.dp)
+                                                )
+                                                .clickable(interactionSource = src, indication = null) {
+                                                    selectedLogoFile = imgFile
+                                                    activePopup = null
+                                                }
+                                                .focusable(interactionSource = src)
+                                                .padding(8.dp)
+                                        ) {
+                                            if (thumb != null) {
+                                                Image(
+                                                    bitmap = thumb,
+                                                    contentDescription = imgFile.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(56.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(5.dp))
+                                            Text(
+                                                text = imgFile.name,
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        ApkEditorActionButton(
+                            label = "Close",
+                            icon = Icons.Default.Close,
+                            accent = Color(0xFF475569),
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "apk_editor_logo_close_btn"
+                        ) { activePopup = null }
+                    }
+                }
+            }
+        }
+
+        null -> Unit
+    }
+}
+
+@Composable
+private fun ApkEditorSelectorTile(
+    title: String,
+    value: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    edited: Boolean,
+    monoValue: Boolean = false,
+    previewBitmap: ImageBitmap? = null,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val src = remember { MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = when {
+            focused -> Color.White
+            edited -> accent.copy(alpha = 0.14f)
+            else -> Color(0xFF121A2C)
+        },
+        border = BorderStroke(
+            width = if (focused) 2.dp else 1.dp,
+            color = when {
+                focused -> Color.White
+                edited -> accent.copy(alpha = 0.7f)
+                else -> Color.White.copy(alpha = 0.12f)
+            }
+        ),
+        modifier = modifier
+            .heightIn(min = 94.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .focusable(interactionSource = src)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (focused) Color(0xFF0A0F1C) else accent.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (previewBitmap != null) {
+                            Image(
+                                bitmap = previewBitmap,
+                                contentDescription = title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = title,
+                                tint = if (focused) Color.White else accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = title,
+                        color = if (focused) Color(0xFF0A0F1C) else Color.White,
+                        fontFamily = DisplayFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = if (focused) Color(0xFF0A0F1C) else Color(0xFF64748B),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Text(
+                text = value,
+                color = if (focused) Color(0xFF334155) else if (edited) Color.White else Color(0xFF94A3B8),
+                fontFamily = if (monoValue) MonoFontFamily else DisplayFontFamily,
+                fontWeight = if (edited) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = if (monoValue) 11.5.sp else 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ApkEditorFieldPopupDialog(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    content: @Composable ColumnScope.(TextFieldColors) -> Unit
+) {
+    val tfColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = accent,
+        unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedLabelColor = accent,
+        unfocusedLabelColor = Color(0xFF94A3B8)
+    )
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        EnableSystemKeyboardInDialog()
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF0E1525),
+            border = BorderStroke(1.5.dp, accent.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .widthIn(min = 340.dp, max = 500.dp)
+                .fillMaxWidth(0.86f)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontFamily = DisplayFontFamily,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                content(tfColors)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ApkEditorActionButton(
+                        label = "Apply",
+                        icon = Icons.Default.Check,
+                        accent = accent,
+                        modifier = Modifier.weight(1f),
+                        testTag = "apk_editor_popup_apply_btn",
+                        onClick = onSave
+                    )
+                    ApkEditorActionButton(
+                        label = "Cancel",
+                        icon = Icons.Default.Close,
+                        accent = Color(0xFF475569),
+                        testTag = "apk_editor_popup_cancel_btn",
+                        onClick = onDismiss
+                    )
                 }
             }
         }

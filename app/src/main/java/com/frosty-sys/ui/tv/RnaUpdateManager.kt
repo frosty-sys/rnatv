@@ -161,11 +161,15 @@ object RnaUpdateManager {
     fun extractFirstSentence(body: String): String {
         val trimmed = body.trim()
         if (trimmed.isEmpty()) return ""
-        val dotIndex = trimmed.indexOf('.')
-        return if (dotIndex >= 0) {
-            trimmed.substring(0, dotIndex + 1).replace(Regex("\\s+"), " ").trim()
+        val firstNonBlankLine = trimmed.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        // Match a real sentence-ending period (not a decimal/version number like v3.8.7)
+        val sentenceEnd = Regex("""(?<!\d)\.(?=\s|$)|[!?](?=\s|$)""").find(firstNonBlankLine)
+        return if (sentenceEnd != null) {
+            firstNonBlankLine.substring(0, sentenceEnd.range.last + 1)
+                .replace(Regex("\\s+"), " ")
+                .trim()
         } else {
-            trimmed.lines().firstOrNull { it.isNotBlank() }?.trim() ?: trimmed
+            firstNonBlankLine.replace(Regex("\\s+"), " ").trim()
         }
     }
 
@@ -332,9 +336,12 @@ fun RnaUpdateReminderDialog(
                             border = BorderStroke(1.dp, border),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = updateInfo.firstSentence,
+                            RnaMarkdownInlineText(
+                                markdown = updateInfo.firstSentence,
                                 color = textSecondary,
+                                boldColor = textPrimary,
+                                accentColor = accent,
+                                codeBgColor = if (isDarkTheme || isTv) Color(0xFF0E1526) else Color(0xFFE2E8F0),
                                 fontFamily = BodyFontFamily,
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp,
@@ -505,19 +512,44 @@ fun RnaFullChangelogDialog(
                             .fillMaxWidth()
                             .heightIn(min = 120.dp, max = if (isTv) 340.dp else 400.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(scrollState)
-                                .padding(16.dp)
-                        ) {
-                            Text(
-                                text = fullChangelog,
-                                color = textSecondary,
-                                fontFamily = BodyFontFamily,
-                                fontSize = 14.sp,
-                                lineHeight = 21.sp
-                            )
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(scrollState)
+                                    .padding(
+                                        start = 16.dp,
+                                        top = 16.dp,
+                                        bottom = 16.dp,
+                                        end = if (isTv) 68.dp else 16.dp
+                                    )
+                            ) {
+                                RnaMarkdownBlockView(
+                                    markdown = fullChangelog,
+                                    textColor = textSecondary,
+                                    headingColor = textPrimary,
+                                    accentColor = accent,
+                                    codeBgColor = if (isDarkTheme || isTv) Color(0xFF0B1120) else Color(0xFFE2E8F0),
+                                    codeTextColor = textPrimary,
+                                    codeBorderColor = border,
+                                    inlineCodeBgColor = if (isDarkTheme || isTv) Color(0xFF1E293B) else Color(0xFFE2E8F0),
+                                    fontSize = 14.sp,
+                                    lineHeight = 21.sp,
+                                    blockSpacing = 8.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (isTv) {
+                                TvRightSideScrollArrows(
+                                    scrollState = scrollState,
+                                    accentColor = accent,
+                                    upTestTag = "full_changelog_scroll_up_btn",
+                                    downTestTag = "full_changelog_scroll_down_btn",
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 10.dp)
+                                )
+                            }
                         }
                     }
 

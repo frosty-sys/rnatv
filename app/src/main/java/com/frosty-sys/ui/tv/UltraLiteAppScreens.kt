@@ -744,81 +744,105 @@ internal fun UltraLiteRnaAiScreen(
 
                 when (activeSection) {
                     0 -> {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(vertical = 4.dp)
-                        ) {
-                            if (activeMessages.isEmpty()) {
-                                item {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(UltraCardShape)
-                                            .background(UltraPanel)
-                                            .border(1.dp, UltraBorder, UltraCardShape)
-                                            .padding(20.dp)
-                                    ) {
-                                        UltraTextLabel(
-                                            text = "Ask anything, open apps, or control your TV.",
-                                            color = UltraTextMuted,
-                                            fontSize = 15f,
-                                            maxLines = 2
-                                        )
-                                    }
-                                }
-                            } else {
-                                items(activeMessages, key = { it.id }) { msg ->
-                                    val isUser = msg.role == "user"
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(UltraCardShape)
-                                            .background(if (isUser) UltraPanelAlt else UltraPanel)
-                                            .border(
-                                                1.dp,
-                                                if (isUser) CyanPrimary.copy(alpha = 0.45f) else UltraBorder,
-                                                UltraCardShape
-                                            )
-                                            .padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(top = 4.dp, bottom = 4.dp, end = 64.dp)
+                            ) {
+                                if (activeMessages.isEmpty()) {
+                                    item {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(UltraCardShape)
+                                                .background(UltraPanel)
+                                                .border(1.dp, UltraBorder, UltraCardShape)
+                                                .padding(20.dp)
                                         ) {
                                             UltraTextLabel(
-                                                text = if (isUser) "YOU" else (msg.modelUsedBadge ?: activeModelBadge),
-                                                color = if (isUser) CyanPrimary else EmeraldSuccess,
-                                                fontSize = 11f,
-                                                fontWeight = FontWeight.Bold,
-                                                useMono = true
+                                                text = "Ask anything, open apps, or control your TV.",
+                                                color = UltraTextMuted,
+                                                fontSize = 15f,
+                                                maxLines = 2
                                             )
-                                            if (!isUser) {
-                                                UltraFlatIconBtn(
-                                                    icon = Icons.Default.VolumeUp,
-                                                    contentDescription = "Read aloud",
-                                                    onClick = { RnaTtsController.speak(context, msg.text) },
-                                                    testTag = "ultra_ai_speak_${msg.id}"
+                                        }
+                                    }
+                                } else {
+                                    items(activeMessages, key = { it.id }) { msg ->
+                                        val isUser = msg.role == "user"
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(UltraCardShape)
+                                                .background(if (isUser) UltraPanelAlt else UltraPanel)
+                                                .border(
+                                                    1.dp,
+                                                    if (isUser) CyanPrimary.copy(alpha = 0.45f) else UltraBorder,
+                                                    UltraCardShape
+                                                )
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                UltraTextLabel(
+                                                    text = if (isUser) "YOU" else (msg.modelUsedBadge ?: activeModelBadge),
+                                                    color = if (isUser) CyanPrimary else EmeraldSuccess,
+                                                    fontSize = 11f,
+                                                    fontWeight = FontWeight.Bold,
+                                                    useMono = true
+                                                )
+                                                if (!isUser) {
+                                                    UltraFlatIconBtn(
+                                                        icon = Icons.Default.VolumeUp,
+                                                        contentDescription = "Read aloud",
+                                                        onClick = { RnaTtsController.speak(context, msg.text) },
+                                                        testTag = "ultra_ai_speak_${msg.id}"
+                                                    )
+                                                }
+                                            }
+                                            if (isUser) {
+                                                UltraTextLabel(
+                                                    text = msg.text,
+                                                    color = UltraText,
+                                                    fontSize = 14.5f,
+                                                    maxLines = 200
+                                                )
+                                            } else {
+                                                RnaMarkdownBlockView(
+                                                    markdown = msg.text,
+                                                    textColor = UltraText,
+                                                    headingColor = Color.White,
+                                                    accentColor = CyanPrimary,
+                                                    fontSize = 14.5.sp,
+                                                    lineHeight = 21.sp,
+                                                    blockSpacing = 6.dp
                                                 )
                                             }
                                         }
-                                        UltraTextLabel(
-                                            text = msg.text,
-                                            color = UltraText,
-                                            fontSize = 14.5f,
-                                            maxLines = 200
-                                        )
+                                    }
+                                }
+                                if (isThinking) {
+                                    item {
+                                        UltraTextLabel("Thinking...", color = CyanPrimary, fontSize = 13.5f, useMono = true)
                                     }
                                 }
                             }
-                            if (isThinking) {
-                                item {
-                                    UltraTextLabel("Thinking...", color = CyanPrimary, fontSize = 13.5f, useMono = true)
-                                }
-                            }
+
+                            TvRightSideScrollArrows(
+                                listState = listState,
+                                accentColor = CyanPrimary,
+                                upTestTag = "ultra_ai_scroll_up_btn",
+                                downTestTag = "ultra_ai_scroll_down_btn",
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 4.dp)
+                            )
                         }
 
                         // Flat Prompt Input Row

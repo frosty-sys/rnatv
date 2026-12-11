@@ -128,6 +128,7 @@ import com.frostysys.ui.theme.EmeraldSuccess
 import com.frostysys.ui.theme.MonoFontFamily
 import com.frostysys.ui.tv.AdbAgentMessage
 import com.frostysys.ui.tv.AdbAgentRole
+import com.frostysys.ui.tv.RnaMarkdownBlockView
 import com.frostysys.ui.tv.AdbCommandResult
 import com.frostysys.ui.tv.AdbConnectionStatus
 import com.frostysys.ui.tv.BridgeTvAppInfo
@@ -2194,11 +2195,18 @@ private fun MobileShellAndAiTab(
                                     border = BorderStroke(1.dp, palette.border),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = msg.text,
-                                        color = palette.textPrimary,
+                                    RnaMarkdownBlockView(
+                                        markdown = msg.text,
+                                        textColor = palette.textPrimary,
+                                        headingColor = palette.textPrimary,
+                                        accentColor = palette.accent,
+                                        codeBgColor = palette.surfaceElevated,
+                                        codeTextColor = palette.textPrimary,
+                                        codeBorderColor = palette.border,
+                                        inlineCodeBgColor = palette.surfaceElevated,
                                         fontSize = 13.sp,
                                         lineHeight = 19.sp,
+                                        blockSpacing = 6.dp,
                                         modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
                                     )
                                 }

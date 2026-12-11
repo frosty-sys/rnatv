@@ -114,6 +114,7 @@ import com.frostysys.ui.tv.RNA_UPDATE_APK_URL
 import com.frostysys.ui.tv.RNA_UPDATE_DESC_URL
 import com.frostysys.ui.tv.RnaControllerNetworkBridge
 import com.frostysys.ui.tv.RnaFullChangelogDialog
+import com.frostysys.ui.tv.RnaMarkdownInlineText
 import com.frostysys.ui.tv.RnaParsedUpdateInfo
 import com.frostysys.ui.tv.RnaUpdateManager
 import com.frostysys.ui.tv.RnaUpdateReminderDialog
@@ -1395,9 +1396,12 @@ private fun MobileUpdatesTab(
                                 )
                             }
                             summary.isNotBlank() -> {
-                                Text(
-                                    text = summary,
+                                RnaMarkdownInlineText(
+                                    markdown = summary,
                                     color = palette.textPrimary,
+                                    boldColor = palette.textPrimary,
+                                    accentColor = palette.accent,
+                                    codeBgColor = palette.surfaceElevated,
                                     fontFamily = BodyFontFamily,
                                     fontSize = 14.sp,
                                     lineHeight = 21.sp
