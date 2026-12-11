@@ -156,6 +156,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -257,9 +258,12 @@ import com.frostysys.RnaTvInputMethodService
 import com.frostysys.data.TvAppCustomEntity
 import com.frostysys.data.model.RnaApp
 import com.frostysys.ui.theme.AmberAccent
+import com.frostysys.ui.theme.BodyFontFamily
 import com.frostysys.ui.theme.CoralAccent
 import com.frostysys.ui.theme.CyanPrimary
+import com.frostysys.ui.theme.DisplayFontFamily
 import com.frostysys.ui.theme.EmeraldSuccess
+import com.frostysys.ui.theme.MonoFontFamily
 import com.frostysys.ui.theme.VioletSecondary
 import com.frostysys.ui.wizard.decodeDataUriToImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -776,6 +780,9 @@ fun GoogleTvLauncherScreen(
     }
     var helpAppEnabled by remember {
         mutableStateOf(prefs.getBoolean(KEY_HELP_APP_ENABLED, true))
+    }
+    var adbAppEnabled by remember {
+        mutableStateOf(prefs.getBoolean(KEY_ADB_APP_ENABLED, true))
     }
     var showHelpAppScreen by remember { mutableStateOf(false) }
     var showAdbAppScreen by remember { mutableStateOf(false) }
@@ -1388,7 +1395,8 @@ fun GoogleTvLauncherScreen(
         recentAppTimestamps,
         rnaAiAppEnabled,
         browserAsStandaloneApp,
-        helpAppEnabled
+        helpAppEnabled,
+        adbAppEnabled
     ) {
         val customMap = tvCustomizations.associateBy { it.packageName }
         val list = mutableListOf<UnifiedLauncherApp>()
@@ -1484,8 +1492,8 @@ fun GoogleTvLauncherScreen(
             )
         }
 
-        // Built-in optional RNA ADB app (NOT added to Favorites by default)
-        run {
+        // Built-in optional RNA ADB app (NOT added to Favorites by default; toggleable in Control Panel)
+        if (adbAppEnabled) {
             val customAdb = customMap[RNA_ADB_PACKAGE_NAME]
             val recordedAdbTs = recentAppTimestamps[RNA_ADB_PACKAGE_NAME] ?: 0L
             val customAdbLogo = customAdb?.customLogoUri
@@ -2778,6 +2786,24 @@ fun GoogleTvLauncherScreen(
                 helpAppEnabled = enabled
                 prefs.edit().putBoolean(KEY_HELP_APP_ENABLED, enabled).commit()
             }
+            val handleToggleAdbApp: (Boolean) -> Unit = { enabled ->
+                adbAppEnabled = enabled
+                prefs.edit().putBoolean(KEY_ADB_APP_ENABLED, enabled).commit()
+            }
+            val handleOpenAdbTools: () -> Unit = {
+                val returnTab = controlPanelLastTab
+                try {
+                    val intent = Intent(context, com.frostysys.RnaAdbToolsActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    controlPanelTabToOpen = returnTab
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    returnToControlPanelTabOnClose = returnTab
+                    showTvPowerHubDialog = false
+                    showAdbAppScreen = true
+                }
+            }
             val handleToggleAutoKillBg: (Boolean) -> Unit = { enabled ->
                 autoKillBackgroundApps = enabled
                 TvResourceOptimizer.setAutoKillBackgroundEnabled(context, enabled)
@@ -2848,6 +2874,9 @@ fun GoogleTvLauncherScreen(
                 onToggleBrowserAsStandaloneApp = handleToggleBrowserStandalone,
                 helpAppEnabled = helpAppEnabled,
                 onToggleHelpAppEnabled = handleToggleHelpApp,
+                adbAppEnabled = adbAppEnabled,
+                onToggleAdbAppEnabled = handleToggleAdbApp,
+                onOpenAdbTools = handleOpenAdbTools,
                 autoKillBackgroundApps = autoKillBackgroundApps,
                 onToggleAutoKillBackgroundApps = handleToggleAutoKillBg,
                 updateRemindersEnabled = updateRemindersEnabled,
@@ -4064,6 +4093,9 @@ private fun LauncherControlPanelSwitch(
     onToggleBrowserAsStandaloneApp: (Boolean) -> Unit,
     helpAppEnabled: Boolean,
     onToggleHelpAppEnabled: (Boolean) -> Unit,
+    adbAppEnabled: Boolean,
+    onToggleAdbAppEnabled: (Boolean) -> Unit,
+    onOpenAdbTools: () -> Unit,
     autoKillBackgroundApps: Boolean,
     onToggleAutoKillBackgroundApps: (Boolean) -> Unit,
     updateRemindersEnabled: Boolean,
@@ -4129,6 +4161,9 @@ private fun LauncherControlPanelSwitch(
             onToggleBrowserAsStandaloneApp = onToggleBrowserAsStandaloneApp,
             helpAppEnabled = helpAppEnabled,
             onToggleHelpAppEnabled = onToggleHelpAppEnabled,
+            adbAppEnabled = adbAppEnabled,
+            onToggleAdbAppEnabled = onToggleAdbAppEnabled,
+            onOpenAdbTools = onOpenAdbTools,
             autoKillBackgroundApps = autoKillBackgroundApps,
             onToggleAutoKillBackgroundApps = onToggleAutoKillBackgroundApps,
             updateRemindersEnabled = updateRemindersEnabled,
@@ -4208,6 +4243,9 @@ private fun LauncherControlPanelSwitch(
             onToggleBrowserAsStandaloneApp = onToggleBrowserAsStandaloneApp,
             helpAppEnabled = helpAppEnabled,
             onToggleHelpAppEnabled = onToggleHelpAppEnabled,
+            adbAppEnabled = adbAppEnabled,
+            onToggleAdbAppEnabled = onToggleAdbAppEnabled,
+            onOpenAdbTools = onOpenAdbTools,
             autoKillBackgroundApps = autoKillBackgroundApps,
             onToggleAutoKillBackgroundApps = onToggleAutoKillBackgroundApps,
             updateRemindersEnabled = updateRemindersEnabled,
@@ -7458,6 +7496,9 @@ private fun TvPowerHubDialog(
     onToggleBrowserAsStandaloneApp: (Boolean) -> Unit = {},
     helpAppEnabled: Boolean = true,
     onToggleHelpAppEnabled: (Boolean) -> Unit = {},
+    adbAppEnabled: Boolean = true,
+    onToggleAdbAppEnabled: (Boolean) -> Unit = {},
+    onOpenAdbTools: () -> Unit = {},
     autoKillBackgroundApps: Boolean = true,
     onToggleAutoKillBackgroundApps: (Boolean) -> Unit = {},
     updateRemindersEnabled: Boolean = true,
@@ -7578,285 +7619,212 @@ private fun TvPowerHubDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            selectedTab.accent.copy(alpha = 0.22f),
-                            Color(0xF50B0E17),
-                            Color(0xFC07090F)
-                        ),
-                        radius = 1500f
-                    )
-                )
+                .background(Color(0xE005070D))
                 .testTag("tv_rna_settings_dialog"),
             contentAlignment = Alignment.Center
         ) {
-            Row(
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xF80C101B),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 36.dp, vertical = 26.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp)
+                    .fillMaxWidth(0.92f)
+                    .fillMaxHeight(0.88f)
             ) {
-                // LEFT SIDEBAR (Matches Edit Profile Dialog Architecture + X Close Button in Sidebar)
-                Card(
-                    shape = RoundedCornerShape(30.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xEB111624)),
-                    border = BorderStroke(1.5.dp, selectedTab.accent.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .width(292.dp)
-                        .fillMaxHeight()
-                ) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    // LEFT NAVIGATION RAIL (Minimal Obsidian Rail)
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .width(236.dp)
+                            .fillMaxHeight()
+                            .background(Color(0xFF080B13))
+                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Top Identity Card in Sidebar + Compact Top 'X' Close Button right next to "Control Panel"
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(
-                                            selectedTab.accent.copy(alpha = 0.24f),
-                                            VioletSecondary.copy(alpha = 0.14f)
-                                        )
-                                    )
-                                )
-                                .padding(horizontal = 12.dp, vertical = 12.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = selectedTab.accent.copy(alpha = 0.25f),
-                                border = BorderStroke(1.5.dp, selectedTab.accent),
-                                modifier = Modifier.size(40.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            // Clean Header + Compact Circular Close Button
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Tune,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Control Panel",
                                     color = Color.White,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 16.5.sp,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = selectedTab.title,
-                                    color = selectedTab.accent,
+                                    fontFamily = DisplayFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
+                                    fontSize = 18.sp,
                                     maxLines = 1
                                 )
-                            }
 
-                            // Compact focusable 'X' button right beside Control Panel title
-                            var closeFocused by remember { mutableStateOf(false) }
-                            val closeScale by animateFloatPerf(
-                                targetValue = if (closeFocused && !TvPerformanceMode.animationsDisabled) 1.12f else 1f,
-                                label = "cp_top_close_scale"
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = if (closeFocused) CoralAccent else Color(0xFF221A28),
-                                border = BorderStroke(
-                                    width = if (closeFocused) 2.dp else 1.2.dp,
-                                    color = if (closeFocused) Color.White else CoralAccent.copy(alpha = 0.7f)
-                                ),
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .graphicsLayer {
-                                        scaleX = closeScale
-                                        scaleY = closeScale
-                                    }
-                                    .onFocusChanged { closeFocused = it.isFocused }
-                                    .clickable { onDismiss() }
-                                    .testTag("power_hub_close_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Close Control Panel",
-                                        tint = if (closeFocused) Color(0xFF0B0E17) else CoralAccent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Sidebar Category Tabs (Roomy & Uncluttered without bottom Close button)
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            ControlPanelTab.entries.forEach { tab ->
-                                var tabFocused by remember { mutableStateOf(false) }
-                                val isSelected = selectedTab == tab
-                                val scale by animateFloatPerf(
-                                    targetValue = if (tabFocused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
-                                    label = "cp_tab_scale_${tab.name}"
-                                )
+                                var closeFocused by remember { mutableStateOf(false) }
                                 Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = when {
-                                        tabFocused -> tab.accent
-                                        isSelected -> tab.accent.copy(alpha = 0.22f)
-                                        else -> Color(0xFF171D2E)
-                                    },
+                                    shape = CircleShape,
+                                    color = if (closeFocused) Color.White else Color(0xFF151B2B),
                                     border = BorderStroke(
-                                        width = if (tabFocused || isSelected) 2.dp else 1.dp,
-                                        color = when {
-                                            tabFocused -> Color.White
-                                            isSelected -> tab.accent
-                                            else -> Color(0x26FFFFFF)
-                                        }
+                                        width = if (closeFocused) 2.dp else 1.dp,
+                                        color = if (closeFocused) Color.White else Color.White.copy(alpha = 0.10f)
                                     ),
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(54.dp)
-                                        .then(
-                                            if (tab == initialTab) Modifier.focusRequester(initialTabFocusRequester)
-                                            else Modifier
-                                        )
-                                        .graphicsLayer {
-                                            scaleX = scale
-                                            scaleY = scale
-                                        }
-                                        .onFocusChanged { tabFocused = it.isFocused }
-                                        .clickable {
-                                            selectedTab = tab
-                                            onTabChanged(tab)
-                                        }
-                                        .testTag("control_panel_tab_${tab.name.lowercase()}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(11.dp),
-                                            color = if (tabFocused) Color(0x280B0E17) else tab.accent.copy(alpha = 0.20f),
-                                            modifier = Modifier.size(34.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = tab.icon,
-                                                    contentDescription = null,
-                                                    tint = if (tabFocused) Color(0xFF0B0E17) else tab.accent,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = tab.title,
-                                                color = if (tabFocused) Color(0xFF0B0E17) else Color.White,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 13.sp,
-                                                maxLines = 1
-                                            )
-                                            Text(
-                                                text = tab.badge,
-                                                color = if (tabFocused) Color(0xCC0B0E17) else Color(0xFF9AA3BC),
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 10.sp,
-                                                maxLines = 1
-                                            )
-                                        }
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Default.ChevronRight,
-                                                contentDescription = null,
-                                                tint = if (tabFocused) Color(0xFF0B0E17) else tab.accent,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // RIGHT CONTENT AREA (Material 3 Expressive Tonal Spot Panel)
-                Card(
-                    shape = RoundedCornerShape(30.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xEB111624)),
-                    border = BorderStroke(1.5.dp, Color(0x28FFFFFF)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 28.dp, vertical = 24.dp)
-                    ) {
-                        // Content Header Banner
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = selectedTab.accent.copy(alpha = 0.20f),
-                                    border = BorderStroke(1.5.dp, selectedTab.accent),
-                                    modifier = Modifier.size(48.dp)
+                                        .size(34.dp)
+                                        .onFocusChanged { closeFocused = it.isFocused }
+                                        .clickable { onDismiss() }
+                                        .testTag("power_hub_close_button")
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            imageVector = selectedTab.icon,
-                                            contentDescription = null,
-                                            tint = selectedTab.accent,
-                                            modifier = Modifier.size(24.dp)
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Close Control Panel",
+                                            tint = if (closeFocused) Color(0xFF080B13) else Color(0xFFCBD5E1),
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 }
-                                Column {
-                                    Text(
-                                        text = selectedTab.title,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 24.sp
-                                    )
-                                    Text(
-                                        text = selectedTab.badge,
-                                        color = selectedTab.accent,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
-                                    )
+                            }
+
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+
+                            // Clean Pill Navigation Tabs (No noisy subtext)
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                ControlPanelTab.entries.forEach { tab ->
+                                    var tabFocused by remember { mutableStateOf(false) }
+                                    val isSelected = selectedTab == tab
+                                    Surface(
+                                        shape = RoundedCornerShape(13.dp),
+                                        color = when {
+                                            tabFocused -> Color.White
+                                            isSelected -> Color.White.copy(alpha = 0.08f)
+                                            else -> Color.Transparent
+                                        },
+                                        border = if (tabFocused) {
+                                            BorderStroke(2.dp, Color.White)
+                                        } else {
+                                            null
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .then(
+                                                if (tab == initialTab) Modifier.focusRequester(initialTabFocusRequester)
+                                                else Modifier
+                                            )
+                                            .onFocusChanged { tabFocused = it.isFocused }
+                                            .clickable {
+                                                selectedTab = tab
+                                                onTabChanged(tab)
+                                            }
+                                            .testTag("control_panel_tab_${tab.name.lowercase()}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(3.dp)
+                                                    .height(20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        when {
+                                                            tabFocused -> Color(0xFF080B13)
+                                                            isSelected -> tab.accent
+                                                            else -> Color.Transparent
+                                                        }
+                                                    )
+                                            )
+                                            Icon(
+                                                imageVector = tab.icon,
+                                                contentDescription = null,
+                                                tint = when {
+                                                    tabFocused -> Color(0xFF080B13)
+                                                    isSelected -> tab.accent
+                                                    else -> Color(0xFF64748B)
+                                                },
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                            Text(
+                                                text = tab.title,
+                                                color = when {
+                                                    tabFocused -> Color(0xFF080B13)
+                                                    isSelected -> Color.White
+                                                    else -> Color(0xFF94A3B8)
+                                                },
+                                                fontFamily = BodyFontFamily,
+                                                fontWeight = if (isSelected || tabFocused) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(20.dp))
+                        // Quiet Footer Version Stamp
+                        Text(
+                            text = "RNA. TV  v${com.frostysys.BuildConfig.VERSION_NAME}",
+                            color = Color(0xFF475569),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
+
+                    // Hairline Vertical Divider
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(Color.White.copy(alpha = 0.07f))
+                    )
+
+                    // RIGHT CONTENT PANE (Spacious, Clean, Modern)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(horizontal = 30.dp, vertical = 22.dp)
+                    ) {
+                        // Minimal Section Title Header
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(selectedTab.accent)
+                            )
+                            Text(
+                                text = selectedTab.title,
+                                color = Color.White,
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 21.sp
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                        Spacer(modifier = Modifier.height(16.dp))
 
                         // Animated Tab Body
                         PerfAnimatedContent(
                             targetState = selectedTab,
                             transitionSpec = {
-                                fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(150))
+                                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(120))
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -7867,7 +7835,7 @@ private fun TvPowerHubDialog(
                                 ControlPanelTab.HOME_LAYOUT -> {
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                         contentPadding = PaddingValues(bottom = 16.dp)
                                     ) {
                                         item {
@@ -7876,24 +7844,16 @@ private fun TvPowerHubDialog(
                                                 AppFontManager.getPreviewFontFamily(currentFont)
                                             }
                                             var fontTileFocused by remember { mutableStateOf(false) }
-                                            val fontScale by animateFloatPerf(
-                                                targetValue = if (fontTileFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
-                                                label = "expressive_font_tile_scale"
-                                            )
                                             Surface(
-                                                shape = RoundedCornerShape(24.dp),
-                                                color = if (fontTileFocused) CyanPrimary else Color(0xFF171D2E),
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = if (fontTileFocused) Color.White else Color(0xFF121726),
                                                 border = BorderStroke(
                                                     width = if (fontTileFocused) 2.dp else 1.dp,
-                                                    color = if (fontTileFocused) Color.White else Color(0x28FFFFFF)
+                                                    color = if (fontTileFocused) Color.White else Color.White.copy(alpha = 0.07f)
                                                 ),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(78.dp)
-                                                    .graphicsLayer {
-                                                        scaleX = fontScale
-                                                        scaleY = fontScale
-                                                    }
+                                                    .height(62.dp)
                                                     .onFocusChanged { fontTileFocused = it.isFocused }
                                                     .clickable { showFontPickerDialog = true }
                                                     .testTag("tv_home_settings_font_btn")
@@ -7910,58 +7870,52 @@ private fun TvPowerHubDialog(
                                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                                         modifier = Modifier.weight(1f)
                                                     ) {
-                                                        Surface(
-                                                            shape = RoundedCornerShape(15.dp),
-                                                            color = if (fontTileFocused) Color(0x280B0E17) else CyanPrimary.copy(alpha = 0.22f),
-                                                            modifier = Modifier.size(44.dp)
-                                                        ) {
-                                                            Box(contentAlignment = Alignment.Center) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.TextFields,
-                                                                    contentDescription = null,
-                                                                    tint = if (fontTileFocused) Color(0xFF0B0E17) else CyanPrimary,
-                                                                    modifier = Modifier.size(22.dp)
-                                                                )
-                                                            }
-                                                        }
+                                                        Icon(
+                                                            imageVector = Icons.Default.TextFields,
+                                                            contentDescription = null,
+                                                            tint = if (fontTileFocused) Color(0xFF080B13) else CyanPrimary,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
                                                         Text(
                                                             text = "Font",
-                                                            color = if (fontTileFocused) Color(0xFF0B0E17) else Color.White,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            fontSize = 15.sp,
+                                                            color = if (fontTileFocused) Color(0xFF080B13) else Color.White,
+                                                            fontFamily = BodyFontFamily,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 14.5.sp,
                                                             maxLines = 1
                                                         )
                                                     }
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                     ) {
                                                         Text(
                                                             text = currentFont.displayName,
-                                                            color = if (fontTileFocused) Color(0xFF0B0E17) else CyanPrimary,
+                                                            color = if (fontTileFocused) Color(0xFF080B13) else CyanPrimary,
                                                             fontFamily = currentFontFamily,
                                                             fontWeight = FontWeight.SemiBold,
-                                                            fontSize = 15.sp,
+                                                            fontSize = 14.sp,
                                                             maxLines = 1
                                                         )
                                                         Icon(
                                                             imageVector = Icons.Default.ChevronRight,
                                                             contentDescription = null,
-                                                            tint = if (fontTileFocused) Color(0xFF0B0E17) else Color(0xFF9AA3BC),
-                                                            modifier = Modifier.size(20.dp)
+                                                            tint = if (fontTileFocused) Color(0xFF080B13) else Color(0xFF64748B),
+                                                            modifier = Modifier.size(18.dp)
                                                         )
                                                     }
                                                 }
                                             }
                                         }
+
                                         item {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
                                                 ExpressiveToggleTile(
-                                                    title = "App-Rows",
-                                                    badge = if (singleRowHomeApps) "1 Row Ribbon" else "2 Row Grid",
+                                                    title = "Single Row Apps",
+                                                    badge = if (singleRowHomeApps) "1 Row" else "2 Rows",
                                                     icon = Icons.Default.ViewCarousel,
                                                     checked = singleRowHomeApps,
                                                     accentColor = CyanPrimary,
@@ -7972,7 +7926,7 @@ private fun TvPowerHubDialog(
                                                 )
                                                 ExpressiveToggleTile(
                                                     title = "Recent Apps Row",
-                                                    badge = if (showRecentAppsRow) "Visible" else "Hidden",
+                                                    badge = "",
                                                     icon = Icons.Default.History,
                                                     checked = showRecentAppsRow,
                                                     accentColor = VioletSecondary,
@@ -7987,11 +7941,11 @@ private fun TvPowerHubDialog(
                                         item {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
                                                 ExpressiveToggleTile(
-                                                    title = "Profiles",
-                                                    badge = if (askWhoIsWatchingOnBoot) "Ask on Startup" else "Auto Main Profile",
+                                                    title = "Ask Profile on Boot",
+                                                    badge = "",
                                                     icon = Icons.Default.AccountCircle,
                                                     checked = askWhoIsWatchingOnBoot,
                                                     accentColor = CyanPrimary,
@@ -8001,8 +7955,8 @@ private fun TvPowerHubDialog(
                                                         .testTag("toggle_who_is_watching_boot")
                                                 )
                                                 ExpressiveToggleTile(
-                                                    title = "Startup Splash Screen",
-                                                    badge = if (splashScreenEnabled) "Active" else "Instant Skip",
+                                                    title = "Startup Splash",
+                                                    badge = "",
                                                     icon = Icons.Default.AutoAwesomeMotion,
                                                     checked = splashScreenEnabled,
                                                     accentColor = AmberAccent,
@@ -8015,21 +7969,33 @@ private fun TvPowerHubDialog(
                                         }
 
                                         item {
-                                            ExpressiveToggleTile(
-                                                title = "YouTube",
-                                                badge = if (showYoutubeSearchBar) {
-                                                    "Search Bar Above Apps on Home"
-                                                } else {
-                                                    "Hidden"
-                                                },
-                                                icon = Icons.Default.PlayCircleOutline,
-                                                checked = showYoutubeSearchBar,
-                                                accentColor = Color(0xFFFF3B3B),
-                                                onCheckedChange = onToggleYoutubeSearchBar,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("toggle_youtube_search_bar")
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                ExpressiveToggleTile(
+                                                    title = "YouTube Search Bar",
+                                                    badge = "",
+                                                    icon = Icons.Default.PlayCircleOutline,
+                                                    checked = showYoutubeSearchBar,
+                                                    accentColor = Color(0xFFFF3B3B),
+                                                    onCheckedChange = onToggleYoutubeSearchBar,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_youtube_search_bar")
+                                                )
+                                                ExpressiveToggleTile(
+                                                    title = "Open at Boot",
+                                                    badge = "",
+                                                    icon = Icons.Default.Launch,
+                                                    checked = openRnaAtBootEnabled,
+                                                    accentColor = AmberAccent,
+                                                    onCheckedChange = onToggleOpenRnaAtBoot,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_open_rna_at_boot")
+                                                )
+                                            }
                                         }
 
                                         item {
@@ -8047,11 +8013,7 @@ private fun TvPowerHubDialog(
                                             }
                                             ExpressiveToggleTile(
                                                 title = "Set RNA. TV as Default Launcher",
-                                                badge = if (isDefaultLauncherActive) {
-                                                    "Active • Auto-Intercepts Stock Android TV Launcher"
-                                                } else {
-                                                    "Disabled"
-                                                },
+                                                badge = "",
                                                 icon = Icons.Default.Tv,
                                                 checked = isDefaultLauncherActive,
                                                 accentColor = CyanPrimary,
@@ -8093,9 +8055,8 @@ private fun TvPowerHubDialog(
                                                 title = "Force Replace Stock Launcher (ADB)",
                                                 badge = when {
                                                     isApplyingLauncherAdb -> "Applying..."
-                                                    forceReplaceLauncher -> "ADB Active"
-                                                    adbReady -> "ADB Ready"
-                                                    else -> "ADB Required"
+                                                    !adbReady -> "ADB Off"
+                                                    else -> ""
                                                 },
                                                 icon = Icons.Default.Android,
                                                 checked = forceReplaceLauncher,
@@ -8134,22 +8095,8 @@ private fun TvPowerHubDialog(
 
                                         item {
                                             ExpressiveToggleTile(
-                                                title = "Open RNA TV at Boot",
-                                                badge = if (openRnaAtBootEnabled) "Enabled" else "Off",
-                                                icon = Icons.Default.Launch,
-                                                checked = openRnaAtBootEnabled,
-                                                accentColor = AmberAccent,
-                                                onCheckedChange = onToggleOpenRnaAtBoot,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("toggle_open_rna_at_boot")
-                                            )
-                                        }
-
-                                        item {
-                                            ExpressiveToggleTile(
-                                                title = "Auto-Back on USB Boot Detection (< 1 Min)",
-                                                badge = "Dismisses system USB popups right after TV boot",
+                                                title = "Auto-Back on USB Boot Popup",
+                                                badge = "",
                                                 icon = Icons.Default.Usb,
                                                 checked = usbBootAutoBackEnabled,
                                                 accentColor = EmeraldSuccess,
@@ -8163,22 +8110,21 @@ private fun TvPowerHubDialog(
                                 }
 
                                 ControlPanelTab.ICON_SHAPES -> {
-                                    // TV-First Visual Icon Shape Studio Grid
                                     Column(
                                         modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                        verticalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
-                                        // Active Shape Showcase Banner (fixed preview container + weighted text so Rectangle never stretches or wraps pill)
+                                        // Clean Compact Active Shape Bar
                                         Surface(
-                                            shape = RoundedCornerShape(24.dp),
-                                            color = Color(0xFF171E31),
-                                            border = BorderStroke(1.5.dp, VioletSecondary.copy(alpha = 0.55f)),
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = Color(0xFF121726),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                                                    .padding(horizontal = 18.dp, vertical = 12.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
@@ -8192,89 +8138,66 @@ private fun TvPowerHubDialog(
                                                     }
                                                     Box(
                                                         contentAlignment = Alignment.Center,
-                                                        modifier = Modifier.size(width = 66.dp, height = 48.dp)
+                                                        modifier = Modifier.size(width = 58.dp, height = 40.dp)
                                                     ) {
                                                         Surface(
                                                             shape = activeShapePreview,
-                                                            color = VioletSecondary.copy(alpha = 0.28f),
-                                                            border = BorderStroke(2.dp, CyanPrimary),
+                                                            color = VioletSecondary.copy(alpha = 0.22f),
+                                                            border = BorderStroke(1.5.dp, CyanPrimary),
                                                             modifier = if (selectedAppIconShape.isWideBanner) {
-                                                                Modifier.size(width = 64.dp, height = 40.dp)
+                                                                Modifier.size(width = 56.dp, height = 34.dp)
                                                             } else {
-                                                                Modifier.size(46.dp)
+                                                                Modifier.size(38.dp)
                                                             }
                                                         ) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .fillMaxSize()
-                                                                    .background(
-                                                                        Brush.linearGradient(
-                                                                            listOf(
-                                                                                CyanPrimary.copy(alpha = 0.45f),
-                                                                                VioletSecondary.copy(alpha = 0.45f)
-                                                                            )
-                                                                        )
-                                                                    ),
-                                                                contentAlignment = Alignment.Center
-                                                            ) {
+                                                            Box(contentAlignment = Alignment.Center) {
                                                                 Icon(
                                                                     imageVector = Icons.Default.Apps,
                                                                     contentDescription = null,
                                                                     tint = Color.White,
-                                                                    modifier = Modifier.size(20.dp)
+                                                                    modifier = Modifier.size(18.dp)
                                                                 )
                                                             }
                                                         }
                                                     }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "Current Profile Shape: ${selectedAppIconShape.label}",
-                                                            color = Color.White,
-                                                            fontWeight = FontWeight.Black,
-                                                            fontSize = 16.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "Saved automatically for the current user profile",
-                                                            color = CyanPrimary,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            fontSize = 11.5.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = selectedAppIconShape.label,
+                                                        color = Color.White,
+                                                        fontFamily = DisplayFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 16.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
-
-                                                Spacer(modifier = Modifier.width(12.dp))
 
                                                 Surface(
                                                     shape = RoundedCornerShape(50),
-                                                    color = VioletSecondary.copy(alpha = 0.22f),
-                                                    border = BorderStroke(1.dp, VioletSecondary)
+                                                    color = VioletSecondary.copy(alpha = 0.16f)
                                                 ) {
                                                     Text(
                                                         text = "${TvAppIconShape.entries.size} Shapes",
-                                                        color = Color.White,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        fontSize = 12.sp,
+                                                        color = VioletSecondary,
+                                                        fontFamily = MonoFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 11.sp,
                                                         maxLines = 1,
                                                         softWrap = false,
-                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                                     )
                                                 }
                                             }
                                         }
 
-                                        // 4-Column TV Visual Shape Grid
+                                        // 4-Column Minimal Visual Shape Grid
                                         LazyVerticalGrid(
                                             columns = GridCells.Fixed(4),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxWidth()
                                                 .testTag("tv_settings_app_icon_shapes_row"),
-                                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             contentPadding = PaddingValues(bottom = 12.dp)
                                         ) {
                                             itemsIndexed(
@@ -8284,7 +8207,7 @@ private fun TvPowerHubDialog(
                                                 val isSel = selectedAppIconShape == shapeOpt
                                                 var shapeFocused by remember { mutableStateOf(false) }
                                                 val tileScale by animateFloatPerf(
-                                                    targetValue = if (shapeFocused && !TvPerformanceMode.animationsDisabled) 1.05f else 1f,
+                                                    targetValue = if (shapeFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
                                                     label = "shape_tile_scale_${shapeOpt.id}"
                                                 )
                                                 val previewShape = remember(shapeOpt) {
@@ -8292,23 +8215,23 @@ private fun TvPowerHubDialog(
                                                 }
 
                                                 Surface(
-                                                    shape = RoundedCornerShape(22.dp),
+                                                    shape = RoundedCornerShape(16.dp),
                                                     color = when {
-                                                        shapeFocused -> VioletSecondary
-                                                        isSel -> VioletSecondary.copy(alpha = 0.24f)
-                                                        else -> Color(0xFF171D2E)
+                                                        shapeFocused -> Color.White
+                                                        isSel -> VioletSecondary.copy(alpha = 0.16f)
+                                                        else -> Color(0xFF121726)
                                                     },
                                                     border = BorderStroke(
-                                                        width = if (shapeFocused || isSel) 2.dp else 1.dp,
+                                                        width = if (shapeFocused) 2.dp else 1.dp,
                                                         color = when {
                                                             shapeFocused -> Color.White
-                                                            isSel -> CyanPrimary
-                                                            else -> Color(0x28FFFFFF)
+                                                            isSel -> VioletSecondary.copy(alpha = 0.7f)
+                                                            else -> Color.White.copy(alpha = 0.07f)
                                                         }
                                                     ),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .height(112.dp)
+                                                        .height(102.dp)
                                                         .graphicsLayer {
                                                             scaleX = tileScale
                                                             scaleY = tileScale
@@ -8329,27 +8252,29 @@ private fun TvPowerHubDialog(
                                                     Column(
                                                         modifier = Modifier
                                                             .fillMaxSize()
-                                                            .padding(12.dp),
+                                                            .padding(10.dp),
                                                         horizontalAlignment = Alignment.CenterHorizontally,
                                                         verticalArrangement = Arrangement.Center
                                                     ) {
                                                         Surface(
                                                             shape = previewShape,
-                                                            color = if (shapeFocused) {
-                                                                Color(0xFF0B0E17)
-                                                            } else if (isSel) {
-                                                                CyanPrimary.copy(alpha = 0.30f)
-                                                            } else {
-                                                                Color(0xFF252E48)
+                                                            color = when {
+                                                                shapeFocused -> Color(0xFF0E1424)
+                                                                isSel -> VioletSecondary.copy(alpha = 0.30f)
+                                                                else -> Color(0xFF1E2538)
                                                             },
                                                             border = BorderStroke(
                                                                 1.5.dp,
-                                                                if (shapeFocused) Color.White else if (isSel) CyanPrimary else VioletSecondary.copy(alpha = 0.7f)
+                                                                when {
+                                                                    shapeFocused -> Color(0xFF0E1424)
+                                                                    isSel -> VioletSecondary
+                                                                    else -> Color.White.copy(alpha = 0.18f)
+                                                                }
                                                             ),
                                                             modifier = if (shapeOpt.isWideBanner) {
-                                                                Modifier.size(width = 68.dp, height = 38.dp)
+                                                                Modifier.size(width = 62.dp, height = 34.dp)
                                                             } else {
-                                                                Modifier.size(44.dp)
+                                                                Modifier.size(40.dp)
                                                             }
                                                         ) {
                                                             Box(contentAlignment = Alignment.Center) {
@@ -8357,8 +8282,8 @@ private fun TvPowerHubDialog(
                                                                     Icon(
                                                                         imageVector = Icons.Default.Check,
                                                                         contentDescription = null,
-                                                                        tint = if (shapeFocused) CyanPrimary else Color.White,
-                                                                        modifier = Modifier.size(18.dp)
+                                                                        tint = Color.White,
+                                                                        modifier = Modifier.size(16.dp)
                                                                     )
                                                                 }
                                                             }
@@ -8366,8 +8291,9 @@ private fun TvPowerHubDialog(
                                                         Spacer(modifier = Modifier.height(8.dp))
                                                         Text(
                                                             text = shapeOpt.label,
-                                                            color = if (shapeFocused) Color(0xFF0B0E17) else Color.White,
-                                                            fontWeight = if (isSel || shapeFocused) FontWeight.Black else FontWeight.Bold,
+                                                            color = if (shapeFocused) Color(0xFF080B13) else Color.White,
+                                                            fontFamily = BodyFontFamily,
+                                                            fontWeight = if (isSel || shapeFocused) FontWeight.Bold else FontWeight.Medium,
                                                             fontSize = 12.sp,
                                                             maxLines = 1
                                                         )
@@ -8381,14 +8307,13 @@ private fun TvPowerHubDialog(
                                 ControlPanelTab.WALLPAPERS_AMBIENT -> {
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                         contentPadding = PaddingValues(bottom = 16.dp)
                                     ) {
-                                        // Live Wallpaper Previews Toggle (OFF by default per user instructions)
                                         item {
                                             ExpressiveToggleTile(
-                                                title = "Play Live Wallpaper Previews in Picker",
-                                                badge = if (liveWallpaperPreviewEnabled) "Live Video Previews ON" else "Static Thumbnails (Default OFF)",
+                                                title = "Live Wallpaper Previews in Picker",
+                                                badge = "",
                                                 icon = Icons.Default.PlayCircleOutline,
                                                 checked = liveWallpaperPreviewEnabled,
                                                 accentColor = EmeraldSuccess,
@@ -8399,18 +8324,17 @@ private fun TvPowerHubDialog(
                                             )
                                         }
 
-                                        // Live Wallpaper Playback Resolution
                                         item {
                                             Surface(
-                                                shape = RoundedCornerShape(24.dp),
-                                                color = Color(0xFF171D2E),
-                                                border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.4f)),
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = Color(0xFF121726),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(18.dp),
+                                                        .padding(16.dp),
                                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     Row(
@@ -8426,44 +8350,50 @@ private fun TvPowerHubDialog(
                                                                 imageVector = Icons.Default.HighQuality,
                                                                 contentDescription = null,
                                                                 tint = EmeraldSuccess,
-                                                                modifier = Modifier.size(22.dp)
+                                                                modifier = Modifier.size(20.dp)
                                                             )
                                                             Text(
                                                                 text = "Live Wallpaper Resolution",
                                                                 color = Color.White,
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                fontSize = 16.sp
+                                                                fontFamily = BodyFontFamily,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                fontSize = 14.5.sp
                                                             )
                                                         }
                                                         Text(
                                                             text = liveWallpaperResolution.label,
                                                             color = EmeraldSuccess,
-                                                            fontWeight = FontWeight.Black,
-                                                            fontSize = 13.sp
+                                                            fontFamily = MonoFontFamily,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 12.sp
                                                         )
                                                     }
 
                                                     Row(
                                                         modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                     ) {
                                                         LiveWallpaperResolution.entries.forEach { resOpt ->
                                                             val isResSel = liveWallpaperResolution == resOpt
                                                             var resFocused by remember { mutableStateOf(false) }
                                                             Surface(
-                                                                shape = RoundedCornerShape(16.dp),
+                                                                shape = RoundedCornerShape(12.dp),
                                                                 color = when {
-                                                                    resFocused -> EmeraldSuccess
-                                                                    isResSel -> EmeraldSuccess.copy(alpha = 0.24f)
-                                                                    else -> Color(0xFF1E263C)
+                                                                    resFocused -> Color.White
+                                                                    isResSel -> EmeraldSuccess.copy(alpha = 0.18f)
+                                                                    else -> Color(0xFF1A2133)
                                                                 },
                                                                 border = BorderStroke(
-                                                                    width = if (resFocused || isResSel) 2.dp else 1.dp,
-                                                                    color = if (resFocused) Color.White else if (isResSel) EmeraldSuccess else Color(0x28FFFFFF)
+                                                                    width = if (resFocused) 2.dp else 1.dp,
+                                                                    color = when {
+                                                                        resFocused -> Color.White
+                                                                        isResSel -> EmeraldSuccess.copy(alpha = 0.65f)
+                                                                        else -> Color.White.copy(alpha = 0.06f)
+                                                                    }
                                                                 ),
                                                                 modifier = Modifier
                                                                     .weight(1f)
-                                                                    .height(48.dp)
+                                                                    .height(42.dp)
                                                                     .onFocusChanged { resFocused = it.isFocused }
                                                                     .focusable()
                                                                     .onKeyEvent { event ->
@@ -8480,8 +8410,9 @@ private fun TvPowerHubDialog(
                                                                 Box(contentAlignment = Alignment.Center) {
                                                                     Text(
                                                                         text = resOpt.label,
-                                                                        color = if (resFocused) Color(0xFF0B0E17) else Color.White,
-                                                                        fontWeight = FontWeight.ExtraBold,
+                                                                        color = if (resFocused) Color(0xFF080B13) else if (isResSel) EmeraldSuccess else Color(0xFFCBD5E1),
+                                                                        fontFamily = BodyFontFamily,
+                                                                        fontWeight = FontWeight.Bold,
                                                                         fontSize = 12.sp
                                                                     )
                                                                 }
@@ -8492,18 +8423,17 @@ private fun TvPowerHubDialog(
                                             }
                                         }
 
-                                        // 4K Ambient Idle Timer
                                         item {
                                             Surface(
-                                                shape = RoundedCornerShape(24.dp),
-                                                color = Color(0xFF171D2E),
-                                                border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.4f)),
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = Color(0xFF121726),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(18.dp),
+                                                        .padding(16.dp),
                                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     Row(
@@ -8519,20 +8449,22 @@ private fun TvPowerHubDialog(
                                                                 imageVector = Icons.Default.Tv,
                                                                 contentDescription = null,
                                                                 tint = CyanPrimary,
-                                                                modifier = Modifier.size(22.dp)
+                                                                modifier = Modifier.size(20.dp)
                                                             )
                                                             Text(
-                                                                text = "4K Ambient Idle Timer",
+                                                                text = "Ambient Idle Timer",
                                                                 color = Color.White,
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                fontSize = 16.sp
+                                                                fontFamily = BodyFontFamily,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                fontSize = 14.5.sp
                                                             )
                                                         }
                                                         Text(
                                                             text = if (ambientIdleMinutes == 0) "Off" else "${ambientIdleMinutes}m",
                                                             color = CyanPrimary,
-                                                            fontWeight = FontWeight.Black,
-                                                            fontSize = 13.sp
+                                                            fontFamily = MonoFontFamily,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 12.sp
                                                         )
                                                     }
 
@@ -8547,18 +8479,22 @@ private fun TvPowerHubDialog(
                                                             val isSel = ambientIdleMinutes == mins
                                                             var chipFocused by remember { mutableStateOf(false) }
                                                             Surface(
-                                                                shape = RoundedCornerShape(14.dp),
+                                                                shape = RoundedCornerShape(11.dp),
                                                                 color = when {
-                                                                    chipFocused -> CyanPrimary
-                                                                    isSel -> CyanPrimary.copy(alpha = 0.25f)
-                                                                    else -> Color(0xFF1E263C)
+                                                                    chipFocused -> Color.White
+                                                                    isSel -> CyanPrimary.copy(alpha = 0.18f)
+                                                                    else -> Color(0xFF1A2133)
                                                                 },
                                                                 border = BorderStroke(
-                                                                    width = if (chipFocused || isSel) 2.dp else 1.dp,
-                                                                    color = if (chipFocused) Color.White else if (isSel) CyanPrimary else Color(0x28FFFFFF)
+                                                                    width = if (chipFocused) 2.dp else 1.dp,
+                                                                    color = when {
+                                                                        chipFocused -> Color.White
+                                                                        isSel -> CyanPrimary.copy(alpha = 0.65f)
+                                                                        else -> Color.White.copy(alpha = 0.06f)
+                                                                    }
                                                                 ),
                                                                 modifier = Modifier
-                                                                    .height(42.dp)
+                                                                    .height(38.dp)
                                                                     .onFocusChanged { chipFocused = it.isFocused }
                                                                     .focusable()
                                                                     .onKeyEvent { event ->
@@ -8573,13 +8509,14 @@ private fun TvPowerHubDialog(
                                                                     .testTag("ambient_idle_chip_$mins")
                                                             ) {
                                                                 Box(
-                                                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                                                    modifier = Modifier.padding(horizontal = 14.dp),
                                                                     contentAlignment = Alignment.Center
                                                                 ) {
                                                                     Text(
                                                                         text = if (mins == 0) "Off" else "${mins}m",
-                                                                        color = if (chipFocused) Color(0xFF0B0E17) else Color.White,
-                                                                        fontWeight = FontWeight.ExtraBold,
+                                                                        color = if (chipFocused) Color(0xFF080B13) else if (isSel) CyanPrimary else Color(0xFFCBD5E1),
+                                                                        fontFamily = BodyFontFamily,
+                                                                        fontWeight = FontWeight.Bold,
                                                                         fontSize = 12.sp
                                                                     )
                                                                 }
@@ -8590,22 +8527,20 @@ private fun TvPowerHubDialog(
                                             }
                                         }
 
-                                        // Night Eye-Care Warmth & Sleep Timer Row
                                         item {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
-                                                // Eye-Care Warmth Card
                                                 Surface(
-                                                    shape = RoundedCornerShape(24.dp),
-                                                    color = Color(0xFF171D2E),
-                                                    border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.4f)),
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = Color(0xFF121726),
+                                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
                                                     modifier = Modifier.weight(1f)
                                                 ) {
                                                     Column(
-                                                        modifier = Modifier.padding(18.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                                        modifier = Modifier.padding(16.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                                     ) {
                                                         Row(
                                                             modifier = Modifier.fillMaxWidth(),
@@ -8615,35 +8550,41 @@ private fun TvPowerHubDialog(
                                                             Text(
                                                                 text = "Night Warmth",
                                                                 color = Color.White,
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                fontSize = 15.sp
+                                                                fontFamily = BodyFontFamily,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                fontSize = 14.sp
                                                             )
                                                             Text(
                                                                 text = if (nightWarmthIntensity <= 0.01f) "Off" else "${(nightWarmthIntensity * 100).toInt()}%",
                                                                 color = AmberAccent,
-                                                                fontWeight = FontWeight.Black,
-                                                                fontSize = 13.sp
+                                                                fontFamily = MonoFontFamily,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 12.sp
                                                             )
                                                         }
                                                         val warmthPresets = listOf(0f to "Off", 0.25f to "25%", 0.5f to "50%", 0.75f to "75%")
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                             warmthPresets.forEach { (level, label) ->
                                                                 val isSel = kotlin.math.abs(nightWarmthIntensity - level) < 0.08f
                                                                 var wFocused by remember { mutableStateOf(false) }
                                                                 Surface(
-                                                                    shape = RoundedCornerShape(12.dp),
+                                                                    shape = RoundedCornerShape(10.dp),
                                                                     color = when {
-                                                                        wFocused -> AmberAccent
-                                                                        isSel -> AmberAccent.copy(alpha = 0.25f)
-                                                                        else -> Color(0xFF1E263C)
+                                                                        wFocused -> Color.White
+                                                                        isSel -> AmberAccent.copy(alpha = 0.18f)
+                                                                        else -> Color(0xFF1A2133)
                                                                     },
                                                                     border = BorderStroke(
                                                                         1.dp,
-                                                                        if (wFocused) Color.White else if (isSel) AmberAccent else Color(0x28FFFFFF)
+                                                                        when {
+                                                                            wFocused -> Color.White
+                                                                            isSel -> AmberAccent.copy(alpha = 0.65f)
+                                                                            else -> Color.White.copy(alpha = 0.06f)
+                                                                        }
                                                                     ),
                                                                     modifier = Modifier
                                                                         .weight(1f)
-                                                                        .height(38.dp)
+                                                                        .height(36.dp)
                                                                         .onFocusChanged { wFocused = it.isFocused }
                                                                         .focusable()
                                                                         .onKeyEvent { event ->
@@ -8659,7 +8600,7 @@ private fun TvPowerHubDialog(
                                                                     Box(contentAlignment = Alignment.Center) {
                                                                         Text(
                                                                             text = label,
-                                                                            color = if (wFocused) Color(0xFF0B0E17) else Color.White,
+                                                                            color = if (wFocused) Color(0xFF080B13) else if (isSel) AmberAccent else Color(0xFFCBD5E1),
                                                                             fontWeight = FontWeight.Bold,
                                                                             fontSize = 11.sp
                                                                         )
@@ -8670,16 +8611,15 @@ private fun TvPowerHubDialog(
                                                     }
                                                 }
 
-                                                // Sleep Timer Card
                                                 Surface(
-                                                    shape = RoundedCornerShape(24.dp),
-                                                    color = Color(0xFF171D2E),
-                                                    border = BorderStroke(1.dp, VioletSecondary.copy(alpha = 0.4f)),
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = Color(0xFF121726),
+                                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
                                                     modifier = Modifier.weight(1f)
                                                 ) {
                                                     Column(
-                                                        modifier = Modifier.padding(18.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                                        modifier = Modifier.padding(16.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                                     ) {
                                                         Row(
                                                             modifier = Modifier.fillMaxWidth(),
@@ -8689,37 +8629,43 @@ private fun TvPowerHubDialog(
                                                             Text(
                                                                 text = "Sleep Timer",
                                                                 color = Color.White,
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                fontSize = 15.sp
+                                                                fontFamily = BodyFontFamily,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                fontSize = 14.sp
                                                             )
                                                             Text(
-                                                                text = if (sleepTimerRemainingSeconds > 0) "${sleepTimerRemainingSeconds / 60}m left" else "Off",
+                                                                text = if (sleepTimerRemainingSeconds > 0) "${sleepTimerRemainingSeconds / 60}m" else "Off",
                                                                 color = VioletSecondary,
-                                                                fontWeight = FontWeight.Black,
-                                                                fontSize = 13.sp
+                                                                fontFamily = MonoFontFamily,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 12.sp
                                                             )
                                                         }
                                                         val sleepPresets = listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "60m")
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                             sleepPresets.forEach { (mins, label) ->
                                                                 val activeMins = sleepTimerRemainingSeconds / 60
                                                                 val isSel = (mins == 0 && sleepTimerRemainingSeconds == 0) ||
                                                                     (mins > 0 && activeMins in (mins - 5)..mins)
                                                                 var sFocused by remember { mutableStateOf(false) }
                                                                 Surface(
-                                                                    shape = RoundedCornerShape(12.dp),
+                                                                    shape = RoundedCornerShape(10.dp),
                                                                     color = when {
-                                                                        sFocused -> VioletSecondary
-                                                                        isSel -> VioletSecondary.copy(alpha = 0.25f)
-                                                                        else -> Color(0xFF1E263C)
+                                                                        sFocused -> Color.White
+                                                                        isSel -> VioletSecondary.copy(alpha = 0.18f)
+                                                                        else -> Color(0xFF1A2133)
                                                                     },
                                                                     border = BorderStroke(
                                                                         1.dp,
-                                                                        if (sFocused) Color.White else if (isSel) VioletSecondary else Color(0x28FFFFFF)
+                                                                        when {
+                                                                            sFocused -> Color.White
+                                                                            isSel -> VioletSecondary.copy(alpha = 0.65f)
+                                                                            else -> Color.White.copy(alpha = 0.06f)
+                                                                        }
                                                                     ),
                                                                     modifier = Modifier
                                                                         .weight(1f)
-                                                                        .height(38.dp)
+                                                                        .height(36.dp)
                                                                         .onFocusChanged { sFocused = it.isFocused }
                                                                         .focusable()
                                                                         .onKeyEvent { event ->
@@ -8735,7 +8681,7 @@ private fun TvPowerHubDialog(
                                                                     Box(contentAlignment = Alignment.Center) {
                                                                         Text(
                                                                             text = label,
-                                                                            color = if (sFocused) Color(0xFF0B0E17) else Color.White,
+                                                                            color = if (sFocused) Color(0xFF080B13) else if (isSel) VioletSecondary else Color(0xFFCBD5E1),
                                                                             fontWeight = FontWeight.Bold,
                                                                             fontSize = 11.sp
                                                                         )
@@ -8753,16 +8699,16 @@ private fun TvPowerHubDialog(
                                 ControlPanelTab.AI_SYSTEM -> {
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                         contentPadding = PaddingValues(bottom = 16.dp)
                                     ) {
-                                        // ── SECTION 1: SYSTEM SETTINGS (FIRST) ──
                                         item {
                                             Text(
-                                                text = "SYSTEM & PERFORMANCE",
-                                                color = EmeraldSuccess,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.ExtraBold,
+                                                text = "SYSTEM",
+                                                color = Color(0xFF64748B),
+                                                fontFamily = MonoFontFamily,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
                                                 letterSpacing = 1.sp
                                             )
                                         }
@@ -8770,11 +8716,11 @@ private fun TvPowerHubDialog(
                                         item {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
                                                 ExpressiveToggleTile(
-                                                    title = "Performance",
-                                                    badge = if (performanceModeEnabled) "No Animations" else "Standard",
+                                                    title = "Performance Mode",
+                                                    badge = "",
                                                     icon = Icons.Default.Speed,
                                                     checked = performanceModeEnabled,
                                                     accentColor = CyanPrimary,
@@ -8785,7 +8731,7 @@ private fun TvPowerHubDialog(
                                                 )
                                                 ExpressiveToggleTile(
                                                     title = "Ultra Performance",
-                                                    badge = if (ultraModeEnabled) "Ultra UI Active" else "Standard UI",
+                                                    badge = "",
                                                     icon = Icons.Default.Bolt,
                                                     checked = ultraModeEnabled,
                                                     accentColor = EmeraldSuccess,
@@ -8804,31 +8750,26 @@ private fun TvPowerHubDialog(
                                             var ultraLowMem by remember { mutableStateOf(TvPerformanceMode.isUltraLowMemBitmaps) }
 
                                             Surface(
-                                                shape = RoundedCornerShape(22.dp),
-                                                color = Color(0xFF141A2A),
-                                                border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.35f)),
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = Color(0xFF121726),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(14.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                        .padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
                                                     var ultraHeaderFocused by remember { mutableStateOf(false) }
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .background(if (ultraHeaderFocused) Color(0xFF232E47) else Color(0xFF1B2336))
-                                                            .border(
-                                                                width = if (ultraHeaderFocused) 2.dp else 1.dp,
-                                                                color = if (ultraHeaderFocused) Color.White else Color.Transparent,
-                                                                shape = RoundedCornerShape(14.dp)
-                                                            )
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .background(if (ultraHeaderFocused) Color.White else Color(0xFF181F32))
                                                             .onFocusChanged { ultraHeaderFocused = it.isFocused }
                                                             .clickable { showUltraSettings = !showUltraSettings }
-                                                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                            .padding(horizontal = 14.dp, vertical = 11.dp)
                                                             .testTag("control_panel_ultra_settings_btn"),
                                                         horizontalArrangement = Arrangement.SpaceBetween,
                                                         verticalAlignment = Alignment.CenterVertically
@@ -8840,19 +8781,21 @@ private fun TvPowerHubDialog(
                                                             Icon(
                                                                 imageVector = Icons.Default.Tune,
                                                                 contentDescription = "Ultra Settings",
-                                                                tint = EmeraldSuccess,
+                                                                tint = if (ultraHeaderFocused) Color(0xFF080B13) else EmeraldSuccess,
                                                                 modifier = Modifier.size(18.dp)
                                                             )
                                                             Text(
                                                                 text = "Ultra Settings",
-                                                                color = Color.White,
-                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (ultraHeaderFocused) Color(0xFF080B13) else Color.White,
+                                                                fontFamily = BodyFontFamily,
+                                                                fontWeight = FontWeight.SemiBold,
                                                                 fontSize = 14.sp
                                                             )
                                                         }
                                                         Text(
                                                             text = if (showUltraSettings) "Hide" else "Configure",
-                                                            color = EmeraldSuccess,
+                                                            color = if (ultraHeaderFocused) Color(0xFF080B13) else EmeraldSuccess,
+                                                            fontFamily = BodyFontFamily,
                                                             fontWeight = FontWeight.Bold,
                                                             fontSize = 12.sp
                                                         )
@@ -8861,7 +8804,7 @@ private fun TvPowerHubDialog(
                                                     if (showUltraSettings) {
                                                         ExpressiveToggleTile(
                                                             title = "Ultra Optimized Animations",
-                                                            badge = if (ultraAnims) "GPU 90ms ON" else "OFF (Max Speed)",
+                                                            badge = "",
                                                             icon = Icons.Default.AutoAwesome,
                                                             checked = ultraAnims,
                                                             accentColor = EmeraldSuccess,
@@ -8875,7 +8818,7 @@ private fun TvPowerHubDialog(
                                                         )
                                                         ExpressiveToggleTile(
                                                             title = "Pure Solid Backdrop",
-                                                            badge = if (ultraSolidBg) "0 MB Wallpaper RAM" else "Static Wallpaper",
+                                                            badge = "",
                                                             icon = Icons.Default.Wallpaper,
                                                             checked = ultraSolidBg,
                                                             accentColor = CyanPrimary,
@@ -8888,8 +8831,8 @@ private fun TvPowerHubDialog(
                                                                 .testTag("toggle_ultra_solid_backdrop")
                                                         )
                                                         ExpressiveToggleTile(
-                                                            title = "Low-RAM RGB_565 Bitmaps",
-                                                            badge = if (ultraLowMem) "50% Less RAM" else "Full 32-bit",
+                                                            title = "Low-RAM Bitmaps",
+                                                            badge = "",
                                                             icon = Icons.Default.Memory,
                                                             checked = ultraLowMem,
                                                             accentColor = AmberAccent,
@@ -8907,246 +8850,279 @@ private fun TvPowerHubDialog(
                                         }
 
                                         item {
-                                            ExpressiveToggleTile(
-                                                title = "Browser Fast Mode",
-                                                badge = if (browserFastPerformanceMode) "Hardware Turbo" else "Standard",
-                                                icon = Icons.Default.FlashOn,
-                                                checked = browserFastPerformanceMode,
-                                                accentColor = CyanPrimary,
-                                                onCheckedChange = onToggleBrowserFastPerformanceMode,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("toggle_browser_fast_mode")
-                                            )
-                                        }
-
-                                        item {
-                                            ExpressiveToggleTile(
-                                                title = "Browser as Standalone App",
-                                                badge = if (browserAsStandaloneApp) "App Icon (Tab Hidden)" else "Top Bar Tab",
-                                                icon = Icons.Default.Language,
-                                                checked = browserAsStandaloneApp,
-                                                accentColor = CyanPrimary,
-                                                onCheckedChange = onToggleBrowserAsStandaloneApp,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("toggle_browser_standalone_app")
-                                            )
-                                        }
-
-                                        item {
-                                            val adbConnState by RnaAdbEngine.connectionState.collectAsState()
-                                            val adbReady = adbConnState.status == AdbConnectionStatus.CONNECTED
-                                            ExpressiveToggleTile(
-                                                title = "Auto-Kill Closed Apps (ADB)",
-                                                badge = when {
-                                                    autoKillBackgroundApps && adbReady -> "Only Open App + RNA"
-                                                    autoKillBackgroundApps -> "Connect ADB"
-                                                    else -> "Off"
-                                                },
-                                                icon = Icons.Default.CleaningServices,
-                                                checked = autoKillBackgroundApps,
-                                                accentColor = EmeraldSuccess,
-                                                onCheckedChange = { next ->
-                                                    onToggleAutoKillBackgroundApps(next)
-                                                    if (next && adbReady) {
-                                                        scope.launch {
-                                                            TvResourceOptimizer.killUnusedAppsViaAdb(context, activeForegroundPackage = null, trimCaches = false)
-                                                        }
-                                                    } else if (next) {
-                                                        Toast.makeText(context, "Connect ADB Tools to enforce closed-app killing", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("toggle_auto_kill_bg_apps")
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                ExpressiveToggleTile(
+                                                    title = "Browser Fast Mode",
+                                                    badge = "",
+                                                    icon = Icons.Default.FlashOn,
+                                                    checked = browserFastPerformanceMode,
+                                                    accentColor = CyanPrimary,
+                                                    onCheckedChange = onToggleBrowserFastPerformanceMode,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_browser_fast_mode")
+                                                )
+                                                ExpressiveToggleTile(
+                                                    title = "Standalone Browser",
+                                                    badge = "",
+                                                    icon = Icons.Default.Language,
+                                                    checked = browserAsStandaloneApp,
+                                                    accentColor = CyanPrimary,
+                                                    onCheckedChange = onToggleBrowserAsStandaloneApp,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_browser_standalone_app")
+                                                )
+                                            }
                                         }
 
                                         item {
                                             val adbConnState by RnaAdbEngine.connectionState.collectAsState()
                                             val adbReady = adbConnState.status == AdbConnectionStatus.CONNECTED
                                             var isFreeingRam by remember { mutableStateOf(false) }
-                                            ExpressiveFunctionCard(
-                                                title = if (isFreeingRam) "Stopping Closed Apps..." else "Kill Unused Apps & Free RAM (ADB)",
-                                                badge = if (adbReady) "Real ADB Force-Stop" else "ADB Required",
-                                                icon = Icons.Default.Memory,
-                                                accentColor = EmeraldSuccess,
-                                                onClick = {
-                                                    if (!isFreeingRam) {
-                                                        isFreeingRam = true
-                                                        scope.launch {
-                                                            val report = TvResourceOptimizer.killUnusedAppsViaAdb(
-                                                                context = context,
-                                                                activeForegroundPackage = null,
-                                                                trimCaches = true
-                                                            )
-                                                            isFreeingRam = false
-                                                            val msg = if (!report.adbConnected) {
-                                                                "Connect ADB Tools first"
-                                                            } else {
-                                                                val stockTxt = if (report.stockLauncherKilled) " + stock launcher" else ""
-                                                                "Stopped ${report.killedPackageCount} apps$stockTxt • ${report.availableRamMb} MB free"
-                                                            }
-                                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                                        }
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("action_free_tv_ram_now")
-                                            )
-                                        }
-
-                                        item {
-                                            ExpressiveToggleTile(
-                                                title = "Help Guide App",
-                                                badge = if (helpAppEnabled) "Visible in Apps" else "Disabled",
-                                                icon = Icons.Default.HelpOutline,
-                                                checked = helpAppEnabled,
-                                                accentColor = EmeraldSuccess,
-                                                onCheckedChange = onToggleHelpAppEnabled,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("toggle_help_app_enabled")
-                                            )
-                                        }
-
-                                        item {
-                                            ExpressiveToggleTile(
-                                                title = "Update Reminders",
-                                                badge = if (updateRemindersEnabled) "1 -> 2 -> 4 -> 8d" else "Muted",
-                                                icon = Icons.Default.NotificationsActive,
-                                                checked = updateRemindersEnabled,
-                                                accentColor = AmberAccent,
-                                                onCheckedChange = onToggleUpdateReminders,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("toggle_tv_update_reminders")
-                                            )
-                                        }
-
-                                        // Optional Controller over Keyboard IME Toggle in Control Panel
-                                        item {
-                                            ExpressiveToggleTile(
-                                                title = "Use RNA Keyboard IME for Remote & Xbox Buttons",
-                                                badge = if (imeControllerBridgeEnabled) "Optional IME Bridge ON" else "Optional (Default OFF)",
-                                                icon = Icons.Default.Keyboard,
-                                                checked = imeControllerBridgeEnabled,
-                                                accentColor = CyanPrimary,
-                                                onCheckedChange = { next ->
-                                                    imeControllerBridgeEnabled = next
-                                                    RnaKeyLinksRegistry.setControllerOverKeyboardImeEnabled(context, next)
-                                                },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("tv_settings_ime_controller_bridge_row")
-                                            )
-                                        }
-
-                                        // Live Network Speed Test Card + Local IP Underneath
-                                        item {
-                                            Surface(
-                                                shape = RoundedCornerShape(24.dp),
-                                                color = Color(0xFF171D2E),
-                                                border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.4f)),
-                                                modifier = Modifier.fillMaxWidth()
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
-                                                Column(
+                                                ExpressiveToggleTile(
+                                                    title = "Auto-Kill Closed Apps",
+                                                    badge = if (autoKillBackgroundApps && !adbReady) "ADB Off" else "",
+                                                    icon = Icons.Default.CleaningServices,
+                                                    checked = autoKillBackgroundApps,
+                                                    accentColor = EmeraldSuccess,
+                                                    onCheckedChange = { next ->
+                                                        onToggleAutoKillBackgroundApps(next)
+                                                        if (next && adbReady) {
+                                                            scope.launch {
+                                                                TvResourceOptimizer.killUnusedAppsViaAdb(context, activeForegroundPackage = null, trimCaches = false)
+                                                            }
+                                                        } else if (next) {
+                                                            Toast.makeText(context, "Connect ADB Tools first", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
                                                     modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(18.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                        .weight(1f)
+                                                        .testTag("toggle_auto_kill_bg_apps")
+                                                )
+                                                var ramFocused by remember { mutableStateOf(false) }
+                                                Surface(
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = if (ramFocused) Color.White else Color(0xFF121726),
+                                                    border = BorderStroke(
+                                                        width = if (ramFocused) 2.dp else 1.dp,
+                                                        color = if (ramFocused) Color.White else Color.White.copy(alpha = 0.07f)
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(62.dp)
+                                                        .onFocusChanged { ramFocused = it.isFocused }
+                                                        .clickable {
+                                                            if (!isFreeingRam) {
+                                                                isFreeingRam = true
+                                                                scope.launch {
+                                                                    val report = TvResourceOptimizer.killUnusedAppsViaAdb(
+                                                                        context = context,
+                                                                        activeForegroundPackage = null,
+                                                                        trimCaches = true
+                                                                    )
+                                                                    isFreeingRam = false
+                                                                    val msg = if (!report.adbConnected) {
+                                                                        "Connect ADB Tools first"
+                                                                    } else {
+                                                                        val stockTxt = if (report.stockLauncherKilled) " + stock launcher" else ""
+                                                                        "Stopped ${report.killedPackageCount} apps$stockTxt • ${report.availableRamMb} MB free"
+                                                                    }
+                                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                                }
+                                                            }
+                                                        }
+                                                        .testTag("action_free_tv_ram_now")
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Column {
-                                                            Text(
-                                                                text = "4K Streaming Diagnostics",
-                                                                color = Color.White,
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                fontSize = 16.sp
-                                                            )
-                                                            Text(
-                                                                text = when {
-                                                                    isTestingNetwork -> "Testing bandwidth & latency..."
-                                                                    downloadMbps != null -> String.format(
-                                                                        Locale.US,
-                                                                        "%.1f Mbps  •  %d ms Ping",
-                                                                        downloadMbps,
-                                                                        latencyMs ?: 0L
-                                                                    )
-                                                                    else -> "Ready to test internet speed"
-                                                                },
-                                                                color = CyanPrimary,
-                                                                fontWeight = FontWeight.Bold,
-                                                                fontSize = 13.sp
-                                                            )
-                                                        }
-
-                                                        var speedFocused by remember { mutableStateOf(false) }
-                                                        Surface(
-                                                            shape = RoundedCornerShape(16.dp),
-                                                            color = if (speedFocused) CyanPrimary else CyanPrimary.copy(alpha = 0.22f),
-                                                            border = BorderStroke(1.5.dp, if (speedFocused) Color.White else CyanPrimary),
-                                                            modifier = Modifier
-                                                                .height(44.dp)
-                                                                .onFocusChanged { speedFocused = it.isFocused }
-                                                                .clickable { runRealSpeedTest() }
-                                                                .testTag("control_panel_run_speed_test_btn")
-                                                        ) {
-                                                            Box(
-                                                                modifier = Modifier.padding(horizontal = 18.dp),
-                                                                contentAlignment = Alignment.Center
-                                                            ) {
-                                                                Text(
-                                                                    text = if (isTestingNetwork) "Testing..." else "Run Speed Test",
-                                                                    color = if (speedFocused) Color(0xFF0B0E17) else Color.White,
-                                                                    fontWeight = FontWeight.Black,
-                                                                    fontSize = 13.sp
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-
-                                                    HorizontalDivider(color = Color(0x1FFFFFFF))
-
-                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(horizontal = 16.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                        modifier = Modifier.testTag("control_panel_local_ip_row")
+                                                        horizontalArrangement = Arrangement.SpaceBetween
                                                     ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(8.dp)
-                                                                .clip(CircleShape)
-                                                                .background(EmeraldSuccess)
-                                                        )
-                                                        Text(
-                                                            text = "IP Address: $localIpAddress",
-                                                            color = Color(0xFFD6DEFF),
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 12.5.sp
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Memory,
+                                                                contentDescription = null,
+                                                                tint = if (ramFocused) Color(0xFF080B13) else EmeraldSuccess,
+                                                                modifier = Modifier.size(20.dp)
+                                                            )
+                                                            Text(
+                                                                text = if (isFreeingRam) "Stopping Apps..." else "Kill Unused Apps (ADB)",
+                                                                color = if (ramFocused) Color(0xFF080B13) else Color.White,
+                                                                fontFamily = BodyFontFamily,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                fontSize = 14.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = Icons.Default.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = if (ramFocused) Color(0xFF080B13) else Color(0xFF64748B),
+                                                            modifier = Modifier.size(18.dp)
                                                         )
                                                     }
                                                 }
                                             }
                                         }
 
-                                        // ── SECTION 2: AI SETTINGS (UNDERNEATH SYSTEM SETTINGS) ──
                                         item {
-                                            HorizontalDivider(
-                                                color = Color(0x22FFFFFF),
-                                                modifier = Modifier.padding(vertical = 4.dp)
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                ExpressiveToggleTile(
+                                                    title = "ADB Tools in Apps",
+                                                    badge = "",
+                                                    icon = Icons.Default.Terminal,
+                                                    checked = adbAppEnabled,
+                                                    accentColor = EmeraldSuccess,
+                                                    onCheckedChange = onToggleAdbAppEnabled,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_adb_app_enabled")
+                                                )
+                                                ExpressiveToggleTile(
+                                                    title = "Help App in Apps",
+                                                    badge = "",
+                                                    icon = Icons.Default.HelpOutline,
+                                                    checked = helpAppEnabled,
+                                                    accentColor = EmeraldSuccess,
+                                                    onCheckedChange = onToggleHelpAppEnabled,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_help_app_enabled")
+                                                )
+                                            }
+                                        }
+
+                                        item {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                ExpressiveToggleTile(
+                                                    title = "Update Reminders",
+                                                    badge = "",
+                                                    icon = Icons.Default.NotificationsActive,
+                                                    checked = updateRemindersEnabled,
+                                                    accentColor = AmberAccent,
+                                                    onCheckedChange = onToggleUpdateReminders,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("toggle_tv_update_reminders")
+                                                )
+                                                ExpressiveToggleTile(
+                                                    title = "Keyboard IME Bridge",
+                                                    badge = "",
+                                                    icon = Icons.Default.Keyboard,
+                                                    checked = imeControllerBridgeEnabled,
+                                                    accentColor = CyanPrimary,
+                                                    onCheckedChange = { next ->
+                                                        imeControllerBridgeEnabled = next
+                                                        RnaKeyLinksRegistry.setControllerOverKeyboardImeEnabled(context, next)
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("tv_settings_ime_controller_bridge_row")
+                                                )
+                                            }
+                                        }
+
+                                        // Clean Network Speed Test Row
+                                        item {
+                                            Surface(
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = Color(0xFF121726),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                        Text(
+                                                            text = when {
+                                                                isTestingNetwork -> "Testing connection..."
+                                                                downloadMbps != null -> String.format(
+                                                                    Locale.US,
+                                                                    "%.1f Mbps  •  %d ms",
+                                                                    downloadMbps,
+                                                                    latencyMs ?: 0L
+                                                                )
+                                                                else -> "Network Speed"
+                                                            },
+                                                            color = Color.White,
+                                                            fontFamily = BodyFontFamily,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 14.5.sp
+                                                        )
+                                                        Text(
+                                                            text = "IP: $localIpAddress",
+                                                            color = Color(0xFF64748B),
+                                                            fontFamily = MonoFontFamily,
+                                                            fontSize = 11.5.sp,
+                                                            modifier = Modifier.testTag("control_panel_local_ip_row")
+                                                        )
+                                                    }
+
+                                                    var speedFocused by remember { mutableStateOf(false) }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = if (speedFocused) Color.White else CyanPrimary.copy(alpha = 0.16f),
+                                                        border = BorderStroke(
+                                                            1.dp,
+                                                            if (speedFocused) Color.White else CyanPrimary.copy(alpha = 0.5f)
+                                                        ),
+                                                        modifier = Modifier
+                                                            .height(40.dp)
+                                                            .onFocusChanged { speedFocused = it.isFocused }
+                                                            .clickable { runRealSpeedTest() }
+                                                            .testTag("control_panel_run_speed_test_btn")
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Text(
+                                                                text = if (isTestingNetwork) "Testing..." else "Speed Test",
+                                                                color = if (speedFocused) Color(0xFF080B13) else CyanPrimary,
+                                                                fontFamily = BodyFontFamily,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 12.5.sp
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        item {
+                                            Spacer(modifier = Modifier.height(4.dp))
                                             Text(
-                                                text = "AI ASSISTANT & MODELS",
-                                                color = AmberAccent,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.ExtraBold,
+                                                text = "AI",
+                                                color = Color(0xFF64748B),
+                                                fontFamily = MonoFontFamily,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
                                                 letterSpacing = 1.sp
                                             )
                                         }
@@ -9154,11 +9130,11 @@ private fun TvPowerHubDialog(
                                         item {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
                                                 ExpressiveToggleTile(
                                                     title = "RNA. AI App",
-                                                    badge = if (rnaAiAppEnabled) "Enabled" else "Hidden",
+                                                    badge = "",
                                                     icon = Icons.Default.AutoAwesome,
                                                     checked = rnaAiAppEnabled,
                                                     accentColor = CyanPrimary,
@@ -9168,8 +9144,8 @@ private fun TvPowerHubDialog(
                                                         .testTag("toggle_rna_ai_app")
                                                 )
                                                 ExpressiveToggleTile(
-                                                    title = "AI Voice Readout (TTS)",
-                                                    badge = if (aiTtsEnabled) "Speaks Replies" else "Muted",
+                                                    title = "AI Voice Readout",
+                                                    badge = "",
                                                     icon = Icons.Default.RecordVoiceOver,
                                                     checked = aiTtsEnabled,
                                                     accentColor = VioletSecondary,
@@ -9181,117 +9157,27 @@ private fun TvPowerHubDialog(
                                             }
                                         }
 
-                                        // Prominent Full-Width Voice Key Tile (Expanded into the space freed by removing Device Admin)
                                         item {
-                                            var voiceKeyFocused by remember { mutableStateOf(false) }
-                                            val voiceKeyScale by animateFloatPerf(
-                                                targetValue = if (voiceKeyFocused && !TvPerformanceMode.animationsDisabled) 1.025f else 1f,
-                                                label = "voice_key_featured_scale"
-                                            )
-                                            Surface(
-                                                shape = RoundedCornerShape(26.dp),
-                                                color = when {
-                                                    voiceKeyFocused -> AmberAccent
-                                                    replaceGoogleAssistantEnabled -> AmberAccent.copy(alpha = 0.22f)
-                                                    else -> Color(0xFF171D2E)
-                                                },
-                                                border = BorderStroke(
-                                                    width = if (voiceKeyFocused || replaceGoogleAssistantEnabled) 2.dp else 1.dp,
-                                                    color = when {
-                                                        voiceKeyFocused -> Color.White
-                                                        replaceGoogleAssistantEnabled -> AmberAccent
-                                                        else -> Color(0x30FFFFFF)
+                                            ExpressiveToggleTile(
+                                                title = "Use RNA AI instead of Google Assistant",
+                                                badge = "",
+                                                icon = Icons.Default.Mic,
+                                                checked = replaceGoogleAssistantEnabled,
+                                                accentColor = AmberAccent,
+                                                onCheckedChange = { nextState ->
+                                                    onToggleReplaceGoogleAssistant(nextState)
+                                                    if (nextState && !RnaHomeInterceptorService.isAccessibilityServiceEnabled(context)) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Enable RNA. TV Accessibility Service so Google Assistant can be replaced over any app",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
                                                     }
-                                                ),
+                                                },
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(104.dp)
-                                                    .graphicsLayer {
-                                                        scaleX = voiceKeyScale
-                                                        scaleY = voiceKeyScale
-                                                    }
-                                                    .onFocusChanged { voiceKeyFocused = it.isFocused }
-                                                    .clickable {
-                                                        val nextState = !replaceGoogleAssistantEnabled
-                                                        onToggleReplaceGoogleAssistant(nextState)
-                                                        if (nextState && !RnaHomeInterceptorService.isAccessibilityServiceEnabled(context)) {
-                                                            Toast.makeText(
-                                                                context,
-                                                                "Enable RNA. TV Accessibility Service so Google Assistant can be replaced over any app",
-                                                                Toast.LENGTH_LONG
-                                                            ).show()
-                                                        }
-                                                    }
                                                     .testTag("toggle_replace_google_assistant")
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .padding(horizontal = 22.dp, vertical = 16.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                                ) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(18.dp),
-                                                        color = if (voiceKeyFocused) Color(0x280B0E17) else AmberAccent.copy(alpha = 0.24f),
-                                                        border = BorderStroke(
-                                                            1.5.dp,
-                                                            if (voiceKeyFocused) Color(0x550B0E17) else AmberAccent
-                                                        ),
-                                                        modifier = Modifier.size(56.dp)
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Mic,
-                                                                contentDescription = null,
-                                                                tint = if (voiceKeyFocused) Color(0xFF0B0E17) else AmberAccent,
-                                                                modifier = Modifier.size(28.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    Column(
-                                                        modifier = Modifier.weight(1f),
-                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = "Use RNA AI instead of Google Assistant",
-                                                            color = if (voiceKeyFocused) Color(0xFF0B0E17) else Color.White,
-                                                            fontWeight = FontWeight.Black,
-                                                            fontSize = 16.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = if (replaceGoogleAssistantEnabled) {
-                                                                "Active • TV Voice Key & Google Assistant open RNA AI across all apps"
-                                                            } else {
-                                                                "System Default • Enable to intercept the remote Voice Key with RNA AI"
-                                                            },
-                                                            color = if (voiceKeyFocused) {
-                                                                Color(0xCC0B0E17)
-                                                            } else if (replaceGoogleAssistantEnabled) {
-                                                                AmberAccent
-                                                            } else {
-                                                                Color(0xFFAAB4CF)
-                                                            },
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            fontSize = 12.sp,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    Switch(
-                                                        checked = replaceGoogleAssistantEnabled,
-                                                        onCheckedChange = null,
-                                                        colors = SwitchDefaults.colors(
-                                                            checkedThumbColor = if (voiceKeyFocused) Color.White else Color(0xFF0B0E17),
-                                                            checkedTrackColor = if (voiceKeyFocused) Color(0xFF0B0E17) else AmberAccent,
-                                                            uncheckedThumbColor = Color(0xFF9AA3BC),
-                                                            uncheckedTrackColor = Color(0xFF232B42)
-                                                        )
-                                                    )
-                                                }
-                                            }
+                                            )
                                         }
 
                                         item {
@@ -9301,21 +9187,27 @@ private fun TvPowerHubDialog(
                                 }
 
                                 ControlPanelTab.FUNCTIONS -> {
-                                    // Dedicated Functions Tab for Action & Menu Buttons (Material 3 Expressive Tonal Spot)
-                                    val isRnaImeDefault = remember {
-                                        com.frostysys.RnaTvInputMethodService.isDefaultSystemIme(context)
-                                    }
                                     LazyVerticalGrid(
                                         columns = GridCells.Fixed(3),
                                         modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         contentPadding = PaddingValues(bottom = 16.dp)
                                     ) {
                                         item {
                                             ExpressiveFunctionCard(
+                                                title = "ADB Tools",
+                                                badge = "",
+                                                icon = Icons.Default.Terminal,
+                                                accentColor = EmeraldSuccess,
+                                                onClick = onOpenAdbTools,
+                                                modifier = Modifier.testTag("btn_open_adb_tools_from_hub")
+                                            )
+                                        }
+                                        item {
+                                            ExpressiveFunctionCard(
                                                 title = "Triggers & Macros",
-                                                badge = "Boot, Screen & App Rules",
+                                                badge = "",
                                                 icon = Icons.Default.FlashOn,
                                                 accentColor = AmberAccent,
                                                 onClick = onOpenTriggersAndMacros,
@@ -9324,8 +9216,8 @@ private fun TvPowerHubDialog(
                                         }
                                         item {
                                             ExpressiveFunctionCard(
-                                                title = if (com.frostysys.BuildConfig.IS_FDROID) "Updates" else "Updates & More Apps",
-                                                badge = if (com.frostysys.BuildConfig.IS_FDROID) "Managed by F-Droid" else "Store & OTA",
+                                                title = if (com.frostysys.BuildConfig.IS_FDROID) "Updates" else "Updates & Apps",
+                                                badge = "",
                                                 icon = Icons.Default.SystemUpdateAlt,
                                                 accentColor = EmeraldSuccess,
                                                 onClick = onOpenUpdatesDrawer,
@@ -9335,7 +9227,7 @@ private fun TvPowerHubDialog(
                                         item {
                                             ExpressiveFunctionCard(
                                                 title = "Button Remapper",
-                                                badge = "Multi-Press Remote Keys",
+                                                badge = "",
                                                 icon = Icons.Default.SettingsRemote,
                                                 accentColor = CyanPrimary,
                                                 onClick = onOpenKeyRemapper,
@@ -9345,7 +9237,7 @@ private fun TvPowerHubDialog(
                                         item {
                                             ExpressiveFunctionCard(
                                                 title = "Key Link Editor",
-                                                badge = "Gamepad & Xbox Links",
+                                                badge = "",
                                                 icon = Icons.Default.SportsEsports,
                                                 accentColor = VioletSecondary,
                                                 onClick = onOpenKeyLinksEditor,
@@ -9355,7 +9247,7 @@ private fun TvPowerHubDialog(
                                         item {
                                             ExpressiveFunctionCard(
                                                 title = "RNA TV Keyboard",
-                                                badge = if (isRnaImeDefault) "Default IME Active" else "Setup & IME Picker",
+                                                badge = "",
                                                 icon = Icons.Default.Keyboard,
                                                 accentColor = AmberAccent,
                                                 onClick = {
@@ -9366,8 +9258,8 @@ private fun TvPowerHubDialog(
                                         }
                                         item {
                                             ExpressiveFunctionCard(
-                                                title = "Wallpapers Studio",
-                                                badge = "4K & Live Video",
+                                                title = "Wallpapers",
+                                                badge = "",
                                                 icon = Icons.Default.Wallpaper,
                                                 accentColor = CyanPrimary,
                                                 onClick = onOpenWallpapers,
@@ -9376,8 +9268,8 @@ private fun TvPowerHubDialog(
                                         }
                                         item {
                                             ExpressiveFunctionCard(
-                                                title = "4K Ambient Mode",
-                                                badge = "Launch Screensaver",
+                                                title = "Ambient Mode",
+                                                badge = "",
                                                 icon = Icons.Default.Tv,
                                                 accentColor = VioletSecondary,
                                                 onClick = onLaunchAmbientMode,
@@ -9387,7 +9279,7 @@ private fun TvPowerHubDialog(
                                         item {
                                             ExpressiveFunctionCard(
                                                 title = "Devices & Remote",
-                                                badge = "Bluetooth & Pairing",
+                                                badge = "",
                                                 icon = Icons.Default.Devices,
                                                 accentColor = EmeraldSuccess,
                                                 onClick = onOpenDevices,
@@ -9395,10 +9287,9 @@ private fun TvPowerHubDialog(
                                             )
                                         }
                                         item {
-                                            val voiceAiModelBadge by RnaFreeAiRouter.activeProviderAndModelBadge.collectAsState()
                                             ExpressiveFunctionCard(
                                                 title = "RNA Voice AI",
-                                                badge = voiceAiModelBadge.ifBlank { RnaFreeAiRouter.getActiveCompactModelBadge(context) },
+                                                badge = "",
                                                 icon = Icons.Default.GraphicEq,
                                                 accentColor = AmberAccent,
                                                 onClick = onOpenVoiceAssistant,
@@ -9407,8 +9298,8 @@ private fun TvPowerHubDialog(
                                         }
                                         item {
                                             ExpressiveFunctionCard(
-                                                title = "RNA AI & Agent Glow",
-                                                badge = "Overlay & Colors",
+                                                title = "RNA AI Settings",
+                                                badge = "",
                                                 icon = Icons.Default.AutoAwesome,
                                                 accentColor = CyanPrimary,
                                                 onClick = onOpenRnaAiSettings,
@@ -9417,8 +9308,8 @@ private fun TvPowerHubDialog(
                                         }
                                         item {
                                             ExpressiveFunctionCard(
-                                                title = "RNA. Studio Settings",
-                                                badge = "Rows & Customization",
+                                                title = "RNA. Studio",
+                                                badge = "",
                                                 icon = Icons.Default.Edit,
                                                 accentColor = VioletSecondary,
                                                 onClick = onOpenRnaStudioSettings,
@@ -9428,9 +9319,9 @@ private fun TvPowerHubDialog(
                                         item {
                                             ExpressiveFunctionCard(
                                                 title = "Android Settings",
-                                                badge = "System Preferences",
+                                                badge = "",
                                                 icon = Icons.Default.Settings,
-                                                accentColor = CyanPrimary,
+                                                accentColor = Color(0xFF94A3B8),
                                                 onClick = { launchNormalAndroidSettings(context) },
                                                 modifier = Modifier.testTag("power_hub_android_settings_button")
                                             )
@@ -9438,7 +9329,7 @@ private fun TvPowerHubDialog(
                                         item {
                                             ExpressiveFunctionCard(
                                                 title = "Setup Wizard",
-                                                badge = "First-Run Setup",
+                                                badge = "",
                                                 icon = Icons.Default.RestartAlt,
                                                 accentColor = EmeraldSuccess,
                                                 onClick = onOpenSetupWizard,
@@ -9448,7 +9339,7 @@ private fun TvPowerHubDialog(
                                         item {
                                             ExpressiveFunctionCard(
                                                 title = "Clear Recent Apps",
-                                                badge = "Reset History",
+                                                badge = "",
                                                 icon = Icons.Default.DeleteSweep,
                                                 accentColor = CoralAccent,
                                                 onClick = onClearRecentApps,
@@ -9486,26 +9377,18 @@ private fun ExpressiveToggleTile(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatPerf(
-        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
+        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.015f else 1f,
         label = "expressive_toggle_scale"
     )
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = when {
-            focused -> accentColor
-            checked -> accentColor.copy(alpha = 0.18f)
-            else -> Color(0xFF171D2E)
-        },
+        shape = RoundedCornerShape(16.dp),
+        color = if (focused) Color.White else Color(0xFF121726),
         border = BorderStroke(
-            width = if (focused || checked) 2.dp else 1.dp,
-            color = when {
-                focused -> Color.White
-                checked -> accentColor
-                else -> Color(0x28FFFFFF)
-            }
+            width = if (focused) 2.dp else 1.dp,
+            color = if (focused) Color.White else Color.White.copy(alpha = 0.07f)
         ),
         modifier = modifier
-            .height(84.dp)
+            .height(62.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -9516,56 +9399,62 @@ private fun ExpressiveToggleTile(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 18.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(15.dp),
-                    color = if (focused) Color(0x280B0E17) else accentColor.copy(alpha = 0.22f),
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (focused) Color(0xFF0B0E17) else accentColor,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = if (focused) Color(0xFF0B0E17) else Color.White,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 14.sp,
-                        maxLines = 1
-                    )
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = when {
+                        focused -> Color(0xFF080B13)
+                        checked -> accentColor
+                        else -> Color(0xFF64748B)
+                    },
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = title,
+                    color = if (focused) Color(0xFF080B13) else Color.White,
+                    fontFamily = BodyFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (badge.isNotBlank()) {
                     Text(
                         text = badge,
-                        color = if (focused) Color(0xCC0B0E17) else if (checked) accentColor else Color(0xFF9AA3BC),
-                        fontWeight = FontWeight.Bold,
+                        color = if (focused) Color(0xFF334155) else accentColor,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
                         maxLines = 1
                     )
                 }
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = null,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = if (focused) Color.White else Color(0xFF0B0E17),
-                    checkedTrackColor = if (focused) Color(0xFF0B0E17) else accentColor,
-                    uncheckedThumbColor = Color(0xFF9AA3BC),
-                    uncheckedTrackColor = Color(0xFF232B42)
+                Switch(
+                    checked = checked,
+                    onCheckedChange = null,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = if (focused) Color(0xFF080B13) else accentColor,
+                        uncheckedThumbColor = Color(0xFF94A3B8),
+                        uncheckedTrackColor = if (focused) Color(0xFFE2E8F0) else Color(0xFF1F273B),
+                        uncheckedBorderColor = Color.Transparent
+                    )
                 )
-            )
+            }
         }
     }
 }
@@ -9581,19 +9470,19 @@ private fun ExpressiveFunctionCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatPerf(
-        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.04f else 1f,
+        targetValue = if (focused && !TvPerformanceMode.animationsDisabled) 1.025f else 1f,
         label = "expressive_fn_scale"
     )
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = if (focused) accentColor else Color(0xFF171D2E),
+        shape = RoundedCornerShape(16.dp),
+        color = if (focused) Color.White else Color(0xFF121726),
         border = BorderStroke(
-            width = if (focused) 2.5.dp else 1.5.dp,
-            color = if (focused) Color.White else accentColor.copy(alpha = 0.45f)
+            width = if (focused) 2.dp else 1.dp,
+            color = if (focused) Color.White else Color.White.copy(alpha = 0.07f)
         ),
         modifier = modifier
             .fillMaxWidth()
-            .height(114.dp)
+            .height(80.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -9601,63 +9490,43 @@ private fun ExpressiveFunctionCard(
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = if (focused) Color(0xFF080B13).copy(alpha = 0.08f) else accentColor.copy(alpha = 0.14f),
+                modifier = Modifier.size(38.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (focused) Color(0x280B0E17) else accentColor.copy(alpha = 0.22f),
-                    modifier = Modifier.size(42.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (focused) Color(0xFF0B0E17) else accentColor,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = if (focused) Color(0x280B0E17) else Color(0xFF222A42),
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.ArrowOutward,
-                            contentDescription = null,
-                            tint = if (focused) Color(0xFF0B0E17) else accentColor,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (focused) Color(0xFF080B13) else accentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
-
-            Column {
-                Text(
-                    text = title,
-                    color = if (focused) Color(0xFF0B0E17) else Color.White,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 14.sp,
-                    maxLines = 1
-                )
-                Text(
-                    text = badge,
-                    color = if (focused) Color(0xCC0B0E17) else accentColor,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    maxLines = 1
-                )
-            }
+            Text(
+                text = title,
+                color = if (focused) Color(0xFF080B13) else Color.White,
+                fontFamily = BodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = if (focused) Color(0xFF080B13) else Color(0xFF475569),
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Launch
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -1756,6 +1757,9 @@ internal fun UltraLiteControlPanelDialog(
     onToggleBrowserAsStandaloneApp: (Boolean) -> Unit = {},
     helpAppEnabled: Boolean = true,
     onToggleHelpAppEnabled: (Boolean) -> Unit = {},
+    adbAppEnabled: Boolean = true,
+    onToggleAdbAppEnabled: (Boolean) -> Unit = {},
+    onOpenAdbTools: () -> Unit = {},
     autoKillBackgroundApps: Boolean = true,
     onToggleAutoKillBackgroundApps: (Boolean) -> Unit = {},
     updateRemindersEnabled: Boolean = true,
@@ -2483,22 +2487,32 @@ internal fun UltraLiteControlPanelDialog(
                             item {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     LiteToggleTile(
-                                        title = "Help Guide App",
+                                        title = "ADB Tools in Apps",
+                                        icon = Icons.Default.Terminal,
+                                        checked = adbAppEnabled,
+                                        accent = EmeraldSuccess,
+                                        onToggle = onToggleAdbAppEnabled,
+                                        modifier = Modifier.weight(1f).testTag("toggle_adb_app_enabled")
+                                    )
+                                    LiteToggleTile(
+                                        title = "Help App in Apps",
                                         icon = Icons.Default.HelpOutline,
                                         checked = helpAppEnabled,
                                         accent = EmeraldSuccess,
                                         onToggle = onToggleHelpAppEnabled,
                                         modifier = Modifier.weight(1f).testTag("toggle_help_app_enabled")
                                     )
-                                    LiteToggleTile(
-                                        title = "Update Reminders",
-                                        icon = Icons.Default.NotificationsActive,
-                                        checked = updateRemindersEnabled,
-                                        accent = CyanPrimary,
-                                        onToggle = onToggleUpdateReminders,
-                                        modifier = Modifier.weight(1f).testTag("toggle_update_reminders")
-                                    )
                                 }
+                            }
+                            item {
+                                LiteToggleTile(
+                                    title = "Update Reminders",
+                                    icon = Icons.Default.NotificationsActive,
+                                    checked = updateRemindersEnabled,
+                                    accent = CyanPrimary,
+                                    onToggle = onToggleUpdateReminders,
+                                    modifier = Modifier.fillMaxWidth().testTag("toggle_update_reminders")
+                                )
                             }
                             item {
                                 LiteToggleTile(
@@ -2593,6 +2607,7 @@ internal fun UltraLiteControlPanelDialog(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            item { LiteFnCard("ADB Tools", Icons.Default.Terminal, EmeraldSuccess, onOpenAdbTools, Modifier.testTag("btn_open_adb_tools_from_hub")) }
                             item { LiteFnCard("Triggers & Macros", Icons.Default.FlashOn, AmberAccent, onOpenTriggersAndMacros, Modifier.testTag("btn_open_triggers_macros_from_hub")) }
                             item { LiteFnCard(if (com.frostysys.BuildConfig.IS_FDROID) "Updates" else "Updates & Apps", Icons.Default.SystemUpdateAlt, EmeraldSuccess, onOpenUpdatesDrawer, Modifier.testTag("power_hub_updates_button")) }
                             item { LiteFnCard("Button Remapper", Icons.Default.SettingsRemote, CyanPrimary, onOpenKeyRemapper, Modifier.testTag("btn_open_remapper_from_hub")) }
