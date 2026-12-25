@@ -270,6 +270,7 @@ class UltraLiteLauncherActivity : Activity() {
                     val dest = when (activeTab) {
                         0 -> homeController.getFirstFocusable()
                         1 -> appsController.getFirstFocusable()
+                        2 -> browserController.getFirstFocusable()
                         else -> null
                     }
                     if (dest != null) {

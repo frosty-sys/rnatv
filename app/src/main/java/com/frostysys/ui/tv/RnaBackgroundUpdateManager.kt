@@ -345,7 +345,7 @@ object RnaBackgroundUpdateManager {
             val asset = if (preferredUrl.isNotBlank()) {
                 Triple(
                     preferredUrl,
-                    preferredAssetName.ifBlank { "RNA-Plugin-v0.04-github.apk" },
+                    preferredAssetName.ifBlank { "RNA-Plugin-v0.05-github.apk" },
                     RnaUpdateManager.GITHUB_RELEASES_PAGE_URL
                 )
             } else {
@@ -496,7 +496,7 @@ object RnaBackgroundUpdateManager {
                     runCatching { tmpFile.delete() }
                 }
 
-                statusTextFlow?.value = "Verifying $resolvedAssetName..."
+                val finalMb = (downloadedBytes.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
                 val derivedNames = RnaApkVerifier.deriveCanonicalReleaseAssetNames(
                     context = context,
                     apkFile = destFile,
@@ -513,13 +513,24 @@ object RnaBackgroundUpdateManager {
                     !it.equals("rna.apk", ignoreCase = true) && !it.equals("plugin.apk", ignoreCase = true)
                 } ?: derivedNames.firstOrNull() ?: resolvedAssetName
 
-                val expectedSha = if (sha256Disabled) "" else expectedSha256Hint.ifBlank {
-                    RnaApkVerifier.fetchExpectedSha256ForAsset(
+                val expectedSha = if (sha256Disabled) "" else {
+                    RnaApkVerifier.resolveAuthoritativeExpectedSha256(
                         originalReleaseUrl = originalReleaseUrl,
                         assetFileName = lookupAssetName,
+                        expectedSha256Hint = expectedSha256Hint,
                         fallbackSumsUrls = fallbackSums,
-                        candidateAssetNames = derivedNames
-                    ).orEmpty()
+                        candidateAssetNames = derivedNames,
+                        onPhase = { phase ->
+                            statusTextFlow?.value = phase
+                            statusFlow.value = ApkDownloadStatus.Downloading(
+                                downloadedMb = finalMb,
+                                remainingMb = 0f,
+                                totalMb = finalMb,
+                                progressFraction = 0.99f,
+                                statusLabel = phase
+                            )
+                        }
+                    )
                 }
                 val verify = RnaApkVerifier.verifyUpdateApk(
                     context = context,
@@ -529,7 +540,6 @@ object RnaBackgroundUpdateManager {
                     expectedSha256Hex = expectedSha.takeIf { it.isNotBlank() },
                     requireChecksum = !sha256Disabled
                 )
-                val finalMb = (downloadedBytes.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
 
                 if (!verify.ok && verify.checksumFailed && verify.checksumUnavailable) {
                     val reason = verify.reason.ifBlank { "SHA-256 checksum unavailable" }

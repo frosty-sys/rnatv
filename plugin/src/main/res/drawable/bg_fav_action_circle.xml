@@ -6,6 +6,12 @@
             <stroke android:width="3dp" android:color="#FFFFFFFF" />
         </shape>
     </item>
+    <item android:state_selected="true">
+        <shape android:shape="oval">
+            <solid android:color="#FF263354" />
+            <stroke android:width="3dp" android:color="#FFFFFFFF" />
+        </shape>
+    </item>
     <item>
         <shape android:shape="oval">
             <solid android:color="#CC131823" />

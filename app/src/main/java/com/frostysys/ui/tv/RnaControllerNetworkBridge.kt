@@ -2180,37 +2180,41 @@ object RnaControllerNetworkBridge {
             return
         }
 
-        // 1. Only trust RNA Keyboard IME when it is actually the active default IME with a live InputConnection
-        //    (otherwise an unbound IME would swallow the key and prevent Accessibility/ADB fallback).
+        // 1. When ADB-as-remote is OFF (default) or disconnected, prefer Accessibility Service
+        //    globally across ALL external apps so an unbound/buffering IME or silent InputManager
+        //    never swallows D-pad, Back, Home, Select, or Media remote buttons.
+        val handledByService = RnaHomeInterceptorService.instance
+            ?.dispatchPhysicalKeyOrGamepadActionOverExternalApp(keyCode) == true
+        if (handledByService) {
+            return
+        }
+
+        // 2. Fallback when Accessibility Service is unavailable or did not handle this key:
+        //    only trust RNA Keyboard IME when it is actually the active default IME with a live InputConnection.
         val ime = com.frostysys.RnaTvInputMethodService.instance
         val imeBound = ime != null && ime.hasActiveInputConnection() &&
             (ctx == null || com.frostysys.RnaTvInputMethodService.isDefaultSystemIme(ctx))
         val imeHandled = imeBound && ime.injectTvRemoteKeyTap(keyCode)
 
-        // 2. Also attempt privileged InputManager hardware injection
         val imDown = injectInputEventViaInputManager(down)
         val imUp = injectInputEventViaInputManager(up)
         if (imeHandled || (imDown && imUp)) {
             return
         }
 
-        // 3. Fallback when IME is inactive / not bound: Accessibility focus/click + ADB shell keyevent
-        val handledByService = RnaHomeInterceptorService.instance
-            ?.dispatchPhysicalKeyOrGamepadActionOverExternalApp(keyCode) == true
-        if (!handledByService) {
-            val cmdName = when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> "d-pad.up"
-                KeyEvent.KEYCODE_DPAD_DOWN -> "d-pad.down"
-                KeyEvent.KEYCODE_DPAD_LEFT -> "d-pad.left"
-                KeyEvent.KEYCODE_DPAD_RIGHT -> "d-pad.right"
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> "d-pad.ok"
-                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_SELECT -> "d-pad.back"
-                KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_BUTTON_MODE -> "d-pad.home"
-                else -> ""
-            }
-            if (cmdName.isNotEmpty()) {
-                RnaAutonomousAgentController.onPerformGlobalKeyOrAction?.invoke(cmdName)
-            }
+        // 3. Final fallback: autonomous global key action + optional shell keyevent
+        val cmdName = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> "d-pad.up"
+            KeyEvent.KEYCODE_DPAD_DOWN -> "d-pad.down"
+            KeyEvent.KEYCODE_DPAD_LEFT -> "d-pad.left"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "d-pad.right"
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> "d-pad.ok"
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_SELECT -> "d-pad.back"
+            KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_BUTTON_MODE -> "d-pad.home"
+            else -> ""
+        }
+        if (cmdName.isNotEmpty()) {
+            RnaAutonomousAgentController.onPerformGlobalKeyOrAction?.invoke(cmdName)
         }
         dispatchShellInputKeyEventAsync(keyCode)
     }

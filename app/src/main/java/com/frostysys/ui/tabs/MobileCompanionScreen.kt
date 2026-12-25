@@ -1174,7 +1174,7 @@ private fun MobileUpdatesTab(
                                     Text(
                                         text = when (downloadStatus) {
                                             is ApkDownloadStatus.Idle -> "Installed v${BuildConfig.VERSION_NAME}"
-                                            is ApkDownloadStatus.Downloading -> "Downloading update"
+                                            is ApkDownloadStatus.Downloading -> downloadStatus.statusLabel.ifBlank { "Downloading update" }
                                             is ApkDownloadStatus.Completed -> String.format(
                                                 Locale.US,
                                                 "Ready · %.1f MB",
@@ -1588,6 +1588,16 @@ private fun MobileUpdatesTab(
                             .padding(horizontal = 18.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val switchColors = SwitchDefaults.colors(
+                            checkedThumbColor = palette.onAccent,
+                            checkedTrackColor = palette.accent,
+                            uncheckedThumbColor = palette.textSecondary,
+                            uncheckedTrackColor = palette.surfaceElevated,
+                            disabledCheckedThumbColor = palette.textMuted,
+                            disabledCheckedTrackColor = palette.surfaceElevated,
+                            disabledUncheckedThumbColor = palette.textMuted,
+                            disabledUncheckedTrackColor = palette.surfaceElevated
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1596,6 +1606,7 @@ private fun MobileUpdatesTab(
                             Text("Disable SHA-256 check", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             Switch(
                                 checked = sha256Disabled,
+                                colors = switchColors,
                                 onCheckedChange = { wantOff ->
                                     if (wantOff) {
                                         showDisableShaDialog = true
@@ -1614,6 +1625,7 @@ private fun MobileUpdatesTab(
                             Text("Update notifications", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             Switch(
                                 checked = allUpdateNotifs,
+                                colors = switchColors,
                                 onCheckedChange = { next ->
                                     allUpdateNotifs = next
                                     RnaUpdateManager.setUpdateRemindersEnabled(context, next)
@@ -1629,6 +1641,7 @@ private fun MobileUpdatesTab(
                             Switch(
                                 checked = pluginUpdateNotifs,
                                 enabled = allUpdateNotifs,
+                                colors = switchColors,
                                 onCheckedChange = { next ->
                                     pluginUpdateNotifs = next
                                     RnaUpdateManager.setPluginUpdateRemindersEnabled(context, next)

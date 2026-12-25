@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>SHA-256 Toggle, Cert Warnings &amp; Update Reminders — RNA. TV Help Center</title>
-  <meta name="description" content="Official documentation for RNA. TV v4.2.4 and RNA Plugin v0.04." />
+  <meta name="description" content="Official documentation for RNA. TV v4.2.5 and RNA Plugin v0.05." />
   <link rel="icon" type="image/png" href="../assets/rna-logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="help.css?v=4.2.4" />
+  <link rel="stylesheet" href="help.css?v=4.2.5" />
 </head>
 <body>
   <header class="help-topbar">
@@ -121,7 +121,7 @@
 <h4 class="sidebar-group-title">Advanced &amp; Recovery</h4>
 <a class="sidebar-link" href="adb-wireless-tools.html">RNA ADB Wireless Tools</a>
 <a class="sidebar-link" href="direct-adb-wireless-pairing.html">Direct ADB Wireless Pairing</a>
-<a class="sidebar-link" href="rna-plugin.html">RNA Plugin Failsafe Launcher (v0.04)</a>
+<a class="sidebar-link" href="rna-plugin.html">RNA Plugin Failsafe Launcher (v0.05)</a>
 <a class="sidebar-link" href="updates-and-checksums.html">Updates, More Apps &amp; SHA-256</a>
 <a class="sidebar-link active" href="updater-sha256-and-notifications.html">SHA-256 Toggle &amp; Update Reminders</a>
 </div>
@@ -146,14 +146,16 @@
         <h1>SHA-256 Toggle, Cert Warnings &amp; Update Reminders</h1>
         <p class="doc-lead">How RNA. TV resolves mirror filenames cleanly against <code>SHA256SUMS.txt</code>, handles certificate overrides safely, and lets you snooze or toggle update alerts.</p>
 
-        <h2>Mirror-Safe SHA-256 Verification</h2>
-        <p>Previously, fallback mirror downloads named <code>rna.apk</code> or <code>plugin.apk</code> could fail lookup against <code>SHA256SUMS.txt</code> (which indexes exact versioned asset names such as <code>RNA-v4.2.4-github.apk</code>). The updater now resolves the canonical SHA-256 entry from the update feed first and falls back cleanly across checksums.</p>
+        <h2>Verified SHA-256 Flow &amp; Live Checksum Steps</h2>
+        <p>Every GitHub release ships <code>SHA256SUMS.txt</code> alongside the RNA. TV and RNA Plugin APKs (never shown as a separate download item in the app). Right after downloading an APK on TV or Mobile, the updater displays <strong>Downloading SHA-256 checksum...</strong> followed by <strong>Verifying SHA-256 checksum...</strong>.</p>
+        <p><code>RnaApkVerifier</code> strips UTF-8 BOM headers, retries transient checksum fetches on slow TV Wi-Fi, resolves canonical versioned asset names (such as <code>RNA-v4.2.5-github.apk</code> or <code>RNA-Plugin-v0.05-github.apk</code>), and prefers fresh <code>SHA256SUMS.txt</code> over cached JSON hints.</p>
 
-        <h2>Disable SHA-256 Check &amp; Certificate Warnings</h2>
+        <h2>Disable SHA-256 Check, Cert Enforcement &amp; Layout</h2>
         <ul>
-          <li><strong>Disable SHA-256 check (More Apps):</strong> Optional toggle protected by a confirmation warning dialog (<strong>Turn Off Anyway</strong> / <strong>Cancel</strong>).</li>
-          <li><strong>Signing Certificate Warning:</strong> If a downloaded APK has a missing or mismatched signing certificate, RNA. TV pauses installation and presents <strong>Install Anyway</strong> or <strong>Cancel</strong> instead of silently failing or bypassing checks.</li>
-          <li><strong>RNA Plugin Install Fix:</strong> Installing RNA Plugin from More Apps no longer gets intercepted back into the RNA File Explorer APK viewer.</li>
+          <li><strong>Disable SHA-256 check:</strong> Optional toggle protected by a confirmation warning dialog (<strong>Turn Off Anyway</strong> / <strong>Cancel</strong>). All Mobile and TV updater switches keep consistent app-palette colors instead of dynamic M3 overrides.</li>
+          <li><strong>Strict Certificate &amp; Hash Rejection:</strong> If a downloaded APK has a missing/mismatched signing certificate or a mismatched SHA-256 hash, RNA. TV deletes the file immediately with <strong>no override</strong>.</li>
+          <li><strong>Unavailable Checksum Recovery:</strong> Only when <code>SHA256SUMS.txt</code> is unreachable (after package name, version code, and signing certificate pass) is <strong>Cancel</strong> focused by default with <strong>Install Anyway</strong> tucked under <strong>Advanced</strong>.</li>
+          <li><strong>Updates &amp; More Apps Progress Card:</strong> The animated progress card expands <strong>above</strong> the description (pushing the description smoothly downward), and installing from More Apps unwraps the host Activity context so it stays cleanly in-task.</li>
         </ul>
 
         <h2>Reminders &amp; Notification Controls</h2>
@@ -179,13 +181,13 @@
       <nav class="doc-pager" aria-label="Page navigation"><a class="pager-card" href="updates-and-checksums.html"><div class="pager-label">Previous</div><div class="pager-title">← Updates, More Apps &amp; SHA-256</div></a><a class="pager-card next" href="troubleshooting.html"><div class="pager-label">Next</div><div class="pager-title">Troubleshooting &amp; FAQ →</div></a></nav>
 
       <footer class="help-footer">
-        <span>RNA. TV v4.2.4 • RNA Plugin v0.04 • Licensed under GPL-3.0</span>
+        <span>RNA. TV v4.2.5 • RNA Plugin v0.05 • Licensed under GPL-3.0</span>
         <span>Created by <a href="https://github.com/frosty-sys" target="_blank" rel="noopener noreferrer">frosty-sys</a> • <a href="https://github.com/frosty-sys/rnatv/releases" target="_blank" rel="noopener noreferrer">Releases</a></span>
       </footer>
     </main>
   </div>
 
-  <script src="search-index.js?v=4.2.4" defer></script>
-  <script src="help.js?v=4.2.4" defer></script>
+  <script src="search-index.js?v=4.2.5" defer></script>
+  <script src="help.js?v=4.2.5" defer></script>
 </body>
 </html>

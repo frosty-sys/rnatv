@@ -40,7 +40,7 @@ public final class RnaRecoveryUpdater {
     public static final String WEBSITE_CHECKSUMS_URL = "https://frosty-sys.github.io/rnatv/update/SHA256SUMS.txt";
     private static final String UPDATE_JSON_URL = "https://frosty-sys.github.io/rnatv/update.json";
     private static final String GITHUB_LATEST_URL = "https://api.github.com/repos/frosty-sys/rnatv/releases/latest";
-    private static final String USER_AGENT = "RNA-Plugin/0.04";
+    private static final String USER_AGENT = "RNA-Plugin/0.05";
     private static final java.util.concurrent.ExecutorService BG_DOWNLOAD_EXECUTOR =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private static volatile boolean sDownloadRunning = false;

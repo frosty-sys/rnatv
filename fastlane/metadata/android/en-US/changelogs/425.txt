@@ -1,0 +1,7 @@
+RNA. TV v4.2.5 (Plugin v0.05):
+- Fix TV/Mobile SHA-256 checks (BOM strip, retry, fresh SHA256SUMS.txt) with live checksum steps
+- Move animated download card above description in TV Updates & More Apps; fix in-task install
+- Fix Ultra-Lite Browser crash (thread-safe URL + D-pad focus)
+- Add D-pad focus rings & contrast in RNA Plugin v0.05 + new icon/banner
+- Route phone remote globally via Accessibility when ADB remote is off
+- Lock Mobile/TV update switches to app palette

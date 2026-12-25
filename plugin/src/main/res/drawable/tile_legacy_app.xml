@@ -4,14 +4,28 @@
         <shape android:shape="rectangle">
             <solid android:color="#FF222E46" />
             <corners android:radius="20dp" />
-            <stroke android:width="2.5dp" android:color="#FFFFFFFF" />
+            <stroke android:width="3dp" android:color="#FFFFFFFF" />
+        </shape>
+    </item>
+    <item android:state_selected="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#FF222E46" />
+            <corners android:radius="20dp" />
+            <stroke android:width="3dp" android:color="#FFFFFFFF" />
+        </shape>
+    </item>
+    <item android:state_activated="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#FF222E46" />
+            <corners android:radius="20dp" />
+            <stroke android:width="3dp" android:color="#FFFFFFFF" />
         </shape>
     </item>
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
             <solid android:color="#FF263354" />
             <corners android:radius="20dp" />
-            <stroke android:width="2dp" android:color="#FFBAC3FF" />
+            <stroke android:width="2.5dp" android:color="#FFBAC3FF" />
         </shape>
     </item>
     <item>

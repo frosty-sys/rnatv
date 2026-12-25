@@ -59,10 +59,10 @@ object RnaWebCompanionServer {
 
     private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private val BUNDLED_LATEST_RELEASE_NOTES = """
-# 🚀✨ RNA. TV — v4.2.4 "Updater Fixes, Cross-App Remote, Clean HDMI Selector & Ultra Lite 1:1 Parity" Release
+# 🚀✨ RNA. TV — v4.2.5 "Verified SHA-256 Flow, Ultra-Lite Browser Fix, Plugin Focus & Global Remote" Release
 
 <!-- SUMMARY_START -->
-> **RNA. TV v4.2.4 fixes mirror SHA-256 verification and RNA Plugin install bounce-back, adds SHA-256 & signing certificate override warnings, adds Plugin reminder backoff and notification toggles, fixes Tools screen recording stop/transfer, makes remote control work reliably across all apps, cleans up the HDMI input selector, moves Auto-load Wallpapers to the Wallpapers tab, upgrades Ultra Lite Mode's pure-XML Control Panel and About screen to 1:1 visual parity (zero Compose), and adds 5 new Help Center guides (while keeping RNA Plugin at v0.04).**
+> **RNA. TV v4.2.5 fixes TV/Mobile SHA-256 verification with live "Downloading SHA-256 checksum..." and "Verifying SHA-256 checksum..." steps, moves the animated download card above the description in TV Updates & More Apps, fixes the Ultra-Lite Browser crash, adds clear D-pad focus across RNA Plugin v0.05, routes phone remote presses globally via Accessibility when ADB-as-remote is off, and locks update switches to the app palette.**
 <!-- SUMMARY_END -->
 
 ---
@@ -71,31 +71,32 @@ object RnaWebCompanionServer {
 
 | Asset | File | Notes |
 | :--- | :--- | :--- |
-| 📱 **GitHub Release APK** | [`RNA-v4.2.4-github.apk`](https://github.com/frosty-sys/rnatv/releases/download/v4.2.4/RNA-v4.2.4-github.apk) | Main launcher with verified in-app auto updates |
-| 🛡️ **RNA Plugin APK** | [`RNA-Plugin-v0.04-github.apk`](https://github.com/frosty-sys/rnatv/releases/download/v4.2.4/RNA-Plugin-v0.04-github.apk) | Optional pure-Java failsafe HOME launcher (v0.04) |
-| 📂 **Source Code Archive** | [`RNA-v4.2.4.source-code.zip`](https://github.com/frosty-sys/rnatv/releases/download/v4.2.4/RNA-v4.2.4.source-code.zip) | Full repository snapshot |
-| 🔐 **SHA-256 Checksums** | [`SHA256SUMS.txt`](https://github.com/frosty-sys/rnatv/releases/download/v4.2.4/SHA256SUMS.txt) | Verify APK & archive integrity |
+| 📱 **GitHub Release APK** | [`RNA-v4.2.5-github.apk`](https://github.com/frosty-sys/rnatv/releases/download/v4.2.5/RNA-v4.2.5-github.apk) | Main launcher with verified in-app auto updates |
+| 🛡️ **RNA Plugin APK** | [`RNA-Plugin-v0.05-github.apk`](https://github.com/frosty-sys/rnatv/releases/download/v4.2.5/RNA-Plugin-v0.05-github.apk) | Optional pure-Java failsafe HOME launcher (v0.05) |
+| 📂 **Source Code Archive** | [`RNA-v4.2.5.source-code.zip`](https://github.com/frosty-sys/rnatv/releases/download/v4.2.5/RNA-v4.2.5.source-code.zip) | Full repository snapshot |
+| 🔐 **SHA-256 Checksums** | [`SHA256SUMS.txt`](https://github.com/frosty-sys/rnatv/releases/download/v4.2.5/SHA256SUMS.txt) | Verify APK & archive integrity |
 
-**[⬇️ Download RNA. TV APK](https://github.com/frosty-sys/rnatv/releases/download/v4.2.4/RNA-v4.2.4-github.apk)** · **[🛡️ Download RNA Plugin APK](https://github.com/frosty-sys/rnatv/releases/download/v4.2.4/RNA-Plugin-v0.04-github.apk)** · **[📂 Source Code](https://github.com/frosty-sys/rnatv/releases/download/v4.2.4/RNA-v4.2.4.source-code.zip)** · **[🔐 Checksums](https://github.com/frosty-sys/rnatv/releases/download/v4.2.4/SHA256SUMS.txt)**
+**[⬇️ Download RNA. TV APK](https://github.com/frosty-sys/rnatv/releases/download/v4.2.5/RNA-v4.2.5-github.apk)** · **[🛡️ Download RNA Plugin APK](https://github.com/frosty-sys/rnatv/releases/download/v4.2.5/RNA-Plugin-v0.05-github.apk)** · **[📂 Source Code](https://github.com/frosty-sys/rnatv/releases/download/v4.2.5/RNA-v4.2.5.source-code.zip)** · **[🔐 Checksums](https://github.com/frosty-sys/rnatv/releases/download/v4.2.5/SHA256SUMS.txt)**
 
 ---
 
 ## 🌟 At a Glance
 
-| Area | Headline Fix | Modes |
+| Area | Headline Feature | Modes |
 | :--- | :--- | :--- |
-| 🔐 **Updater & SHA-256** | Fixes mirror checksum lookup, adds SHA-256 toggle & cert override warning | Updates & More Apps |
-| 🛡️ **Plugin & Reminders** | Fixes install bounce-back, adds 1→2→4→8d snooze & notification toggles | TV & Companion |
-| 🎥 **Screen Record & Remote** | Fixes authenticated MP4 stop/transfer & cross-app remote key dispatch | Mobile Tools & Remote |
-| 📺 **HDMI & Wallpaper** | Hides raw IDs, adds Hide/Restore, moves Auto-load Wallpapers to Wallpapers | Control Panel & Inputs |
-| ⚡ **Ultra Lite 1:1** | Pure-XML Control Panel & About screen, softer borders, solid backdrop OFF | Ultra Lite Mode |
+| 🔐 **SHA-256 Verification** | Fresh `SHA256SUMS.txt` fetch with BOM strip & retry, live checksum steps, and strict cert/hash rejection | TV, Mobile & Plugin |
+| 📲 **Updates & More Apps** | Animated download card above description, in-task installer unwrapping, and explicit switch colors | TV & Mobile |
+| 🌐 **Ultra-Lite Browser** | Fixed background-thread `WebView.getUrl()` crash, safe fallback view, and D-pad Down into URL bar | Ultra Lite Mode |
+| 🎯 **RNA Plugin v0.05** | New RNA logo + plug badge icon & TV banner plus D-pad focus rings across dock & Apps grid | RNA Plugin |
+| 📱 **Global Phone Remote** | With ADB-as-remote off (default), Accessibility Service handles remote presses across all apps | TV & Mobile Remote |
+| 🎮 **Passthrough & Obsidian** | Hold OK (600 ms) exits passthrough mode, bottom update banner hides on Back, unified obsidian UI | Standard & Ultra Lite |
 
 ---
 
 ## 📋 Upgrade & Compatibility Notes
 
 - **✅ Direct Upgrade**: Install over your existing RNA. TV installation. All profiles, layouts, bookmarks, paired remotes, and settings are preserved.
-- **📱 Version Info**: `RNA. TV v4.2.4` (`versionCode 424`) • `RNA Plugin v0.04` (`versionCode 4`) • Android 6.0+ (API 23+).
+- **📱 Version Info**: `RNA. TV v4.2.5` (`versionCode 425`) • `RNA Plugin v0.05` (`versionCode 5`) • Android 6.0+ (API 23+).
 - **💬 Feedback & Security**: Report issues privately via [GitHub Security Advisories](https://github.com/frosty-sys/rnatv/security/advisories).
     """
 

@@ -40,13 +40,26 @@ class UltraBrowserController(
     private var adBtn: TextView? = null
     private var privateBtn: TextView? = null
     private var isPrivateMode: Boolean = false
+    @Volatile private var currentPageUrl: String = ""
 
     fun isCreated(): Boolean = container != null
 
+    fun getFirstFocusable(): View? = urlInput ?: container?.let { findFirstFocusable(it) }
+
+    private fun findFirstFocusable(view: View): View? {
+        if (view.isFocusable && view.visibility == View.VISIBLE) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findFirstFocusable(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
     fun canGoBack(): Boolean = webView?.canGoBack() == true
     fun goBack() { webView?.goBack() }
-    fun onResume() { webView?.onResume() }
-    fun onPause() { webView?.onPause() }
+    fun onResume() { runCatching { webView?.onResume() } }
+    fun onPause() { runCatching { webView?.onPause() } }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun ensureView(): View {
@@ -141,73 +154,102 @@ class UltraBrowserController(
         }
         col.addView(quickRow)
 
-        val wv = WebView(context).apply {
-            setBackgroundColor(Color.BLACK)
-            RnaWebSecurityPolicy.configureWebView(
-                webView = this,
-                loadWithOverviewMode = true,
-                useWideViewPort = true,
-                cacheMode = if (isPrivateMode) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-            )
-            webViewClient = object : WebViewClient() {
-                override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                    RnaWebSecurityPolicy.handleSslError(handler)
-                }
-
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val target = request?.url?.toString().orEmpty()
-                    if (RnaWebSecurityPolicy.isAllowedWebNavigation(
-                            url = target,
-                            allowVirtualOrigin = false
-                        )
-                    ) {
-                        return false
-                    }
-                    // Safe external app handoff for intent:// and verified external schemes
-                    val safeIntent = RnaWebSecurityPolicy.parseSafeExternalIntent(context, target)
-                    if (safeIntent != null) {
-                        runCatching { context.startActivity(safeIntent) }
-                        return true
-                    }
-                    if (target.startsWith("intent://", ignoreCase = true)) {
-                        val fallbackUrl = RnaWebSecurityPolicy.extractSafeBrowserFallbackUrl(target)
-                        if (!fallbackUrl.isNullOrBlank()) {
-                            view?.loadUrl(fallbackUrl)
+        val wv: WebView? = runCatching {
+            WebView(context).apply {
+                setBackgroundColor(Color.BLACK)
+                RnaWebSecurityPolicy.configureWebView(
+                    webView = this,
+                    loadWithOverviewMode = true,
+                    useWideViewPort = true,
+                    cacheMode = if (isPrivateMode) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+                )
+                webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        if (!url.isNullOrBlank()) {
+                            currentPageUrl = url
+                            urlInput?.setText(url)
                         }
                     }
-                    return true
-                }
 
-                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                    val reqUrl = request?.url?.toString().orEmpty()
-                    if (reqUrl.isNotEmpty() &&
-                        TvBrowserAdBlocker.isActiveForSite(context, view?.url ?: reqUrl) &&
-                        TvBrowserAdBlocker.isAdOrTrackerUrl(reqUrl)
-                    ) {
-                        return TvBrowserAdBlocker.emptyBlockedResponse()
+                    override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                        RnaWebSecurityPolicy.handleSslError(handler)
                     }
-                    return super.shouldInterceptRequest(view, request)
-                }
 
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    if (!url.isNullOrBlank()) {
-                        urlInput?.setText(url)
-                        if (!isPrivateMode) {
-                            runCatching {
-                                val prefs = context.getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
-                                val pid = TvProfilePersistenceStore.readActiveProfileIdWithFallback(prefs)
-                                TvBrowserHistoryStore.recordVisit(context, pid, url, view?.title ?: url)
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val target = request?.url?.toString().orEmpty()
+                        if (RnaWebSecurityPolicy.isAllowedWebNavigation(
+                                url = target,
+                                allowVirtualOrigin = false
+                            )
+                        ) {
+                            return false
+                        }
+                        // Safe external app handoff for intent:// and verified external schemes
+                        val safeIntent = RnaWebSecurityPolicy.parseSafeExternalIntent(context, target)
+                        if (safeIntent != null) {
+                            runCatching { context.startActivity(safeIntent) }
+                            return true
+                        }
+                        if (target.startsWith("intent://", ignoreCase = true)) {
+                            val fallbackUrl = RnaWebSecurityPolicy.extractSafeBrowserFallbackUrl(target)
+                            if (!fallbackUrl.isNullOrBlank()) {
+                                view?.loadUrl(fallbackUrl)
                             }
                         }
+                        return true
                     }
-                    TvBrowserAdBlocker.injectCookieAndNagAutoDismissIfEnabled(context, view, url)
+
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                        val reqUrl = request?.url?.toString().orEmpty()
+                        val pageUrl = currentPageUrl.ifBlank { reqUrl }
+                        if (reqUrl.isNotEmpty() &&
+                            runCatching {
+                                TvBrowserAdBlocker.isActiveForSite(context, pageUrl) &&
+                                    TvBrowserAdBlocker.isAdOrTrackerUrl(reqUrl)
+                            }.getOrDefault(false)
+                        ) {
+                            return TvBrowserAdBlocker.emptyBlockedResponse()
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (!url.isNullOrBlank()) {
+                            currentPageUrl = url
+                            urlInput?.setText(url)
+                            if (!isPrivateMode) {
+                                runCatching {
+                                    val prefs = context.getSharedPreferences(RnaHomeInterceptorService.PREFS_NAME, Context.MODE_PRIVATE)
+                                    val pid = TvProfilePersistenceStore.readActiveProfileIdWithFallback(prefs)
+                                    TvBrowserHistoryStore.recordVisit(context, pid, url, view?.title ?: url)
+                                }
+                            }
+                        }
+                        runCatching {
+                            TvBrowserAdBlocker.injectCookieAndNagAutoDismissIfEnabled(context, view, url)
+                        }
+                    }
                 }
+                currentPageUrl = "https://duckduckgo.com"
+                loadUrl("https://duckduckgo.com")
             }
-            loadUrl("https://duckduckgo.com")
+        }.getOrNull()
+
+        if (wv != null) {
+            webView = wv
+            col.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        } else {
+            val fallback = TextView(context).apply {
+                text = "Browser is unavailable on this device (WebView missing or disabled)."
+                setTextColor(context.ultraColor(R.color.ultra_on_surface_variant))
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setPadding(context.dpPx(24), context.dpPx(32), context.dpPx(24), context.dpPx(32))
+            }
+            col.addView(fallback, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        webView = wv
-        col.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         container = col
         UltraFontApplier.applyRecursively(col)
         return col

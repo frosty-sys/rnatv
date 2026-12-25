@@ -18,6 +18,7 @@ import com.frostysys.R
 import com.frostysys.ui.tv.RnaBackgroundUpdateManager
 import com.frostysys.ui.tv.RnaControllerNetworkBridge
 import com.frostysys.ui.tv.RnaQrCodeGenerator
+import com.frostysys.ui.tv.RNA_UPDATE_APK_URL
 import com.frostysys.ui.tv.RnaUpdateManager
 import com.frostysys.ui.tv.openSafeExternalUrl
 import kotlinx.coroutines.CoroutineScope
@@ -328,9 +329,18 @@ object UltraSideDrawers {
                     if (tvUpdate != null && tvUpdate.isNewerThanInstalled) {
                         resultView.text = "New RNA. TV v${tvUpdate.remoteVersionNormalized} available."
                         val dlBtn = makeDrawerBtn(activity, "Download RNA. TV v${tvUpdate.remoteVersionNormalized}") {
-                            val url = tvUpdate.apkDownloadUrl.ifBlank { tvUpdate.releasePageUrl }
-                                .ifBlank { RnaUpdateManager.GITHUB_RELEASES_PAGE_URL }
-                            openSafeExternalUrl(activity, url)
+                            val primaryUrl = tvUpdate.apkDownloadUrl.ifBlank { RNA_UPDATE_APK_URL }
+                            val fallbackUrl = if (primaryUrl != RNA_UPDATE_APK_URL) RNA_UPDATE_APK_URL else null
+                            RnaBackgroundUpdateManager.startTvUpdateDownload(
+                                context = activity,
+                                primaryUrl = primaryUrl,
+                                fallbackUrl = fallbackUrl,
+                                targetFileName = tvUpdate.apkAssetName.ifBlank { "RNA-v${tvUpdate.remoteVersionNormalized}-github.apk" },
+                                versionLabel = tvUpdate.remoteVersionRaw,
+                                expectedSha256Hint = tvUpdate.expectedSha256,
+                                checksumsUrlHint = tvUpdate.checksumsUrl
+                            )
+                            Toast.makeText(activity, "Downloading & verifying update...", Toast.LENGTH_SHORT).show()
                         }
                         body.addView(dlBtn)
                     } else if (tvUpdate != null) {

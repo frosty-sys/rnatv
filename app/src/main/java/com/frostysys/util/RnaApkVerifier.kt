@@ -82,12 +82,13 @@ object RnaApkVerifier {
         val targetBase = extractAssetBasename(assetFileName)
         if (targetBase.isBlank()) return null
         val hexRegex = Regex("^[0-9a-f]{64}$")
-        for (rawLine in text.replace("\r\n", "\n").replace("\r", "\n").lines()) {
-            val trimmed = rawLine.trim()
+        val cleanedText = text.removePrefix("\uFEFF").replace("\r\n", "\n").replace("\r", "\n")
+        for (rawLine in cleanedText.lines()) {
+            val trimmed = rawLine.removePrefix("\uFEFF").trim()
             if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
             val parts = trimmed.split(Regex("\\s+"), limit = 2)
             if (parts.size != 2) continue
-            val hash = parts[0].trim().lowercase(Locale.US)
+            val hash = parts[0].removePrefix("\uFEFF").trim().lowercase(Locale.US)
             if (!hexRegex.matches(hash)) continue
             val entryBase = extractAssetBasename(parts[1])
             if (entryBase.equals(targetBase, ignoreCase = true)) {
@@ -139,45 +140,54 @@ object RnaApkVerifier {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun fetchTrustedText(startUrl: String, timeoutMs: Int = 7000): String? {
-        var current = startUrl
-        for (hop in 0 until 6) {
-            if (!isTrustedReleaseUrl(current)) return null
-            val conn = (URL(current).openConnection() as? HttpURLConnection) ?: return null
-            conn.apply {
-                instanceFollowRedirects = false
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs + 2000
-                requestMethod = "GET"
-                setRequestProperty("Accept", "text/plain, */*")
-                setRequestProperty("User-Agent", "RNA-TV-Launcher/${com.frostysys.BuildConfig.VERSION_NAME}")
-            }
-            try {
-                val code = conn.responseCode
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location") ?: return null
-                    val next = URL(URL(current), loc).toString()
-                    if (!isTrustedReleaseUrl(next)) return null
-                    current = next
-                    continue
+    private fun fetchTrustedText(startUrl: String, timeoutMs: Int = 10000): String? {
+        for (attempt in 0 until 2) {
+            var current = startUrl
+            for (hop in 0 until 6) {
+                if (!isTrustedReleaseUrl(current)) return null
+                val conn = (URL(current).openConnection() as? HttpURLConnection) ?: break
+                conn.apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs + 4000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "text/plain, */*")
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("User-Agent", "RNA-TV-Launcher/${com.frostysys.BuildConfig.VERSION_NAME}")
                 }
-                if (code != HttpURLConnection.HTTP_OK) return null
-                val out = java.io.ByteArrayOutputStream()
-                conn.inputStream.use { input ->
-                    val buf = ByteArray(4096)
-                    var total = 0
-                    var r: Int
-                    while (input.read(buf).also { r = it } != -1) {
-                        total += r
-                        if (total > MAX_CHECKSUMS_BYTES) return null
-                        out.write(buf, 0, r)
+                try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: break
+                        val next = URL(URL(current), loc).toString()
+                        if (!isTrustedReleaseUrl(next)) return null
+                        current = next
+                        continue
                     }
+                    if (code == HttpURLConnection.HTTP_NOT_FOUND) return null
+                    if (code != HttpURLConnection.HTTP_OK) break
+                    val out = java.io.ByteArrayOutputStream()
+                    conn.inputStream.use { input ->
+                        val buf = ByteArray(4096)
+                        var total = 0
+                        var r: Int
+                        while (input.read(buf).also { r = it } != -1) {
+                            total += r
+                            if (total > MAX_CHECKSUMS_BYTES) return null
+                            out.write(buf, 0, r)
+                        }
+                    }
+                    val body = out.toString(Charsets.UTF_8.name()).removePrefix("\uFEFF")
+                    if (body.isNotBlank()) return body
+                    break
+                } catch (_: Exception) {
+                    break
+                } finally {
+                    runCatching { conn.disconnect() }
                 }
-                return out.toString(Charsets.UTF_8.name())
-            } catch (_: Exception) {
-                return null
-            } finally {
-                runCatching { conn.disconnect() }
+            }
+            if (attempt == 0) {
+                runCatching { Thread.sleep(350L) }
             }
         }
         return null
@@ -212,6 +222,32 @@ object RnaApkVerifier {
             }
         }
         return null
+    }
+
+    /**
+     * Resolves the authoritative expected SHA-256 for a downloaded APK:
+     * 1. Always fetches fresh `SHA256SUMS.txt` from the trusted release URL / Pages mirror first
+     *    (so stale cached `update.json` / `plugin.json` hashes can never cause false failures).
+     * 2. Falls back to [expectedSha256Hint] only when `SHA256SUMS.txt` is unreachable.
+     */
+    fun resolveAuthoritativeExpectedSha256(
+        originalReleaseUrl: String,
+        assetFileName: String,
+        expectedSha256Hint: String = "",
+        fallbackSumsUrls: List<String> = listOf(WEBSITE_CHECKSUMS_URL),
+        candidateAssetNames: List<String> = emptyList(),
+        onPhase: ((String) -> Unit)? = null
+    ): String {
+        onPhase?.invoke("Downloading SHA-256 checksum...")
+        val fresh = fetchExpectedSha256ForAsset(
+            originalReleaseUrl = originalReleaseUrl,
+            assetFileName = assetFileName,
+            fallbackSumsUrls = fallbackSumsUrls,
+            candidateAssetNames = candidateAssetNames
+        )?.trim()?.lowercase(Locale.US).orEmpty()
+        onPhase?.invoke("Verifying SHA-256 checksum...")
+        if (fresh.isNotBlank()) return fresh
+        return expectedSha256Hint.trim().lowercase(Locale.US)
     }
 
     /**

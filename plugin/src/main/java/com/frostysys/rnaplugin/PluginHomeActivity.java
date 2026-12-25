@@ -210,6 +210,18 @@ public class PluginHomeActivity extends Activity {
             }
         });
 
+        View.OnFocusChangeListener tabFocusListener = new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (v instanceof Button) {
+                    Button b = (Button) v;
+                    b.setTextColor((hasFocus || b.isSelected()) ? 0xFF0D111A : 0xFFE6EAF2);
+                }
+            }
+        };
+        btnTabHome.setOnFocusChangeListener(tabFocusListener);
+        btnTabApps.setOnFocusChangeListener(tabFocusListener);
+
         btnAbout.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -350,6 +362,7 @@ public class PluginHomeActivity extends Activity {
                     return true;
                 }
             });
+            attachDockFocusFeedback(tile);
             rowFavorites.addView(tile);
         }
 
@@ -389,7 +402,23 @@ public class PluginHomeActivity extends Activity {
         txtGlyph.setText(glyph);
         txtLabel.setText(label);
         tile.setOnClickListener(clickListener);
+        attachDockFocusFeedback(tile);
         return tile;
+    }
+
+    private void attachDockFocusFeedback(final View tile) {
+        tile.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                float targetScale = hasFocus ? 1.07f : 1.0f;
+                v.animate().cancel();
+                v.animate().scaleX(targetScale).scaleY(targetScale).setDuration(110L).start();
+                View label = v.findViewById(R.id.txt_fav_label);
+                if (label instanceof TextView) {
+                    ((TextView) label).setTextColor(hasFocus ? 0xFFFFFFFF : 0xFFC7CFDF);
+                }
+            }
+        });
     }
 
     private void showAddFavoriteDialog() {

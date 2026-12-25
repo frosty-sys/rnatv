@@ -748,14 +748,14 @@ object RnaUpdateManager {
             }
             val apkUrl = obj.optString("apk_url").trim()
             val apkName = obj.optString("apk_name").trim()
-                .ifBlank { "RNA-Plugin-v${version.ifBlank { "0.04" }}-github.apk" }
+                .ifBlank { "RNA-Plugin-v${version.ifBlank { "0.05" }}-github.apk" }
             val htmlUrl = obj.optString("html_url").trim().ifBlank { GITHUB_RELEASES_PAGE_URL }
             val sha256 = obj.optString("sha256").trim().lowercase()
             val checksumsUrl = obj.optString("sha256sums_url").trim()
             if (version.isBlank() && apkUrl.isBlank()) return@runCatching null
             if (apkUrl.isNotBlank() && !isPluginAsset(apkName, apkUrl)) return@runCatching null
             PluginFeedInfo(
-                version = version.ifBlank { "0.04" },
+                version = version.ifBlank { "0.05" },
                 apkUrl = apkUrl,
                 apkName = apkName,
                 releasePageUrl = htmlUrl,
@@ -883,10 +883,10 @@ object RnaUpdateManager {
         }
         RnaPluginUpdateInfo(
             installedVersion = installed,
-            remoteVersion = remote.ifBlank { "0.04" },
+            remoteVersion = remote.ifBlank { "0.05" },
             updateAvailable = updateAvailable,
             apkDownloadUrl = asset?.first.orEmpty(),
-            apkAssetName = asset?.second ?: "RNA-Plugin-v${cleanRemote.ifBlank { "0.04" }}-github.apk",
+            apkAssetName = asset?.second ?: "RNA-Plugin-v${cleanRemote.ifBlank { "0.05" }}-github.apk",
             releasePageUrl = asset?.third ?: GITHUB_RELEASES_PAGE_URL,
             expectedSha256 = feed?.expectedSha256.orEmpty(),
             checksumsUrl = feed?.checksumsUrl.orEmpty()
@@ -922,7 +922,7 @@ object RnaUpdateManager {
 
         val feed = if (preferredUrl.isBlank()) fetchLatestPluginFeed() else null
         val asset = if (preferredUrl.isNotBlank()) {
-            Triple(preferredUrl, preferredAssetName.ifBlank { "RNA-Plugin-v0.04-github.apk" }, GITHUB_RELEASES_PAGE_URL)
+            Triple(preferredUrl, preferredAssetName.ifBlank { "RNA-Plugin-v0.05-github.apk" }, GITHUB_RELEASES_PAGE_URL)
         } else {
             findPluginApkAssetFromGitHub()
         }
@@ -1022,19 +1022,36 @@ object RnaUpdateManager {
                         runCatching { tmp.delete() }
                     }
 
-                    emitStatus("Verifying $assetName...")
+                    val finalMb = (written.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
                     val fallbackSums = buildList {
                         if (sumsHint.isNotBlank()) add(sumsHint)
                         com.frostysys.util.RnaApkVerifier.deriveChecksumsUrl(candidateUrl)?.let { add(it) }
                         add(com.frostysys.util.RnaApkVerifier.WEBSITE_CHECKSUMS_URL)
                     }.distinct()
-                    val expectedSha = shaHint.ifBlank {
-                        com.frostysys.util.RnaApkVerifier.fetchExpectedSha256ForAsset(
-                            originalReleaseUrl = originalUrl,
-                            assetFileName = assetName,
-                            fallbackSumsUrls = fallbackSums
-                        ).orEmpty()
-                    }
+                    val derivedNames = com.frostysys.util.RnaApkVerifier.deriveCanonicalReleaseAssetNames(
+                        context = context,
+                        apkFile = dest,
+                        expectedPackageName = RNA_PLUGIN_PACKAGE
+                    )
+                    val expectedSha = com.frostysys.util.RnaApkVerifier.resolveAuthoritativeExpectedSha256(
+                        originalReleaseUrl = originalUrl,
+                        assetFileName = assetName,
+                        expectedSha256Hint = shaHint,
+                        fallbackSumsUrls = fallbackSums,
+                        candidateAssetNames = derivedNames,
+                        onPhase = { phase ->
+                            onStatus(phase)
+                            onProgress?.invoke(
+                                ApkDownloadStatus.Downloading(
+                                    downloadedMb = finalMb,
+                                    remainingMb = 0f,
+                                    totalMb = finalMb,
+                                    progressFraction = 0.99f,
+                                    statusLabel = phase
+                                )
+                            )
+                        }
+                    )
                     val verify = com.frostysys.util.RnaApkVerifier.verifyUpdateApk(
                         context = context,
                         apkFile = dest,
@@ -1043,7 +1060,6 @@ object RnaUpdateManager {
                         expectedSha256Hex = expectedSha.takeIf { it.isNotBlank() },
                         requireChecksum = true
                     )
-                    val finalMb = (written.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
                     if (!verify.ok && verify.checksumFailed && verify.checksumUnavailable) {
                         val reason = verify.reason.ifBlank { "SHA-256 checksum unavailable" }
                         emitStatus("SHA-256 checksum unavailable")

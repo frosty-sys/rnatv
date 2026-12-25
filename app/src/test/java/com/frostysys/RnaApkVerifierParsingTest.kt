@@ -23,6 +23,10 @@ class RnaApkVerifierParsingTest {
 
         assertEquals(hashA, RnaApkVerifier.parseSha256Sums(sample, "RNA-v4.1.8-github.apk"))
         assertEquals(hashB, RnaApkVerifier.parseSha256Sums(sample, "sub/RNA-Plugin-v0.03-github.apk"))
+        assertEquals(
+            hashA,
+            RnaApkVerifier.parseSha256Sums("\uFEFF$hashA  RNA-v4.2.5-github.apk\r\n", "RNA-v4.2.5-github.apk")
+        )
         assertNull(RnaApkVerifier.parseSha256Sums(sample, "missing.apk"))
     }
 

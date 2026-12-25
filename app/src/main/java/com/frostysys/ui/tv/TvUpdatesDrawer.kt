@@ -23,8 +23,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -177,7 +179,8 @@ sealed interface ApkDownloadStatus {
         val downloadedMb: Float,
         val remainingMb: Float,
         val totalMb: Float,
-        val progressFraction: Float
+        val progressFraction: Float,
+        val statusLabel: String = ""
     ) : ApkDownloadStatus
     data class Completed(
         val apkFile: File,
@@ -459,33 +462,47 @@ internal fun openAllowInstallUnknownAppsSettings(context: Context) {
     Toast.makeText(context, "Open Settings > Security > Install Unknown Apps", Toast.LENGTH_LONG).show()
 }
 
+internal fun unwrapActivityContext(context: Context): Context {
+    var current: Context = context
+    var depth = 0
+    while (current is android.content.ContextWrapper && depth < 10) {
+        if (current is android.app.Activity) return current
+        val next = current.baseContext ?: break
+        if (next === current) break
+        current = next
+        depth++
+    }
+    return context
+}
+
 internal fun promptInstallApkFile(context: Context, apkFile: File): Boolean {
     if (BuildConfig.IS_FDROID) return false
     if (!apkFile.exists()) {
         Toast.makeText(context, "APK file no longer exists", Toast.LENGTH_SHORT).show()
         return false
     }
+    val launchCtx = unwrapActivityContext(context)
     // Check if permission to install packages is already granted on Android O+
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val canInstall = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        val canInstall = runCatching { launchCtx.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
         if (!canInstall) {
             Toast.makeText(
-                context,
+                launchCtx,
                 "Allow 'Install unknown apps' for RNA. TV, then tap Install APK Now.",
                 Toast.LENGTH_LONG
             ).show()
-            openAllowInstallUnknownAppsSettings(context)
+            openAllowInstallUnknownAppsSettings(launchCtx)
             return false
         }
     }
     return try {
         val contentUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
+            launchCtx,
+            "${launchCtx.packageName}.fileprovider",
             apkFile
         )
         val launchFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            if (context !is android.app.Activity) Intent.FLAG_ACTIVITY_NEW_TASK else 0
+            if (launchCtx !is android.app.Activity) Intent.FLAG_ACTIVITY_NEW_TASK else 0
 
         // Build ordered candidate intents that explicitly target the system Package Installer
         // so RNA's own FileExplorerActivity never intercepts the APK intent and bounces back.
@@ -689,6 +706,7 @@ internal suspend fun downloadRnaApkUpdate(
                     tmpFile.copyTo(destFile, overwrite = true)
                     runCatching { tmpFile.delete() }
                 }
+                val finalMb = (downloadedBytes.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
                 val derivedNames = com.frostysys.util.RnaApkVerifier.deriveCanonicalReleaseAssetNames(
                     context = context,
                     apkFile = destFile,
@@ -705,13 +723,25 @@ internal suspend fun downloadRnaApkUpdate(
                     com.frostysys.util.RnaApkVerifier.deriveChecksumsUrl(candidateUrl)?.let { add(it) }
                     add(com.frostysys.util.RnaApkVerifier.WEBSITE_CHECKSUMS_URL)
                 }.distinct()
-                val expectedSha = if (sha256Disabled) "" else expectedSha256Hint.ifBlank {
-                    com.frostysys.util.RnaApkVerifier.fetchExpectedSha256ForAsset(
+                val expectedSha = if (sha256Disabled) "" else {
+                    com.frostysys.util.RnaApkVerifier.resolveAuthoritativeExpectedSha256(
                         originalReleaseUrl = primaryUrl,
                         assetFileName = assetName,
+                        expectedSha256Hint = expectedSha256Hint,
                         fallbackSumsUrls = fallbackSums,
-                        candidateAssetNames = derivedNames
-                    ).orEmpty()
+                        candidateAssetNames = derivedNames,
+                        onPhase = { phase ->
+                            onStatusChange(
+                                ApkDownloadStatus.Downloading(
+                                    downloadedMb = finalMb,
+                                    remainingMb = 0f,
+                                    totalMb = finalMb,
+                                    progressFraction = 0.99f,
+                                    statusLabel = phase
+                                )
+                            )
+                        }
+                    )
                 }
                 val verify = com.frostysys.util.RnaApkVerifier.verifyUpdateApk(
                     context = context,
@@ -721,7 +751,6 @@ internal suspend fun downloadRnaApkUpdate(
                     expectedSha256Hex = expectedSha.takeIf { it.isNotBlank() },
                     requireChecksum = !sha256Disabled
                 )
-                val finalMb = (downloadedBytes.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
                 if (!verify.ok && verify.checksumFailed && verify.checksumUnavailable) {
                     emitStatus(
                         ApkDownloadStatus.ChecksumFailed(
@@ -982,6 +1011,7 @@ fun TvUpdatesSideDrawer(
                             tmpFile.copyTo(destFile, overwrite = true)
                             runCatching { tmpFile.delete() }
                         }
+                        val finalMb = (downloadedBytes.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
                         val resolvedPkg = expectedPackageName ?: context.packageName
                         val derivedNames = if (isSelfUpdate || !expectedPackageName.isNullOrBlank()) {
                             com.frostysys.util.RnaApkVerifier.deriveCanonicalReleaseAssetNames(context, destFile, resolvedPkg)
@@ -1003,13 +1033,25 @@ fun TvUpdatesSideDrawer(
                                 add(com.frostysys.util.RnaApkVerifier.WEBSITE_CHECKSUMS_URL)
                             }
                         }.distinct()
-                        val expectedSha = if (sha256Disabled) "" else expectedSha256Hint.ifBlank {
-                            com.frostysys.util.RnaApkVerifier.fetchExpectedSha256ForAsset(
+                        val expectedSha = if (sha256Disabled) "" else {
+                            com.frostysys.util.RnaApkVerifier.resolveAuthoritativeExpectedSha256(
                                 originalReleaseUrl = primaryUrl,
                                 assetFileName = assetName,
+                                expectedSha256Hint = expectedSha256Hint,
                                 fallbackSumsUrls = fallbackSums,
-                                candidateAssetNames = derivedNames
-                            ).orEmpty()
+                                candidateAssetNames = derivedNames,
+                                onPhase = { phase ->
+                                    onStatusChange(
+                                        ApkDownloadStatus.Downloading(
+                                            downloadedMb = finalMb,
+                                            remainingMb = 0f,
+                                            totalMb = finalMb,
+                                            progressFraction = 0.99f,
+                                            statusLabel = phase
+                                        )
+                                    )
+                                }
+                            )
                         }
                         val verify = if (isSelfUpdate || !expectedPackageName.isNullOrBlank()) {
                             com.frostysys.util.RnaApkVerifier.verifyUpdateApk(
@@ -1027,7 +1069,6 @@ fun TvUpdatesSideDrawer(
                                 expectedSha256Hex = expectedSha.takeIf { it.isNotBlank() }
                             )
                         }
-                        val finalMb = (downloadedBytes.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
                         if (!verify.ok && verify.checksumFailed && verify.checksumUnavailable) {
                             emitStatus(
                                 ApkDownloadStatus.ChecksumFailed(
@@ -1153,7 +1194,7 @@ fun TvUpdatesSideDrawer(
             initialDescription = overrideDescription?.takeIf { it.isNotBlank() } ?: RnaUpdateManager.RNA_PLUGIN_DESCRIPTION,
             isHardcodedPlugin = true,
             statusBadge = badge,
-            targetFileName = status?.apkAssetName?.ifBlank { "RNA-Plugin-v0.04-github.apk" } ?: "RNA-Plugin-v0.04-github.apk",
+            targetFileName = status?.apkAssetName?.ifBlank { "RNA-Plugin-v0.05-github.apk" } ?: "RNA-Plugin-v0.05-github.apk",
             expectedSha256 = status?.expectedSha256.orEmpty(),
             checksumsUrl = status?.checksumsUrl.orEmpty()
         )
@@ -1274,8 +1315,10 @@ fun TvUpdatesSideDrawer(
             isLoadingAppDescription = true
             scope.launch {
                 val status = RnaUpdateManager.fetchPluginStoreStatus(context)
-                selectedStoreApp = buildHardcodedPluginItem(status)
-                selectedAppDescription = RnaUpdateManager.RNA_PLUGIN_DESCRIPTION
+                if (selectedStoreApp?.isHardcodedPlugin == true) {
+                    selectedStoreApp = buildHardcodedPluginItem(status)
+                    selectedAppDescription = RnaUpdateManager.RNA_PLUGIN_DESCRIPTION
+                }
                 isLoadingAppDescription = false
             }
             return
@@ -1895,7 +1938,24 @@ private fun RnaMainUpdaterContent(
             }
         }
 
-        // 3. Pulled Description Card (Shows version badge + First Sentence + "More" popup for full changelog)
+        // 3. Animated Material 3 Expressive APK Download Progress Card ABOVE Description
+        AnimatedVisibility(
+            visible = downloadStatus !is ApkDownloadStatus.Idle,
+            enter = expandVertically(animationSpec = tween(260, easing = FastOutSlowInEasing)) +
+                fadeIn(animationSpec = tween(220)),
+            exit = shrinkVertically(animationSpec = tween(200, easing = FastOutSlowInEasing)) +
+                fadeOut(animationSpec = tween(150))
+        ) {
+            ExpressiveApkDownloadCard(
+                context = context,
+                title = "RNA. Update Package (rna.apk)",
+                downloadStatus = downloadStatus,
+                onRetry = onCheckForUpdates,
+                onDeleteFile = onDeleteDownloadedApk
+            )
+        }
+
+        // 4. Pulled Description Card (Slides down smoothly when download starts)
         if (hasCheckedUpdate || updateDescription.isNotBlank()) {
             val summaryText = parsedInfo?.firstSentence?.ifBlank { updateDescription } ?: updateDescription
             val hasMoreText = updateDescription.length > summaryText.length + 4
@@ -1971,15 +2031,6 @@ private fun RnaMainUpdaterContent(
                 }
             }
         }
-
-        // 4. Material 3 Expressive APK Download Progress & Install / Delete Controls
-        ExpressiveApkDownloadCard(
-            context = context,
-            title = "RNA. Update Package (rna.apk)",
-            downloadStatus = downloadStatus,
-            onRetry = onCheckForUpdates,
-            onDeleteFile = onDeleteDownloadedApk
-        )
 
         // 5. "More Apps" Button right under the APK & Description
         var moreAppsFocused by remember { mutableStateOf(false) }
@@ -2162,7 +2213,13 @@ private fun RnaMainUpdaterContent(
                     onCheckedChange = { next ->
                         allUpdateNotifs = next
                         RnaUpdateManager.setUpdateRemindersEnabled(context, next)
-                    }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF10131C),
+                        checkedTrackColor = CyanPrimary,
+                        uncheckedThumbColor = Color(0xFF9EA5B8),
+                        uncheckedTrackColor = Color(0xFF282E44)
+                    )
                 )
             }
         }
@@ -2214,7 +2271,17 @@ private fun RnaMainUpdaterContent(
                     onCheckedChange = { next ->
                         pluginUpdateNotifs = next
                         RnaUpdateManager.setPluginUpdateRemindersEnabled(context, next)
-                    }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF10131C),
+                        checkedTrackColor = CyanPrimary,
+                        uncheckedThumbColor = Color(0xFF9EA5B8),
+                        uncheckedTrackColor = Color(0xFF282E44),
+                        disabledCheckedThumbColor = Color(0xFF474E63),
+                        disabledCheckedTrackColor = Color(0xFF23283A),
+                        disabledUncheckedThumbColor = Color(0xFF474E63),
+                        disabledUncheckedTrackColor = Color(0xFF1E2232)
+                    )
                 )
             }
         }
@@ -2303,7 +2370,7 @@ private fun ExpressiveApkDownloadCard(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Updating • Saving to Downloads",
+                                text = downloadStatus.statusLabel.ifBlank { "Downloading update" },
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.sp
@@ -2964,7 +3031,7 @@ private fun MoreAppDetailView(
     LaunchedEffect(downloadStatus::class) {
         if (downloadStatus !is ApkDownloadStatus.Idle) {
             delay(80L)
-            runCatching { scrollState.animateScrollTo(scrollState.maxValue) }
+            runCatching { scrollState.animateScrollTo(0) }
         }
     }
 
@@ -3037,7 +3104,80 @@ private fun MoreAppDetailView(
             }
         }
 
-        // Description Card
+        // Download App Button (stays focusable during download so TV D-pad focus never drops to Close!)
+        var dlFocused by remember { mutableStateOf(false) }
+        val isDownloadingNow = downloadStatus is ApkDownloadStatus.Downloading
+        val dlLabel = (downloadStatus as? ApkDownloadStatus.Downloading)?.statusLabel.orEmpty()
+        val dlScale by animateFloatPerf(
+            targetValue = if (dlFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "MoreAppDlBtnScale"
+        )
+        Button(
+            onClick = onDownloadClick,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = when {
+                    dlFocused -> Color.White
+                    isDownloadingNow -> Color(0xFF283044)
+                    else -> CyanPrimary
+                },
+                contentColor = if (dlFocused || !isDownloadingNow) Color(0xFF10131C) else Color.White
+            ),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .scale(dlScale)
+                .focusRequester(downloadBtnFocusRequester)
+                .onFocusChanged { dlFocused = it.isFocused }
+                .focusable()
+                .testTag("tv_more_app_download_btn")
+        ) {
+            if (isDownloadingNow) {
+                CircularProgressIndicator(
+                    color = if (dlFocused) Color(0xFF10131C) else CyanPrimary,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = if (dlLabel.isNotBlank()) dlLabel else "Downloading... (OK to Cancel)",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.CloudDownload,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = if (downloadStatus is ApkDownloadStatus.Completed) "Download APK Again" else "Download ${app.name}",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp
+                )
+            }
+        }
+
+        // Animated Expressive Progress, Install Prompt & Delete File Card ABOVE Description
+        AnimatedVisibility(
+            visible = downloadStatus !is ApkDownloadStatus.Idle,
+            enter = expandVertically(animationSpec = tween(260, easing = FastOutSlowInEasing)) +
+                fadeIn(animationSpec = tween(220)),
+            exit = shrinkVertically(animationSpec = tween(200, easing = FastOutSlowInEasing)) +
+                fadeOut(animationSpec = tween(150))
+        ) {
+            ExpressiveApkDownloadCard(
+                context = context,
+                title = if (app.isHardcodedPlugin) app.targetFileName.ifBlank { "RNA-Plugin-v0.05-github.apk" } else "${app.name} (${app.targetFileName.ifBlank { "${app.folderId.ifBlank { "app${app.index}" }}.apk" }})",
+                downloadStatus = downloadStatus,
+                onRetry = onDownloadClick,
+                onDeleteFile = onDeleteDownloadedApk
+            )
+        }
+
+        // Description Card (Smoothly pushed down when download card expands)
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = Color(0xFF181C2B),
@@ -3079,69 +3219,5 @@ private fun MoreAppDetailView(
                 }
             }
         }
-
-        // Download App Button (stays focusable during download so TV D-pad focus never drops to Close!)
-        var dlFocused by remember { mutableStateOf(false) }
-        val isDownloadingNow = downloadStatus is ApkDownloadStatus.Downloading
-        val dlScale by animateFloatPerf(
-            targetValue = if (dlFocused && !TvPerformanceMode.animationsDisabled) 1.03f else 1f,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            label = "MoreAppDlBtnScale"
-        )
-        Button(
-            onClick = onDownloadClick,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = when {
-                    dlFocused -> Color.White
-                    isDownloadingNow -> Color(0xFF283044)
-                    else -> CyanPrimary
-                },
-                contentColor = if (dlFocused || !isDownloadingNow) Color(0xFF10131C) else Color.White
-            ),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .scale(dlScale)
-                .focusRequester(downloadBtnFocusRequester)
-                .onFocusChanged { dlFocused = it.isFocused }
-                .focusable()
-                .testTag("tv_more_app_download_btn")
-        ) {
-            if (isDownloadingNow) {
-                CircularProgressIndicator(
-                    color = if (dlFocused) Color(0xFF10131C) else CyanPrimary,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Downloading... (OK to Cancel)",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 14.sp
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Default.CloudDownload,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = if (downloadStatus is ApkDownloadStatus.Completed) "Download APK Again" else "Download ${app.name}",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 14.sp
-                )
-            }
-        }
-
-        // Expressive Progress, Install Prompt & Delete File Button
-        ExpressiveApkDownloadCard(
-            context = context,
-            title = if (app.isHardcodedPlugin) app.targetFileName.ifBlank { "RNA-Plugin-v0.04-github.apk" } else "${app.name} (${app.targetFileName.ifBlank { "${app.folderId.ifBlank { "app${app.index}" }}.apk" }})",
-            downloadStatus = downloadStatus,
-            onRetry = onDownloadClick,
-            onDeleteFile = onDeleteDownloadedApk
-        )
     }
 }
