@@ -4,12 +4,21 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
-import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Verifies downloaded update & plugin APKs staged in app-private storage (`filesDir/updates/`):
@@ -31,7 +40,47 @@ object RnaApkVerifier {
     const val RNA_PLUGIN_PACKAGE = "com.frostysys.rnaplugin"
     const val WEBSITE_CHECKSUMS_URL = "https://frosty-sys.github.io/rnatv/update/SHA256SUMS.txt"
 
+    private const val TAG = "RnaApkVerifier"
     private const val MAX_CHECKSUMS_BYTES = 256 * 1024
+    private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
+
+    private val ipv4FirstDns = Dns { hostname ->
+        val addresses = Dns.SYSTEM.lookup(hostname)
+        addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
+    }
+
+    internal val sharedOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(ipv4FirstDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    internal data class TextFetchResult(
+        val body: String? = null,
+        val diagnostic: String = ""
+    )
+
+    data class ChecksumResolution(
+        val expectedSha256: String = "",
+        val source: String = "",
+        val diagnostic: String = ""
+    )
+
+    fun isValidSha256Hex(raw: String?): Boolean {
+        val cleaned = raw?.trim()?.removePrefix("sha256:")?.removePrefix("SHA256:")?.lowercase(Locale.US).orEmpty()
+        return HEX_64_REGEX.matches(cleaned)
+    }
+
+    fun normalizeSha256Digest(raw: String?): String {
+        val cleaned = raw?.trim()?.removePrefix("sha256:")?.removePrefix("SHA256:")?.lowercase(Locale.US).orEmpty()
+        return if (HEX_64_REGEX.matches(cleaned)) cleaned else ""
+    }
 
     val TRUSTED_RELEASE_HOSTS: Set<String> = setOf(
         "frosty-sys.github.io",
@@ -58,7 +107,7 @@ object RnaApkVerifier {
 
     fun isTrustedReleaseUrl(rawUrl: String): Boolean {
         if (!RnaNetworkPolicy.isStrictHttpsUrl(rawUrl)) return false
-        val host = runCatching { URL(rawUrl.trim()).host?.lowercase(Locale.US) }.getOrNull() ?: return false
+        val host = RnaNetworkPolicy.extractLowercaseHost(rawUrl) ?: return false
         return host in TRUSTED_RELEASE_HOSTS
     }
 
@@ -140,70 +189,114 @@ object RnaApkVerifier {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun fetchTrustedText(startUrl: String, timeoutMs: Int = 10000): String? {
-        for (attempt in 0 until 2) {
-            var current = startUrl
+    internal suspend fun fetchTrustedTextWithDiagnostic(
+        startUrl: String,
+        maxRetries: Int = 3
+    ): TextFetchResult = withContext(Dispatchers.IO) {
+        val backoffs = longArrayOf(500L, 1200L, 2500L)
+        var lastDiag = "No response"
+        for (attempt in 0 until maxRetries) {
+            var current = startUrl.trim()
+            var retryable = true
             for (hop in 0 until 6) {
-                if (!isTrustedReleaseUrl(current)) return null
-                val conn = (URL(current).openConnection() as? HttpURLConnection) ?: break
-                conn.apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs + 4000
-                    requestMethod = "GET"
-                    setRequestProperty("Accept", "text/plain, */*")
-                    setRequestProperty("Cache-Control", "no-cache")
-                    setRequestProperty("User-Agent", "RNA-TV-Launcher/${com.frostysys.BuildConfig.VERSION_NAME}")
+                if (!isTrustedReleaseUrl(current)) {
+                    val host = RnaNetworkPolicy.extractLowercaseHost(current).orEmpty()
+                    lastDiag = "Untrusted redirect host: ${host.ifBlank { current }}"
+                    Log.w(TAG, lastDiag)
+                    return@withContext TextFetchResult(null, lastDiag)
                 }
+                val req = Request.Builder()
+                    .url(current)
+                    .get()
+                    .header("Accept", "text/plain, */*")
+                    .header("Cache-Control", "no-cache")
+                    .header("User-Agent", "RNA-TV-Launcher/${com.frostysys.BuildConfig.VERSION_NAME}")
+                    .build()
+                var redirected = false
                 try {
-                    val code = conn.responseCode
-                    if (code in 300..399) {
-                        val loc = conn.getHeaderField("Location") ?: break
-                        val next = URL(URL(current), loc).toString()
-                        if (!isTrustedReleaseUrl(next)) return null
-                        current = next
-                        continue
-                    }
-                    if (code == HttpURLConnection.HTTP_NOT_FOUND) return null
-                    if (code != HttpURLConnection.HTTP_OK) break
-                    val out = java.io.ByteArrayOutputStream()
-                    conn.inputStream.use { input ->
+                    sharedOkHttpClient.newCall(req).execute().use { resp ->
+                        val code = resp.code
+                        if (code in 300..399) {
+                            val loc = resp.header("Location")
+                            if (loc.isNullOrBlank()) {
+                                lastDiag = "HTTP $code redirect missing Location"
+                                retryable = false
+                                return@use
+                            }
+                            val next = runCatching { URL(URL(current), loc).toString() }.getOrNull()
+                            if (next.isNullOrBlank() || !isTrustedReleaseUrl(next)) {
+                                val nextHost = RnaNetworkPolicy.extractLowercaseHost(next).orEmpty()
+                                lastDiag = "Blocked redirect host: ${nextHost.ifBlank { loc }}"
+                                Log.w(TAG, lastDiag)
+                                return@withContext TextFetchResult(null, lastDiag)
+                            }
+                            current = next
+                            redirected = true
+                            return@use
+                        }
+                        if (code == 404) {
+                            lastDiag = "HTTP 404 (${RnaNetworkPolicy.extractLowercaseHost(current).orEmpty()})"
+                            Log.w(TAG, "Checksum file missing: $lastDiag")
+                            return@withContext TextFetchResult(null, lastDiag)
+                        }
+                        if (!resp.isSuccessful) {
+                            lastDiag = "HTTP $code (${RnaNetworkPolicy.extractLowercaseHost(current).orEmpty()})"
+                            Log.w(TAG, "Checksum fetch non-2xx: $lastDiag")
+                            retryable = code >= 500 || code == 429 || code == 408
+                            return@use
+                        }
+                        val source = resp.body.source()
+                        val bytes = java.io.ByteArrayOutputStream()
                         val buf = ByteArray(4096)
                         var total = 0
-                        var r: Int
-                        while (input.read(buf).also { r = it } != -1) {
-                            total += r
-                            if (total > MAX_CHECKSUMS_BYTES) return null
-                            out.write(buf, 0, r)
+                        while (true) {
+                            val read = source.read(buf)
+                            if (read == -1) break
+                            total += read
+                            if (total > MAX_CHECKSUMS_BYTES) {
+                                lastDiag = "Checksum file exceeded max size ($MAX_CHECKSUMS_BYTES bytes)"
+                                Log.w(TAG, lastDiag)
+                                return@withContext TextFetchResult(null, lastDiag)
+                            }
+                            bytes.write(buf, 0, read)
                         }
+                        val body = bytes.toString(Charsets.UTF_8.name()).removePrefix("\uFEFF")
+                        if (body.isNotBlank()) {
+                            return@withContext TextFetchResult(body, "")
+                        }
+                        lastDiag = "Empty checksum response"
+                        retryable = true
                     }
-                    val body = out.toString(Charsets.UTF_8.name()).removePrefix("\uFEFF")
-                    if (body.isNotBlank()) return body
+                    if (redirected) continue
                     break
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    lastDiag = "${e.javaClass.simpleName}: ${e.message ?: "network error"}"
+                    Log.w(TAG, "Checksum fetch failed (attempt ${attempt + 1}/$maxRetries) for $current", e)
                     break
-                } finally {
-                    runCatching { conn.disconnect() }
                 }
             }
-            if (attempt == 0) {
-                runCatching { Thread.sleep(350L) }
+            if (!retryable) break
+            if (attempt < maxRetries - 1) {
+                delay(backoffs.getOrElse(attempt) { 2000L })
             }
         }
-        return null
+        return@withContext TextFetchResult(null, lastDiag)
     }
 
     /**
-     * Fetches expected SHA-256 for [assetFileName] from `SHA256SUMS.txt` on the original release URL
-     * (NEVER the post-redirect CDN URL), falling back to optional [fallbackSumsUrls] (e.g. GitHub Pages mirror).
+     * Fetches expected SHA-256 for [assetFileName] checking the direct Pages mirror first
+     * (no CDN redirect), then release-hosted `SHA256SUMS.txt`.
      */
-    fun fetchExpectedSha256ForAsset(
+    suspend fun fetchExpectedSha256ForAsset(
         originalReleaseUrl: String,
         assetFileName: String,
         fallbackSumsUrls: List<String> = listOf(WEBSITE_CHECKSUMS_URL),
         candidateAssetNames: List<String> = emptyList()
-    ): String? {
+    ): ChecksumResolution {
         val candidates = buildList {
+            // Priority (2): direct GitHub Pages mirror first (no CDN redirect hop)
+            add(WEBSITE_CHECKSUMS_URL)
+            // Priority (3): release-hosted SHA256SUMS.txt and any explicit hint URLs
             deriveChecksumsUrl(originalReleaseUrl)?.let { add(it) }
             fallbackSumsUrls.forEach { if (it.isNotBlank() && isTrustedReleaseUrl(it)) add(it) }
         }.distinct()
@@ -214,23 +307,60 @@ object RnaApkVerifier {
             candidateAssetNames.forEach { if (it.isNotBlank()) add(it) }
         }.distinctBy { extractAssetBasename(it).lowercase(Locale.US) }
 
+        val diagnostics = mutableListOf<String>()
         for (sumsUrl in candidates) {
-            val text = fetchTrustedText(sumsUrl) ?: continue
+            val result = fetchTrustedTextWithDiagnostic(sumsUrl)
+            val text = result.body
+            if (text.isNullOrBlank()) {
+                diagnostics.add("${RnaNetworkPolicy.extractLowercaseHost(sumsUrl) ?: sumsUrl}: ${result.diagnostic}")
+                continue
+            }
             for (name in nameCandidates) {
                 val matched = parseSha256Sums(text, name)
-                if (!matched.isNullOrBlank()) return matched
+                if (!matched.isNullOrBlank()) {
+                    return ChecksumResolution(
+                        expectedSha256 = matched,
+                        source = RnaNetworkPolicy.extractLowercaseHost(sumsUrl) ?: sumsUrl
+                    )
+                }
             }
+            diagnostics.add("${RnaNetworkPolicy.extractLowercaseHost(sumsUrl) ?: sumsUrl}: asset not listed")
         }
-        return null
+        val combined = diagnostics.joinToString(" | ").ifBlank { "SHA256SUMS.txt unreachable" }
+        return ChecksumResolution(expectedSha256 = "", source = "", diagnostic = combined)
     }
 
     /**
-     * Resolves the authoritative expected SHA-256 for a downloaded APK:
-     * 1. Always fetches fresh `SHA256SUMS.txt` from the trusted release URL / Pages mirror first
-     *    (so stale cached `update.json` / `plugin.json` hashes can never cause false failures).
-     * 2. Falls back to [expectedSha256Hint] only when `SHA256SUMS.txt` is unreachable.
+     * Resolves the expected SHA-256 using the U-4 priority chain:
+     * 1. Valid 64-hex [expectedSha256Hint] from `update.json` / GitHub `asset.digest`
+     * 2. `https://frosty-sys.github.io/rnatv/update/SHA256SUMS.txt` (direct mirror)
+     * 3. GitHub Release `SHA256SUMS.txt`
      */
-    fun resolveAuthoritativeExpectedSha256(
+    suspend fun resolveAuthoritativeExpectedSha256Detailed(
+        originalReleaseUrl: String,
+        assetFileName: String,
+        expectedSha256Hint: String = "",
+        fallbackSumsUrls: List<String> = listOf(WEBSITE_CHECKSUMS_URL),
+        candidateAssetNames: List<String> = emptyList(),
+        onPhase: ((String) -> Unit)? = null
+    ): ChecksumResolution {
+        val hint = normalizeSha256Digest(expectedSha256Hint)
+        if (hint.isNotBlank()) {
+            onPhase?.invoke("Verifying SHA-256 checksum...")
+            return ChecksumResolution(expectedSha256 = hint, source = "release metadata")
+        }
+        onPhase?.invoke("Downloading SHA-256 checksum...")
+        val resolved = fetchExpectedSha256ForAsset(
+            originalReleaseUrl = originalReleaseUrl,
+            assetFileName = assetFileName,
+            fallbackSumsUrls = fallbackSumsUrls,
+            candidateAssetNames = candidateAssetNames
+        )
+        onPhase?.invoke("Verifying SHA-256 checksum...")
+        return resolved
+    }
+
+    suspend fun resolveAuthoritativeExpectedSha256(
         originalReleaseUrl: String,
         assetFileName: String,
         expectedSha256Hint: String = "",
@@ -238,16 +368,14 @@ object RnaApkVerifier {
         candidateAssetNames: List<String> = emptyList(),
         onPhase: ((String) -> Unit)? = null
     ): String {
-        onPhase?.invoke("Downloading SHA-256 checksum...")
-        val fresh = fetchExpectedSha256ForAsset(
+        return resolveAuthoritativeExpectedSha256Detailed(
             originalReleaseUrl = originalReleaseUrl,
             assetFileName = assetFileName,
+            expectedSha256Hint = expectedSha256Hint,
             fallbackSumsUrls = fallbackSumsUrls,
-            candidateAssetNames = candidateAssetNames
-        )?.trim()?.lowercase(Locale.US).orEmpty()
-        onPhase?.invoke("Verifying SHA-256 checksum...")
-        if (fresh.isNotBlank()) return fresh
-        return expectedSha256Hint.trim().lowercase(Locale.US)
+            candidateAssetNames = candidateAssetNames,
+            onPhase = onPhase
+        ).expectedSha256
     }
 
     /**

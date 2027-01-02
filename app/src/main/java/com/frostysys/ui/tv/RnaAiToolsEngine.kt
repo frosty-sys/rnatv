@@ -1194,8 +1194,8 @@ internal fun fetchWebsiteLogoDataUriOrUrl(
             }
 
             // Parse linked web manifest.json icons
-            if (!manifestHref.isNullOrBlank()) {
-                val mfResp = fetchBytesIfValid(manifestHref!!, acceptHtml = false)
+            manifestHref?.takeIf { it.isNotBlank() }?.let { safeManifestHref ->
+                val mfResp = fetchBytesIfValid(safeManifestHref, acceptHtml = false)
                 if (mfResp != null) {
                     runCatching {
                         val obj = org.json.JSONObject(String(mfResp.first, Charsets.UTF_8))
@@ -1205,7 +1205,7 @@ internal fun fetchWebsiteLogoDataUriOrUrl(
                                 val iconObj = icons.optJSONObject(i) ?: continue
                                 val src = iconObj.optString("src").trim()
                                 if (src.isBlank()) continue
-                                val resolved = java.net.URL(java.net.URL(manifestHref!!), src).toString()
+                                val resolved = java.net.URL(java.net.URL(safeManifestHref), src).toString()
                                 val sz = parseSizeScore(iconObj.optString("sizes"))
                                 val type = iconObj.optString("type").lowercase(Locale.US)
                                 val bonus = if (type.contains("svg") || resolved.endsWith(".svg", true)) -5000 else 1500

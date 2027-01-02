@@ -2,6 +2,7 @@ package com.frostysys.ui.tv.ultralite
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -14,28 +15,41 @@ import com.frostysys.ui.tv.KEY_CONTROL_APP_ICON_SHAPE
 import com.frostysys.ui.tv.TvAppIconShape
 
 /**
- * Pure Android View Apps Grid tab supporting all 19 [TvAppIconShape] masks,
- * dynamic span width for square vs 16:9 wide banners, filter chips, and
- * virtual utility entries (RNA AI, File Explorer, Screen Time, ADB Tools, Help).
+ * Pure Android View Apps Grid tab matching GoogleTvAppsTab:
+ * - Filter chips (`All`, `Favorites`, `Web Apps`, `RNA Tools`, `Hidden`) with count badges
+ * - M3 Tonal Spot active chip colors (`#FF303F9F` / `#FFDEE0FF`)
+ * - Sort toggle (`A–Z`, `Recent`, `Installed`)
+ * - `+ Create RNA App` & `Search Apps` header actions
  */
 class UltraAppsController(
     private val context: Context,
     private val prefs: SharedPreferences,
     private val onLaunchApp: (UltraAppItem) -> Unit,
-    private val onAppLongClick: (UltraAppItem, View) -> Unit
+    private val onAppLongClick: (UltraAppItem, View) -> Unit,
+    private val onCreateRnaApp: () -> Unit = {},
+    private val onSearchApps: () -> Unit = {}
 ) {
     private enum class Filter(val label: String) {
         ALL("All"),
         FAVORITES("Favorites"),
         RNA_WEB("Web Apps"),
-        TOOLS("RNA Tools")
+        TOOLS("RNA Tools"),
+        HIDDEN("Hidden")
+    }
+
+    private enum class SortMode(val label: String) {
+        ALPHA("A–Z"),
+        RECENT("Recent"),
+        ORDER("Custom")
     }
 
     private var activeFilter = Filter.ALL
+    private var sortMode = SortMode.ORDER
     private var allItems: List<UltraAppItem> = emptyList()
     private var rootLayout: LinearLayout? = null
     private var gridRv: RecyclerView? = null
     private var filterChips = mutableMapOf<Filter, TextView>()
+    private var sortBtn: TextView? = null
     private var adapter: UltraAppAdapter? = null
 
     fun getFirstFocusable(): View? = gridRv
@@ -55,7 +69,7 @@ class UltraAppsController(
             clipToPadding = false
             setPadding(context.dpPx(28), context.dpPx(8), context.dpPx(28), context.dpPx(20))
         }
-        val filterRow = LinearLayout(context).apply {
+        val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, context.dpPx(12))
@@ -64,22 +78,21 @@ class UltraAppsController(
         Filter.entries.forEach { f ->
             val chip = TextView(context).apply {
                 text = f.label
-                textSize = 12.5f
+                textSize = 12f
                 isFocusable = true
                 isClickable = true
                 isSelected = (f == activeFilter)
                 gravity = Gravity.CENTER
                 tag = "font_display"
                 typeface = UltraFontApplier.displayTypeface(context, bold = true)
-                setBackgroundResource(R.drawable.ultra_pill_selector)
-                setTextColor(if (f == activeFilter) context.ultraColor(R.color.ultra_primary) else context.ultraColor(R.color.ultra_on_surface))
-                setPadding(context.dpPx(16), context.dpPx(8), context.dpPx(16), context.dpPx(8))
+                setPadding(context.dpPx(14), context.dpPx(8), context.dpPx(14), context.dpPx(8))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     context.dpPx(38)
                 ).apply { marginEnd = context.dpPx(8) }
                 setOnFocusChangeListener { v, hasFocus ->
-                    applyUltraCapsuleFocusStyle(v, hasFocus, activeFilter == f)
+                    styleChip(v as TextView, activeFilter == f, hasFocus)
+                    UltraMotionEngine.animateFocusScale(v, hasFocus, 1.05f)
                 }
                 setOnClickListener {
                     activeFilter = f
@@ -87,10 +100,29 @@ class UltraAppsController(
                     applyFilter()
                 }
             }
+            styleChip(chip, f == activeFilter, false)
             filterChips[f] = chip
-            filterRow.addView(chip)
+            headerRow.addView(chip)
         }
-        root.addView(filterRow)
+
+        headerRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+
+        val sBtn = makeActionPill("Sort: ${sortMode.label}") {
+            val nextIdx = (sortMode.ordinal + 1) % SortMode.entries.size
+            sortMode = SortMode.entries[nextIdx]
+            sortBtn?.text = "Sort: ${sortMode.label}"
+            applyFilter()
+        }
+        sortBtn = sBtn
+        headerRow.addView(sBtn)
+
+        val searchBtn = makeActionPill("Search") { onSearchApps() }
+        headerRow.addView(searchBtn)
+
+        val createBtn = makeActionPill("+ Create App") { onCreateRnaApp() }
+        headerRow.addView(createBtn)
+
+        root.addView(headerRow)
 
         val shape = currentShape()
         val rv = RecyclerView(context).apply {
@@ -113,6 +145,7 @@ class UltraAppsController(
         gridRv = rv
         root.addView(rv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         rootLayout = root
+        updateChipStates()
         applyFilter()
         return root
     }
@@ -125,6 +158,7 @@ class UltraAppsController(
     fun refreshShapeAndData() {
         val shape = currentShape()
         (gridRv?.layoutManager as? GridLayoutManager)?.spanCount = computeSpan(shape)
+        updateChipStates()
         applyFilter()
     }
 
@@ -138,23 +172,83 @@ class UltraAppsController(
         return (usableDp / cellDp).toInt().coerceIn(3, 9)
     }
 
+    private fun countFor(f: Filter): Int = when (f) {
+        Filter.ALL -> virtualTools().size + allItems.count { !it.isHidden }
+        Filter.FAVORITES -> allItems.count { it.isFavorite && !it.isHidden }
+        Filter.RNA_WEB -> allItems.count { it.isRnaApp && !it.isHidden }
+        Filter.TOOLS -> virtualTools().size
+        Filter.HIDDEN -> allItems.count { it.isHidden }
+    }
+
+    private fun styleChip(chip: TextView, selected: Boolean, focused: Boolean) {
+        val dp = context.resources.displayMetrics.density
+        chip.background = GradientDrawable().apply {
+            cornerRadius = 999f * dp
+            when {
+                focused -> {
+                    setColor(context.ultraColor(R.color.ultra_white))
+                    setStroke((2f * dp).toInt(), context.ultraColor(R.color.ultra_white))
+                }
+                selected -> {
+                    setColor(context.ultraColor(R.color.ultra_primary_container))
+                    setStroke((1f * dp).toInt(), context.ultraColor(R.color.ultra_primary))
+                }
+                else -> {
+                    setColor(context.ultraColor(R.color.ultra_card_surface))
+                    setStroke((1f * dp).toInt(), context.ultraColor(R.color.ultra_outline_variant))
+                }
+            }
+        }
+        chip.setTextColor(
+            when {
+                focused -> context.ultraColor(R.color.ultra_on_focus_white)
+                selected -> context.ultraColor(R.color.ultra_on_primary_container)
+                else -> context.ultraColor(R.color.ultra_on_surface)
+            }
+        )
+    }
+
+    private fun makeActionPill(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+        text = label
+        textSize = 12f
+        isFocusable = true
+        isClickable = true
+        gravity = Gravity.CENTER
+        tag = "font_display"
+        typeface = UltraFontApplier.displayTypeface(context, bold = true)
+        setBackgroundResource(R.drawable.ultra_capsule_btn_selector)
+        setTextColor(context.ultraColor(R.color.ultra_on_surface))
+        setPadding(context.dpPx(14), context.dpPx(8), context.dpPx(14), context.dpPx(8))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            context.dpPx(38)
+        ).apply { marginStart = context.dpPx(6) }
+        setOnFocusChangeListener { v, f -> applyUltraCapsuleFocusStyle(v, f) }
+        setOnClickListener { onClick() }
+    }
+
     private fun updateChipStates() {
         filterChips.forEach { (f, chip) ->
             val sel = f == activeFilter
             chip.isSelected = sel
-            if (!chip.isFocused) {
-                chip.setTextColor(if (sel) context.ultraColor(R.color.ultra_primary) else context.ultraColor(R.color.ultra_on_surface))
-            }
+            chip.text = "${f.label} (${countFor(f)})"
+            styleChip(chip, sel, chip.isFocused)
         }
     }
 
     private fun applyFilter() {
-        val filtered = when (activeFilter) {
+        val base = when (activeFilter) {
             Filter.ALL -> virtualTools() + allItems.filterNot { it.isHidden }
             Filter.FAVORITES -> allItems.filter { it.isFavorite && !it.isHidden }
             Filter.RNA_WEB -> allItems.filter { it.isRnaApp && !it.isHidden }
             Filter.TOOLS -> virtualTools()
+            Filter.HIDDEN -> allItems.filter { it.isHidden }
         }
-        adapter?.submit(filtered, currentShape(), true)
+        val sorted = when (sortMode) {
+            SortMode.ALPHA -> base.sortedBy { it.title.lowercase() }
+            SortMode.RECENT -> base.sortedByDescending { it.lastUsedMs }
+            SortMode.ORDER -> base
+        }
+        adapter?.submit(sorted, currentShape(), true)
     }
 }

@@ -2184,9 +2184,7 @@ fun GoogleTvLauncherScreen(
             .testTag("google_tv_launcher_root")
     ) {
         // 1. Full-Screen Static, Slideshow, OR Live Video Wallpaper Backdrop
-        if (ultraModeEnabled) {
-            UltraLiteWallpaperBackdrop(activeWallpaperUri = effectiveHomeWallpaperUri)
-        } else if (slideshowConfig.useAsHomeWallpaper && slideshowPhotos.isNotEmpty()) {
+        if (slideshowConfig.useAsHomeWallpaper && slideshowPhotos.isNotEmpty()) {
             PerfAnimatedContent(
                 targetState = effectiveHomeWallpaperUri,
                 transitionSpec = {
@@ -2314,58 +2312,6 @@ fun GoogleTvLauncherScreen(
                 enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
                 exit = shrinkVertically(animationSpec = tween(240)) + fadeOut(animationSpec = tween(180))
             ) {
-                if (ultraModeEnabled) {
-                    UltraLiteTopBar(
-                        activeProfile = activeProfile,
-                        onProfileClick = { showProfileDialog = true },
-                        selectedTab = tvTab,
-                        showBrowserTab = !browserAsStandaloneApp,
-                        onSelectTab = { nextTab ->
-                            movingAppKey = null
-                            isBrowserFullScreen = false
-                            isBrowserTopBarAutoHidden = (nextTab == 2)
-                            tvTab = nextTab
-                        },
-                        homeTabFocusRequester = homeTabFocusRequester,
-                        downContentFocusRequester = activeDownFocusRequester,
-                        currentTime = currentTime,
-                        sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
-                        onSearchClick = { showSearchUtilityDialog = true },
-                        onAiAssistantClick = {
-                            returnToControlPanelTabOnClose = null
-                            initialWakeWordCommand = null
-                            showVoiceAssistantOverlay = true
-                        },
-                        onDevicesClick = {
-                            returnToControlPanelTabOnClose = null
-                            showDevicesDrawer = true
-                        },
-                        onPowerHubClick = {
-                            requireParentPinIfChildRestricted(
-                                checkRestricted = { it.restrictControlPanelForKids },
-                                title = "Unlock Control Panel"
-                            ) {
-                                returnToControlPanelTabOnClose = null
-                                controlPanelTabToOpen = ControlPanelTab.HOME_LAYOUT
-                                controlPanelLastTab = ControlPanelTab.HOME_LAYOUT
-                                showTvPowerHubDialog = true
-                            }
-                        },
-                        onHdmiClick = { showHdmiInputSelectorDialog = true },
-                        onWallpaperClick = {
-                            returnToControlPanelTabOnClose = null
-                            showWallpaperDialog = true
-                        },
-                        onSettingsClick = {
-                            requireParentPinIfChildRestricted(
-                                checkRestricted = { it.restrictSettingsForKids },
-                                title = "Unlock Settings"
-                            ) {
-                                launchNormalAndroidSettings(context)
-                            }
-                        }
-                    )
-                } else {
                     GoogleTvTopBar(
                         activeProfile = activeProfile,
                         onProfileClick = { showProfileDialog = true },
@@ -2424,7 +2370,6 @@ fun GoogleTvLauncherScreen(
                             }
                         }
                     )
-                }
             }
 
             // Optional Home Widgets Strip & Optional Now Playing Mini-Player (both OFF by default)
@@ -2831,54 +2776,7 @@ fun GoogleTvLauncherScreen(
                     .fillMaxWidth()
             ) {
                 when (tvTab) {
-                    0 -> if (ultraModeEnabled) {
-                        UltraLiteHomeTab(
-                            showRecentAppsRow = showRecentAppsRow,
-                            singleRowHomeApps = singleRowHomeApps,
-                            showContinueWatchingShelf = showContinueWatchingShelf,
-                            continueWatchingPrograms = continueWatchingPrograms,
-                            nowPlayingState = homeNowPlayingState,
-                            selectedTvInputSource = selectedTvInputSource,
-                            smartRecommendations = smartRecommendations,
-                            showYoutubeSearchBar = showYoutubeSearchBar,
-                            youtubeSearchQuery = youtubeSearchQuery,
-                            onYoutubeSearchQueryChange = { youtubeSearchQuery = it },
-                            isYoutubeKeyboardOpen = showYoutubeHomeKeyboard || isYoutubeInlineEditing,
-                            isYoutubeInlineEditing = isYoutubeInlineEditing,
-                            onYoutubeInlineEditingChange = { editing -> isYoutubeInlineEditing = editing },
-                            onOpenYoutubeRnaKeyboard = { showYoutubeHomeKeyboard = true },
-                            onSubmitYoutubeSearch = { submitHomeYoutubeSearch(it) },
-                            youtubeSearchFocusRequester = youtubeSearchFocusRequester,
-                            youtubeSearchSubmitBtnFocusRequester = youtubeSearchSubmitBtnFocusRequester,
-                            appIconShape = selectedAppIconShape,
-                            recentApps = recentApps,
-                            favoriteApps = favoriteApps,
-                            topBarFocusRequester = homeTabFocusRequester,
-                            firstContentFocusRequester = homeFirstItemFocusRequester,
-                            movingAppKey = movingAppKey,
-                            onMoveApp = { appKey, delta ->
-                                moveAppInList(appKey = appKey, delta = delta, inFavoritesList = true)
-                            },
-                            onFinishMovingApp = {
-                                movingAppKey = null
-                                Toast.makeText(context, "App position saved", Toast.LENGTH_SHORT).show()
-                            },
-                            onLaunchApp = { app -> handleLaunchUnifiedApp(app) },
-                            onLongPressRecentApp = { app -> contextMenuApp = app },
-                            onLongPressApp = { app -> contextMenuApp = app },
-                            onAddExistingAppsClick = { showAddFavoritesDialog = true },
-                            onCreateRnaAppClick = { onOpenCreateWizard() },
-                            onResumeWatchNext = { prog -> handleResumeContinueWatching(prog) },
-                            onDismissWatchNext = { prog -> handleDismissContinueWatching(prog) },
-                            onQuickSwitchHdmi = { inputId -> launchTvHardwareInput(context, inputId) },
-                            onOpenHdmiSwitcher = { showHdmiInputSelectorDialog = true },
-                            onHideContinueWatchingShelf = {
-                                showContinueWatchingShelf = false
-                                TvWatchNextHelper.setContinueWatchingEnabled(context, false)
-                            },
-                            onApplyRecommendedWallpaper = { wpUri -> applyWallpaperWithAnimation(wpUri) }
-                        )
-                    } else {
+                    0 -> {
                         GoogleTvHomeTab(
                             showRecentAppsRow = showRecentAppsRow,
                             singleRowHomeApps = singleRowHomeApps,
@@ -2933,26 +2831,7 @@ fun GoogleTvLauncherScreen(
                             onApplyRecommendedWallpaper = { wpUri -> applyWallpaperWithAnimation(wpUri) }
                         )
                     }
-                    1 -> if (ultraModeEnabled) {
-                        UltraLiteAppsTab(
-                            allApps = allAppsSorted,
-                            appIconShape = selectedAppIconShape,
-                            topBarFocusRequester = homeTabFocusRequester,
-                            firstContentFocusRequester = appsFirstItemFocusRequester,
-                            movingAppKey = movingAppKey,
-                            onMoveApp = { appKey, delta ->
-                                moveAppInList(appKey = appKey, delta = delta, inFavoritesList = false)
-                            },
-                            onFinishMovingApp = {
-                                movingAppKey = null
-                                Toast.makeText(context, "App position saved", Toast.LENGTH_SHORT).show()
-                            },
-                            onLaunchApp = { app -> handleLaunchUnifiedApp(app) },
-                            onLongPressApp = { app -> contextMenuApp = app },
-                            onAddExistingAppsClick = { showAddFavoritesDialog = true },
-                            onCreateRnaAppClick = { onOpenCreateWizard() }
-                        )
-                    } else {
+                    1 -> {
                         GoogleTvAppsTab(
                             allApps = allAppsSorted,
                             appIconShape = selectedAppIconShape,
@@ -2977,22 +2856,7 @@ fun GoogleTvLauncherScreen(
                             onOpenRnaManagerClick = { onOpenRnaStudio(0) }
                         )
                     }
-                    else -> if (ultraModeEnabled) {
-                        UltraLiteBrowserTab(
-                            initialUrl = browserTargetUrl,
-                            activeProfileId = activeProfile.id,
-                            isolateProfileWebData = activeProfile.isolateBrowserData,
-                            isFullScreen = isBrowserFullScreen,
-                            onToggleFullScreen = { isBrowserFullScreen = it },
-                            launcherTopBarFocusRequester = homeTabFocusRequester,
-                            firstToolbarFocusRequester = browserFirstToolbarFocusRequester,
-                            onExitToHomeTab = {
-                                isBrowserFullScreen = false
-                                isBrowserTopBarAutoHidden = false
-                                tvTab = 0
-                            }
-                        )
-                    } else {
+                    else -> {
                         TvBrowserTab(
                             initialUrl = browserTargetUrl,
                             activeProfileId = activeProfile.id,
@@ -4962,179 +4826,91 @@ private fun LauncherControlPanelSwitch(
     onOpenAbout: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    if (ultraModeEnabled) {
-        UltraLiteControlPanelDialog(
-            context = context,
-            initialTab = initialTab,
-            onTabChanged = onTabChanged,
-            showRecentAppsRow = showRecentAppsRow,
-            onToggleRecentAppsRow = onToggleRecentAppsRow,
-            singleRowHomeApps = singleRowHomeApps,
-            onToggleSingleRowHomeApps = onToggleSingleRowHomeApps,
-            showYoutubeSearchBar = showYoutubeSearchBar,
-            onToggleYoutubeSearchBar = onToggleYoutubeSearchBar,
-            onClearRecentApps = onClearRecentApps,
-            performanceModeEnabled = performanceModeEnabled,
-            onTogglePerformanceMode = onTogglePerformanceMode,
-            ultraModeEnabled = ultraModeEnabled,
-            onToggleUltraMode = onToggleUltraMode,
-            browserFastPerformanceMode = browserFastPerformanceMode,
-            onToggleBrowserFastPerformanceMode = onToggleBrowserFastPerformanceMode,
-            browserAsStandaloneApp = browserAsStandaloneApp,
-            onToggleBrowserAsStandaloneApp = onToggleBrowserAsStandaloneApp,
-            helpAppEnabled = helpAppEnabled,
-            onToggleHelpAppEnabled = onToggleHelpAppEnabled,
-            adbAppEnabled = adbAppEnabled,
-            onToggleAdbAppEnabled = onToggleAdbAppEnabled,
-            onOpenAdbTools = onOpenAdbTools,
-            autoKillBackgroundApps = autoKillBackgroundApps,
-            onToggleAutoKillBackgroundApps = onToggleAutoKillBackgroundApps,
-            updateRemindersEnabled = updateRemindersEnabled,
-            onToggleUpdateReminders = onToggleUpdateReminders,
-            splashScreenEnabled = splashScreenEnabled,
-            onToggleSplashScreen = onToggleSplashScreen,
-            selectedAppIconShape = selectedAppIconShape,
-            onSelectAppIconShape = onSelectAppIconShape,
-            liveWallpaperResolution = liveWallpaperResolution,
-            onSelectLiveWallpaperResolution = onSelectLiveWallpaperResolution,
-            liveWallpaperPreviewEnabled = liveWallpaperPreviewEnabled,
-            onToggleLiveWallpaperPreview = onToggleLiveWallpaperPreview,
-            ambientIdleMinutes = ambientIdleMinutes,
-            onSelectAmbientIdleMinutes = onSelectAmbientIdleMinutes,
-            askWhoIsWatchingOnBoot = askWhoIsWatchingOnBoot,
-            onToggleAskWhoIsWatchingOnBoot = onToggleAskWhoIsWatchingOnBoot,
-            usbBootAutoBackEnabled = usbBootAutoBackEnabled,
-            onToggleUsbBootAutoBack = onToggleUsbBootAutoBack,
-            openRnaAtBootEnabled = openRnaAtBootEnabled,
-            onToggleOpenRnaAtBoot = onToggleOpenRnaAtBoot,
-            replaceGoogleAssistantEnabled = replaceGoogleAssistantEnabled,
-            onToggleReplaceGoogleAssistant = onToggleReplaceGoogleAssistant,
-            aiTtsEnabled = aiTtsEnabled,
-            onToggleAiTts = onToggleAiTts,
-            rnaAiAppEnabled = rnaAiAppEnabled,
-            onToggleRnaAiAppEnabled = onToggleRnaAiAppEnabled,
-            onOpenRnaAiSettings = onOpenRnaAiSettings,
-            onOpenKeyRemapper = onOpenKeyRemapper,
-            onOpenTriggersAndMacros = onOpenTriggersAndMacros,
-            onOpenKeyLinksEditor = onOpenKeyLinksEditor,
-            onOpenVoiceAssistant = onOpenVoiceAssistant,
-            onOpenUpdatesDrawer = onOpenUpdatesDrawer,
-            onOpenWallpapers = onOpenWallpapers,
-            onOpenDevices = onOpenDevices,
-            onOpenRnaStudioSettings = onOpenRnaStudioSettings,
-            onOpenSetupWizard = onOpenSetupWizard,
-            sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
-            onSetSleepTimerMinutes = onSetSleepTimerMinutes,
-            nightWarmthIntensity = nightWarmthIntensity,
-            onChangeNightWarmth = onChangeNightWarmth,
-            onLaunchAmbientMode = onLaunchAmbientMode,
-            showScreenTimeAsApp = showScreenTimeAsApp,
-            onToggleScreenTimeAsApp = onToggleScreenTimeAsApp,
-            showContinueWatchingShelf = showContinueWatchingShelf,
-            onToggleContinueWatchingShelf = onToggleContinueWatchingShelf,
-            showSmartRecommendations = showSmartRecommendations,
-            onToggleSmartRecommendations = onToggleSmartRecommendations,
-            onOpenStartupBlocker = onOpenStartupBlocker,
-            showNowPlayingWidget = showNowPlayingWidget,
-            onToggleNowPlayingWidget = onToggleNowPlayingWidget,
-            homeWidgetsEnabled = homeWidgetsEnabled,
-            onToggleHomeWidgets = onToggleHomeWidgets,
-            onOpenBackupRestore = onOpenBackupRestore,
-            onOpenScreenTime = onOpenScreenTime,
-            onOpenCustomDisplay = onOpenCustomDisplay,
-            onOpenSlideshowManager = onOpenSlideshowManager,
-            onOpenAbout = onOpenAbout,
-            isParentProfile = isParentProfile,
-            onOpenParentsApp = onOpenParentsApp,
-            onDismiss = onDismiss
-        )
-    } else {
-        TvPowerHubDialog(
-            context = context,
-            initialTab = initialTab,
-            onTabChanged = onTabChanged,
-            showRecentAppsRow = showRecentAppsRow,
-            onToggleRecentAppsRow = onToggleRecentAppsRow,
-            singleRowHomeApps = singleRowHomeApps,
-            onToggleSingleRowHomeApps = onToggleSingleRowHomeApps,
-            showYoutubeSearchBar = showYoutubeSearchBar,
-            onToggleYoutubeSearchBar = onToggleYoutubeSearchBar,
-            onClearRecentApps = onClearRecentApps,
-            selectedAppIconShape = selectedAppIconShape,
-            onSelectAppIconShape = onSelectAppIconShape,
-            liveWallpaperResolution = liveWallpaperResolution,
-            onSelectLiveWallpaperResolution = onSelectLiveWallpaperResolution,
-            liveWallpaperPreviewEnabled = liveWallpaperPreviewEnabled,
-            onToggleLiveWallpaperPreview = onToggleLiveWallpaperPreview,
-            ambientIdleMinutes = ambientIdleMinutes,
-            onSelectAmbientIdleMinutes = onSelectAmbientIdleMinutes,
-            askWhoIsWatchingOnBoot = askWhoIsWatchingOnBoot,
-            onToggleAskWhoIsWatchingOnBoot = onToggleAskWhoIsWatchingOnBoot,
-            usbBootAutoBackEnabled = usbBootAutoBackEnabled,
-            onToggleUsbBootAutoBack = onToggleUsbBootAutoBack,
-            openRnaAtBootEnabled = openRnaAtBootEnabled,
-            onToggleOpenRnaAtBoot = onToggleOpenRnaAtBoot,
-            performanceModeEnabled = performanceModeEnabled,
-            onTogglePerformanceMode = onTogglePerformanceMode,
-            ultraModeEnabled = ultraModeEnabled,
-            onToggleUltraMode = onToggleUltraMode,
-            browserFastPerformanceMode = browserFastPerformanceMode,
-            onToggleBrowserFastPerformanceMode = onToggleBrowserFastPerformanceMode,
-            browserAsStandaloneApp = browserAsStandaloneApp,
-            onToggleBrowserAsStandaloneApp = onToggleBrowserAsStandaloneApp,
-            helpAppEnabled = helpAppEnabled,
-            onToggleHelpAppEnabled = onToggleHelpAppEnabled,
-            adbAppEnabled = adbAppEnabled,
-            onToggleAdbAppEnabled = onToggleAdbAppEnabled,
-            onOpenAdbTools = onOpenAdbTools,
-            autoKillBackgroundApps = autoKillBackgroundApps,
-            onToggleAutoKillBackgroundApps = onToggleAutoKillBackgroundApps,
-            updateRemindersEnabled = updateRemindersEnabled,
-            onToggleUpdateReminders = onToggleUpdateReminders,
-            splashScreenEnabled = splashScreenEnabled,
-            onToggleSplashScreen = onToggleSplashScreen,
-            replaceGoogleAssistantEnabled = replaceGoogleAssistantEnabled,
-            onToggleReplaceGoogleAssistant = onToggleReplaceGoogleAssistant,
-            aiTtsEnabled = aiTtsEnabled,
-            onToggleAiTts = onToggleAiTts,
-            rnaAiAppEnabled = rnaAiAppEnabled,
-            onToggleRnaAiAppEnabled = onToggleRnaAiAppEnabled,
-            onOpenRnaAiSettings = onOpenRnaAiSettings,
-            onOpenKeyRemapper = onOpenKeyRemapper,
-            onOpenTriggersAndMacros = onOpenTriggersAndMacros,
-            onOpenKeyLinksEditor = onOpenKeyLinksEditor,
-            onOpenVoiceAssistant = onOpenVoiceAssistant,
-            onOpenUpdatesDrawer = onOpenUpdatesDrawer,
-            onOpenWallpapers = onOpenWallpapers,
-            onOpenDevices = onOpenDevices,
-            onOpenRnaStudioSettings = onOpenRnaStudioSettings,
-            onOpenSetupWizard = onOpenSetupWizard,
-            sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
-            onSetSleepTimerMinutes = onSetSleepTimerMinutes,
-            nightWarmthIntensity = nightWarmthIntensity,
-            onChangeNightWarmth = onChangeNightWarmth,
-            onLaunchAmbientMode = onLaunchAmbientMode,
-            showScreenTimeAsApp = showScreenTimeAsApp,
-            onToggleScreenTimeAsApp = onToggleScreenTimeAsApp,
-            showContinueWatchingShelf = showContinueWatchingShelf,
-            onToggleContinueWatchingShelf = onToggleContinueWatchingShelf,
-            showSmartRecommendations = showSmartRecommendations,
-            onToggleSmartRecommendations = onToggleSmartRecommendations,
-            onOpenStartupBlocker = onOpenStartupBlocker,
-            showNowPlayingWidget = showNowPlayingWidget,
-            onToggleNowPlayingWidget = onToggleNowPlayingWidget,
-            homeWidgetsEnabled = homeWidgetsEnabled,
-            onToggleHomeWidgets = onToggleHomeWidgets,
-            isParentProfile = isParentProfile,
-            onOpenParentsApp = onOpenParentsApp,
-            onOpenBackupRestore = onOpenBackupRestore,
-            onOpenScreenTime = onOpenScreenTime,
-            onOpenCustomDisplay = onOpenCustomDisplay,
-            onOpenSlideshowManager = onOpenSlideshowManager,
-            onOpenAbout = onOpenAbout,
-            onDismiss = onDismiss
-        )
-    }
+    TvPowerHubDialog(
+        context = context,
+        initialTab = initialTab,
+        onTabChanged = onTabChanged,
+        showRecentAppsRow = showRecentAppsRow,
+        onToggleRecentAppsRow = onToggleRecentAppsRow,
+        singleRowHomeApps = singleRowHomeApps,
+        onToggleSingleRowHomeApps = onToggleSingleRowHomeApps,
+        showYoutubeSearchBar = showYoutubeSearchBar,
+        onToggleYoutubeSearchBar = onToggleYoutubeSearchBar,
+        onClearRecentApps = onClearRecentApps,
+        selectedAppIconShape = selectedAppIconShape,
+        onSelectAppIconShape = onSelectAppIconShape,
+        liveWallpaperResolution = liveWallpaperResolution,
+        onSelectLiveWallpaperResolution = onSelectLiveWallpaperResolution,
+        liveWallpaperPreviewEnabled = liveWallpaperPreviewEnabled,
+        onToggleLiveWallpaperPreview = onToggleLiveWallpaperPreview,
+        ambientIdleMinutes = ambientIdleMinutes,
+        onSelectAmbientIdleMinutes = onSelectAmbientIdleMinutes,
+        askWhoIsWatchingOnBoot = askWhoIsWatchingOnBoot,
+        onToggleAskWhoIsWatchingOnBoot = onToggleAskWhoIsWatchingOnBoot,
+        usbBootAutoBackEnabled = usbBootAutoBackEnabled,
+        onToggleUsbBootAutoBack = onToggleUsbBootAutoBack,
+        openRnaAtBootEnabled = openRnaAtBootEnabled,
+        onToggleOpenRnaAtBoot = onToggleOpenRnaAtBoot,
+        performanceModeEnabled = performanceModeEnabled,
+        onTogglePerformanceMode = onTogglePerformanceMode,
+        ultraModeEnabled = ultraModeEnabled,
+        onToggleUltraMode = onToggleUltraMode,
+        browserFastPerformanceMode = browserFastPerformanceMode,
+        onToggleBrowserFastPerformanceMode = onToggleBrowserFastPerformanceMode,
+        browserAsStandaloneApp = browserAsStandaloneApp,
+        onToggleBrowserAsStandaloneApp = onToggleBrowserAsStandaloneApp,
+        helpAppEnabled = helpAppEnabled,
+        onToggleHelpAppEnabled = onToggleHelpAppEnabled,
+        adbAppEnabled = adbAppEnabled,
+        onToggleAdbAppEnabled = onToggleAdbAppEnabled,
+        onOpenAdbTools = onOpenAdbTools,
+        autoKillBackgroundApps = autoKillBackgroundApps,
+        onToggleAutoKillBackgroundApps = onToggleAutoKillBackgroundApps,
+        updateRemindersEnabled = updateRemindersEnabled,
+        onToggleUpdateReminders = onToggleUpdateReminders,
+        splashScreenEnabled = splashScreenEnabled,
+        onToggleSplashScreen = onToggleSplashScreen,
+        replaceGoogleAssistantEnabled = replaceGoogleAssistantEnabled,
+        onToggleReplaceGoogleAssistant = onToggleReplaceGoogleAssistant,
+        aiTtsEnabled = aiTtsEnabled,
+        onToggleAiTts = onToggleAiTts,
+        rnaAiAppEnabled = rnaAiAppEnabled,
+        onToggleRnaAiAppEnabled = onToggleRnaAiAppEnabled,
+        onOpenRnaAiSettings = onOpenRnaAiSettings,
+        onOpenKeyRemapper = onOpenKeyRemapper,
+        onOpenTriggersAndMacros = onOpenTriggersAndMacros,
+        onOpenKeyLinksEditor = onOpenKeyLinksEditor,
+        onOpenVoiceAssistant = onOpenVoiceAssistant,
+        onOpenUpdatesDrawer = onOpenUpdatesDrawer,
+        onOpenWallpapers = onOpenWallpapers,
+        onOpenDevices = onOpenDevices,
+        onOpenRnaStudioSettings = onOpenRnaStudioSettings,
+        onOpenSetupWizard = onOpenSetupWizard,
+        sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+        onSetSleepTimerMinutes = onSetSleepTimerMinutes,
+        nightWarmthIntensity = nightWarmthIntensity,
+        onChangeNightWarmth = onChangeNightWarmth,
+        onLaunchAmbientMode = onLaunchAmbientMode,
+        showScreenTimeAsApp = showScreenTimeAsApp,
+        onToggleScreenTimeAsApp = onToggleScreenTimeAsApp,
+        showContinueWatchingShelf = showContinueWatchingShelf,
+        onToggleContinueWatchingShelf = onToggleContinueWatchingShelf,
+        showSmartRecommendations = showSmartRecommendations,
+        onToggleSmartRecommendations = onToggleSmartRecommendations,
+        onOpenStartupBlocker = onOpenStartupBlocker,
+        showNowPlayingWidget = showNowPlayingWidget,
+        onToggleNowPlayingWidget = onToggleNowPlayingWidget,
+        homeWidgetsEnabled = homeWidgetsEnabled,
+        onToggleHomeWidgets = onToggleHomeWidgets,
+        isParentProfile = isParentProfile,
+        onOpenParentsApp = onOpenParentsApp,
+        onOpenBackupRestore = onOpenBackupRestore,
+        onOpenScreenTime = onOpenScreenTime,
+        onOpenCustomDisplay = onOpenCustomDisplay,
+        onOpenSlideshowManager = onOpenSlideshowManager,
+        onOpenAbout = onOpenAbout,
+        onDismiss = onDismiss
+    )
 }
 
 /**

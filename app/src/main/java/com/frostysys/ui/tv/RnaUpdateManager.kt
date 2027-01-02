@@ -267,6 +267,8 @@ object RnaUpdateManager {
             var bestUrl = ""
             var bestName = ""
             var bestSize = 0L
+            var bestDigest = ""
+            var checksumsUrl = ""
             var bestScore = -1
             val assets = obj.optJSONArray("assets")
             if (assets != null) {
@@ -274,7 +276,14 @@ object RnaUpdateManager {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name").trim()
                     val dlUrl = asset.optString("browser_download_url").trim()
-                    if (!name.endsWith(".apk", ignoreCase = true) || dlUrl.isBlank()) continue
+                    if (dlUrl.isBlank()) continue
+                    if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                        if (com.frostysys.util.RnaApkVerifier.isTrustedReleaseUrl(dlUrl)) {
+                            checksumsUrl = dlUrl
+                        }
+                        continue
+                    }
+                    if (!name.endsWith(".apk", ignoreCase = true)) continue
                     val lower = name.lowercase()
                     // Never select RNA Plugin APKs as an RNA TV update
                     if (isPluginAsset(name, dlUrl)) continue
@@ -289,6 +298,7 @@ object RnaUpdateManager {
                         bestUrl = dlUrl
                         bestName = name
                         bestSize = asset.optLong("size", 0L)
+                        bestDigest = com.frostysys.util.RnaApkVerifier.normalizeSha256Digest(asset.optString("digest"))
                     }
                 }
             }
@@ -312,7 +322,9 @@ object RnaUpdateManager {
                 apkAssetName = bestName,
                 apkSizeBytes = bestSize,
                 releasePageUrl = htmlUrl,
-                sourceLabel = "GitHub Releases"
+                sourceLabel = "GitHub Releases",
+                expectedSha256 = bestDigest,
+                checksumsUrl = checksumsUrl
             )
         }.getOrNull()
     }
@@ -627,7 +639,8 @@ object RnaUpdateManager {
                 apkAssetName = "RNA-v$ver-github.apk"
             )
         } else {
-            baseParsed.copy(apkDownloadUrl = RNA_UPDATE_APK_URL, apkAssetName = "RNA-v${BuildConfig.VERSION_NAME}-github.apk")
+            val fallbackUrl = com.frostysys.util.RnaUnifiedApkDownloader.buildReleaseApkFallbackUrl(BuildConfig.VERSION_NAME)
+            baseParsed.copy(apkDownloadUrl = fallbackUrl, apkAssetName = "RNA-v${BuildConfig.VERSION_NAME}-github.apk")
         }
         cachedUpdateInfo = parsed
         lastFetchedAtMs = System.currentTimeMillis()
@@ -948,151 +961,32 @@ object RnaUpdateManager {
             if (!originalUrl.equals(pagesMirror, ignoreCase = true)) add(pagesMirror)
         }
 
-        emitStatus("Downloading $assetName...")
-        return withContext(Dispatchers.IO) {
-            var lastError = "Download failed"
-            for (candidateUrl in fallbackUrls) {
-                if (!com.frostysys.util.RnaApkVerifier.isTrustedReleaseUrl(candidateUrl)) continue
-                try {
-                    val conn = openResilientConnection(candidateUrl, connectTimeoutMs = 12000, readTimeoutMs = 25000)
-                    val code = conn.responseCode
-                    val contentType = conn.contentType?.lowercase().orEmpty()
-                    if (code != HttpURLConnection.HTTP_OK || contentType.contains("text/html")) {
-                        conn.disconnect()
-                        lastError = "Download failed (HTTP $code)"
-                        continue
-                    }
-                    val totalBytes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                        conn.contentLengthLong
-                    } else {
-                        conn.contentLength.toLong()
-                    }
-                    val dest = com.frostysys.util.RnaApkVerifier.stagedApkFile(context, assetName)
-                    val tmp = java.io.File(dest.parentFile, "${dest.name}.tmp")
-                    if (tmp.exists()) runCatching { tmp.delete() }
-                    var written = 0L
-                    var verifiedMagic = false
-                    var lastEmitMs = 0L
-                    conn.inputStream.use { input ->
-                        val magic = ByteArray(4)
-                        var mOff = 0
-                        while (mOff < 4) {
-                            val r = input.read(magic, mOff, 4 - mOff)
-                            if (r <= 0) break
-                            mOff += r
-                        }
-                        if (mOff == 4 &&
-                            magic[0] == 0x50.toByte() &&
-                            magic[1] == 0x4B.toByte() &&
-                            magic[2] == 0x03.toByte() &&
-                            magic[3] == 0x04.toByte()
-                        ) {
-                            verifiedMagic = true
-                            java.io.FileOutputStream(tmp).use { out ->
-                                out.write(magic, 0, 4)
-                                written += 4
-                                val buf = ByteArray(32 * 1024)
-                                var r: Int
-                                while (input.read(buf).also { r = it } != -1) {
-                                    out.write(buf, 0, r)
-                                    written += r
-                                    val now = android.os.SystemClock.elapsedRealtime()
-                                    if (now - lastEmitMs >= 100L || (totalBytes > 0L && written >= totalBytes)) {
-                                        lastEmitMs = now
-                                        val dlMb = written.toFloat() / (1024f * 1024f)
-                                        val totMb = if (totalBytes > 0L) totalBytes.toFloat() / (1024f * 1024f) else (dlMb + 1.5f)
-                                        val remMb = (totMb - dlMb).coerceAtLeast(0f)
-                                        val frac = if (totalBytes > 0L) (written.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.99f) else (dlMb / totMb).coerceIn(0.08f, 0.92f)
-                                        emitProgress(ApkDownloadStatus.Downloading(dlMb, remMb, totMb, frac))
-                                    }
-                                }
-                                out.flush()
-                            }
-                        }
-                    }
-                    conn.disconnect()
-                    if (!verifiedMagic || written < 10_000L) {
-                        runCatching { tmp.delete() }
-                        lastError = "Downloaded plugin file is invalid or incomplete."
-                        continue
-                    }
-                    if (dest.exists()) runCatching { dest.delete() }
-                    if (!tmp.renameTo(dest)) {
-                        tmp.copyTo(dest, overwrite = true)
-                        runCatching { tmp.delete() }
-                    }
-
-                    val finalMb = (written.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
-                    val fallbackSums = buildList {
-                        if (sumsHint.isNotBlank()) add(sumsHint)
-                        com.frostysys.util.RnaApkVerifier.deriveChecksumsUrl(candidateUrl)?.let { add(it) }
-                        add(com.frostysys.util.RnaApkVerifier.WEBSITE_CHECKSUMS_URL)
-                    }.distinct()
-                    val derivedNames = com.frostysys.util.RnaApkVerifier.deriveCanonicalReleaseAssetNames(
-                        context = context,
-                        apkFile = dest,
-                        expectedPackageName = RNA_PLUGIN_PACKAGE
-                    )
-                    val expectedSha = com.frostysys.util.RnaApkVerifier.resolveAuthoritativeExpectedSha256(
-                        originalReleaseUrl = originalUrl,
-                        assetFileName = assetName,
-                        expectedSha256Hint = shaHint,
-                        fallbackSumsUrls = fallbackSums,
-                        candidateAssetNames = derivedNames,
-                        onPhase = { phase ->
-                            onStatus(phase)
-                            onProgress?.invoke(
-                                ApkDownloadStatus.Downloading(
-                                    downloadedMb = finalMb,
-                                    remainingMb = 0f,
-                                    totalMb = finalMb,
-                                    progressFraction = 0.99f,
-                                    statusLabel = phase
-                                )
-                            )
-                        }
-                    )
-                    val verify = com.frostysys.util.RnaApkVerifier.verifyUpdateApk(
-                        context = context,
-                        apkFile = dest,
-                        expectedPackageName = RNA_PLUGIN_PACKAGE,
-                        requireUpgradeVersion = false,
-                        expectedSha256Hex = expectedSha.takeIf { it.isNotBlank() },
-                        requireChecksum = true
-                    )
-                    if (!verify.ok && verify.checksumFailed && verify.checksumUnavailable) {
-                        val reason = verify.reason.ifBlank { "SHA-256 checksum unavailable" }
-                        emitStatus("SHA-256 checksum unavailable")
-                        emitProgress(
-                            ApkDownloadStatus.ChecksumFailed(
-                                apkFile = dest,
-                                expectedSha = verify.expectedSha256,
-                                actualSha = verify.actualSha256,
-                                reason = reason,
-                                downloadedMb = finalMb
-                            )
-                        )
-                        return@withContext false
-                    }
-                    if (!verify.ok) {
-                        val reason = verify.reason.ifBlank { "RNA Plugin APK verification failed." }
-                        emitStatus(reason)
-                        emitProgress(ApkDownloadStatus.Error(reason))
-                        return@withContext false
-                    }
-                    emitProgress(ApkDownloadStatus.Completed(dest, finalMb))
-                    withContext(Dispatchers.Main) {
-                        onStatus("Opening installer...")
-                        promptInstallApkFile(context, dest)
-                    }
-                    return@withContext true
-                } catch (e: Exception) {
-                    lastError = "Download failed: ${e.message ?: e.javaClass.simpleName}"
+        val outcome = com.frostysys.util.RnaUnifiedApkDownloader.downloadAndVerify(
+            req = com.frostysys.util.RnaUnifiedApkDownloader.Request(
+                context = context,
+                urlsToTry = fallbackUrls,
+                originalReleaseUrl = originalUrl,
+                targetFileName = assetName,
+                expectedPackageName = RNA_PLUGIN_PACKAGE,
+                requireUpgradeVersion = false,
+                isStoreApk = false,
+                expectedSha256Hint = shaHint,
+                checksumsUrlHint = sumsHint,
+                missingMessage = "Download failed",
+                restrictToTrustedHosts = true
+            ),
+            onStatus = { status -> emitProgress(status) },
+            onPhaseText = { phase -> onStatus(phase) }
+        )
+        return when (outcome) {
+            is com.frostysys.util.RnaUnifiedApkDownloader.Outcome.Ready -> {
+                withContext(Dispatchers.Main) {
+                    onStatus("Opening installer...")
+                    promptInstallApkFile(context, outcome.apkFile)
                 }
+                true
             }
-            emitStatus(lastError)
-            emitProgress(ApkDownloadStatus.Error(lastError))
-            false
+            else -> false
         }
     }
 }

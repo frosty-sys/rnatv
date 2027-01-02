@@ -522,19 +522,6 @@ fun RnaAiTvAppScreen(
     onStartAutonomousAgentWithGoal: (String) -> Unit,
     onExitApp: () -> Unit
 ) {
-    if (TvPerformanceMode.isUltraMode && TvPerformanceMode.useUltraLiteAiApp) {
-        UltraLiteRnaAiScreen(
-            prefs = prefs,
-            allApps = allApps,
-            initialTab = initialTab,
-            onLaunchAppByPackageOrName = onLaunchAppByPackageOrName,
-            onOpenUrlInRnaBrowser = onOpenUrlInRnaBrowser,
-            onLaunchLiveVoiceAssistant = onLaunchLiveVoiceAssistant,
-            onStartAutonomousAgentWithGoal = onStartAutonomousAgentWithGoal,
-            onExitApp = onExitApp
-        )
-        return
-    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current

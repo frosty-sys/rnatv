@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Unified Obsidian Palette (Exact Parity with TvControlPanelDialog & RnaAiManagerDialog) -->
-    <color name="ultra_surface_dim">#10131C</color>
-    <color name="ultra_background">#10131C</color>
-    <color name="ultra_canvas">#10131C</color>
+    <!-- M3 Expressive Tonal Spot Dark Palette (Exact Parity with Compose Launcher) -->
+    <color name="ultra_surface_dim">#FF0E1018</color>
+    <color name="ultra_background">#FF0E1018</color>
+    <color name="ultra_canvas">#FF0E1018</color>
     <color name="ultra_control_panel_bg">#FF141620</color>
     <color name="ultra_dialog_surface">#FF141620</color>
     <color name="ultra_drawer_surface">#FF141620</color>
@@ -16,41 +16,42 @@
     <color name="ultra_card_surface">#FF1C2030</color>
     <color name="ultra_card_subtle">#FF141620</color>
     <color name="ultra_tile_off">#FF141620</color>
-    <color name="ultra_tile_on">#FF1C2030</color>
+    <color name="ultra_tile_on">#FF20253A</color>
     <color name="ultra_switch_track_off">#FF262A38</color>
-    <color name="ultra_switch_track_on">#FFFFFFFF</color>
+    <color name="ultra_switch_track_on">#FFB8C4FF</color>
     <color name="ultra_switch_thumb_off">#FF9E9FAF</color>
-    <color name="ultra_switch_thumb_on">#FF10131C</color>
+    <color name="ultra_switch_thumb_on">#FF0F184B</color>
 
-    <color name="ultra_on_surface">#FFF8FAFC</color>
-    <color name="ultra_on_surface_variant">#FF9E9FAF</color>
+    <color name="ultra_on_surface">#FFF2F4FA</color>
+    <color name="ultra_on_surface_variant">#FFA8B0C2</color>
     <color name="ultra_text_secondary">#FF9E9FAF</color>
-    <color name="ultra_outline">#FF9E9FAF</color>
+    <color name="ultra_outline">#FF8E97AA</color>
     <color name="ultra_outline_variant">#28FFFFFF</color>
     <color name="ultra_divider">#1FFFFFFF</color>
 
-    <!-- Status Dots & Minimal Semantic Accents -->
-    <color name="ultra_primary">#FFFFFFFF</color>
-    <color name="ultra_on_primary">#FF10131C</color>
-    <color name="ultra_primary_container">#FF1C2030</color>
-    <color name="ultra_tertiary">#FF9E9FAF</color>
-    <color name="ultra_emerald">#FF22C55E</color>
-    <color name="ultra_status_ok">#FF22C55E</color>
-    <color name="ultra_amber">#FFF59E0B</color>
-    <color name="ultra_status_warn">#FFF59E0B</color>
-    <color name="ultra_coral">#FFEF4444</color>
+    <!-- Tonal Spot Indigo / Lavender Accents & Semantic Dots -->
+    <color name="ultra_primary">#FFB8C4FF</color>
+    <color name="ultra_on_primary">#FF0F184B</color>
+    <color name="ultra_primary_container">#FF303F9F</color>
+    <color name="ultra_on_primary_container">#FFDEE0FF</color>
+    <color name="ultra_tertiary">#FFC4B5FD</color>
+    <color name="ultra_emerald">#FF34D399</color>
+    <color name="ultra_status_ok">#FF34D399</color>
+    <color name="ultra_amber">#FFFFD584</color>
+    <color name="ultra_status_warn">#FFFFD584</color>
+    <color name="ultra_coral">#FFFB7185</color>
     <color name="ultra_status_error">#FFEF4444</color>
-    <color name="ultra_cyan">#FF9E9FAF</color>
-    <color name="ultra_youtube_red">#FFEF4444</color>
+    <color name="ultra_cyan">#FF7DD3FC</color>
+    <color name="ultra_youtube_red">#FFFF3B30</color>
     <color name="ultra_danger">#FFEF4444</color>
 
     <!-- Frosted Glass & Focus Surfaces -->
     <color name="ultra_glass_capsule">#CC141620</color>
     <color name="ultra_glass_pill">#CC1A1C28</color>
-    <color name="ultra_glass_dock">#99141620</color>
+    <color name="ultra_glass_dock">#9E141620</color>
     <color name="ultra_stroke_subtle">#28FFFFFF</color>
-    <color name="ultra_stroke_medium">#28FFFFFF</color>
-    <color name="ultra_stroke_strong">#44FFFFFF</color>
+    <color name="ultra_stroke_medium">#33FFFFFF</color>
+    <color name="ultra_stroke_strong">#52FFFFFF</color>
     <color name="ultra_white">#FFFFFFFF</color>
     <color name="ultra_white_alpha_10">#1AFFFFFF</color>
     <color name="ultra_white_alpha_12">#1FFFFFFF</color>
@@ -59,26 +60,26 @@
     <color name="ultra_white_alpha_40">#66FFFFFF</color>
     <color name="ultra_focus_white">#FFFFFFFF</color>
     <color name="ultra_focus_tint">#FFFFFFFF</color>
-    <color name="ultra_on_focus_white">#FF10131C</color>
-    <color name="ultra_scrim_modal">#E010131C</color>
-    <color name="ultra_scrim_drawer">#AA000000</color>
-    <color name="ultra_ambient_bg">#EE10131C</color>
-    <color name="ultra_label_muted">#FF9E9FAF</color>
-    <color name="ultra_about_bg_top">#FF10131C</color>
+    <color name="ultra_on_focus_white">#FF0E1018</color>
+    <color name="ultra_scrim_modal">#E00E1018</color>
+    <color name="ultra_scrim_drawer">#B8000000</color>
+    <color name="ultra_ambient_bg">#F20E1018</color>
+    <color name="ultra_label_muted">#FFA8B0C2</color>
+    <color name="ultra_about_bg_top">#FF0E1018</color>
     <color name="ultra_about_bg_mid">#FF141620</color>
     <color name="ultra_about_link_bg">#FF1C2030</color>
     <color name="ultra_about_info_bg">#FF141620</color>
     <color name="ultra_night_warmth_amber">#FFFF8C2B</color>
-    <color name="ultra_qr_module">#FF10131C</color>
+    <color name="ultra_qr_module">#FF0E1018</color>
     <color name="ultra_transparent">#00000000</color>
-    <color name="ultra_badge_bg">#FF1C2030</color>
-    <color name="ultra_badge_bg_focused">#FF10131C</color>
+    <color name="ultra_badge_bg">#FF303F9F</color>
+    <color name="ultra_badge_bg_focused">#FF0E1018</color>
 
     <!-- Shaped Tile Fallback Accent Palette -->
-    <color name="ultra_tile_accent_1">#FF1C2030</color>
-    <color name="ultra_tile_accent_2">#FF23283A</color>
-    <color name="ultra_tile_accent_3">#FF1A1C28</color>
-    <color name="ultra_tile_accent_4">#FF202536</color>
-    <color name="ultra_tile_accent_5">#FF181C28</color>
-    <color name="ultra_tile_accent_6">#FF262B3E</color>
+    <color name="ultra_tile_accent_1">#FF263159</color>
+    <color name="ultra_tile_accent_2">#FF2D2654</color>
+    <color name="ultra_tile_accent_3">#FF1F3847</color>
+    <color name="ultra_tile_accent_4">#FF1E3A36</color>
+    <color name="ultra_tile_accent_5">#FF3A2A35</color>
+    <color name="ultra_tile_accent_6">#FF383049</color>
 </resources>

@@ -80,11 +80,27 @@ object RnaNetworkPolicy {
     }
 
     /**
+     * Returns the lowercased host of [url] using `java.net.URL` fallback when strict `URI` rejects
+     * valid CDN query characters.
+     */
+    fun extractLowercaseHost(url: String?): String? {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val fromUrl = runCatching { java.net.URL(trimmed).host?.lowercase(java.util.Locale.US) }.getOrNull()
+        if (!fromUrl.isNullOrBlank()) return fromUrl
+        return runCatching { URI(trimmed).host?.lowercase(java.util.Locale.US) }.getOrNull()
+    }
+
+    /**
      * Returns true iff [url] uses strict `https://` with a non-empty host.
      */
     fun isStrictHttpsUrl(url: String?): Boolean {
         val trimmed = url?.trim().orEmpty()
         if (trimmed.isEmpty()) return false
+        val parsedUrl = runCatching { java.net.URL(trimmed) }.getOrNull()
+        if (parsedUrl != null) {
+            return parsedUrl.protocol.equals("https", ignoreCase = true) && !parsedUrl.host.isNullOrBlank()
+        }
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
         return uri.scheme?.equals("https", ignoreCase = true) == true && !uri.host.isNullOrBlank()
     }

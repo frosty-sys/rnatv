@@ -922,8 +922,8 @@ fun RnaApkEditorDialog(
                         }
                     }
 
-                    if (!buildError.isNullOrBlank()) {
-                        Text(buildError!!, color = Color(0xFFF87171), fontSize = 12.sp)
+                    buildError?.takeIf { it.isNotBlank() }?.let { errText ->
+                        Text(errText, color = Color(0xFFF87171), fontSize = 12.sp)
                     }
 
                     Row(

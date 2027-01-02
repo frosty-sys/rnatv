@@ -1248,8 +1248,10 @@ object RnaControllerNetworkBridge {
                             put("error", "RNA ADB on TV is not connected yet. Open the ADB app on TV or switch to Direct Phone ADB.")
                         }.toString())
                     } else {
-                        val res = kotlinx.coroutines.runBlocking {
-                            RnaAdbEngine.executeShell(command, timeoutMs = 25_000L)
+                        val res = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                            withTimeoutOrNull(25_000L) {
+                                RnaAdbEngine.executeShell(command, timeoutMs = 25_000L)
+                            } ?: AdbCommandResult(false, "", "ADB command timed out.")
                         }
                         writer.println(JSONObject().apply {
                             put("status", if (res.success) "OK" else "ERROR")
@@ -1311,16 +1313,18 @@ object RnaControllerNetworkBridge {
                             put("error", "ADB required for $action. Connect ADB on the 4th tab.")
                         }.toString())
                     } else {
-                        val res = kotlinx.coroutines.runBlocking {
-                            when (action) {
-                                "disable" -> RnaAdbEngine.disablePackage(pkg)
-                                "enable" -> RnaAdbEngine.enablePackage(pkg)
-                                "uninstall" -> RnaAdbEngine.uninstallPackage(pkg, isSystem)
-                                "force_stop" -> RnaAdbEngine.forceStopPackage(pkg)
-                                "clear_cache" -> RnaAdbEngine.clearPackageCache(pkg)
-                                "launch" -> RnaAdbEngine.launchPackage(pkg)
-                                else -> AdbCommandResult(false, "", "Unknown app action: $action")
-                            }
+                        val res = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                            withTimeoutOrNull(15_000L) {
+                                when (action) {
+                                    "disable" -> RnaAdbEngine.disablePackage(pkg)
+                                    "enable" -> RnaAdbEngine.enablePackage(pkg)
+                                    "uninstall" -> RnaAdbEngine.uninstallPackage(pkg, isSystem)
+                                    "force_stop" -> RnaAdbEngine.forceStopPackage(pkg)
+                                    "clear_cache" -> RnaAdbEngine.clearPackageCache(pkg)
+                                    "launch" -> RnaAdbEngine.launchPackage(pkg)
+                                    else -> AdbCommandResult(false, "", "Unknown app action: $action")
+                                }
+                            } ?: AdbCommandResult(false, "", "ADB action timed out.")
                         }
                         writer.println(JSONObject().apply {
                             put("status", if (res.success) "OK" else "ERROR")
@@ -3616,8 +3620,9 @@ object RnaControllerNetworkBridge {
         udpOrderedExecutor.execute {
             try {
                 val sock = clientUdpSocket ?: DatagramSocket().also { clientUdpSocket = it }
-                val targetAddr = if (cachedUdpTargetIp == tvIp && cachedUdpInetAddress != null) {
-                    cachedUdpInetAddress!!
+                val cachedAddr = cachedUdpInetAddress
+                val targetAddr = if (cachedUdpTargetIp == tvIp && cachedAddr != null) {
+                    cachedAddr
                 } else {
                     InetAddress.getByName(tvIp).also {
                         cachedUdpTargetIp = tvIp
@@ -4259,8 +4264,10 @@ object RnaControllerNetworkBridge {
                     val finalModels = if (provided.isNotEmpty()) {
                         provided
                     } else {
-                        kotlinx.coroutines.runBlocking {
-                            RnaFreeAiRouter.fetchGoogleModels(apiKey).getOrDefault(emptyList())
+                        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                            withTimeoutOrNull(15_000L) {
+                                RnaFreeAiRouter.fetchGoogleModels(apiKey).getOrDefault(emptyList())
+                            } ?: emptyList()
                         }
                     }
                     RnaFreeAiRouter.saveUserGeminiApiKey(context, apiKey, autoActivate = true)
@@ -4283,8 +4290,10 @@ object RnaControllerNetworkBridge {
                     val finalModels = if (provided.isNotEmpty()) {
                         provided
                     } else {
-                        kotlinx.coroutines.runBlocking {
-                            RnaFreeAiRouter.fetchSandBaseModels(apiKey).getOrDefault(emptyList())
+                        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                            withTimeoutOrNull(15_000L) {
+                                RnaFreeAiRouter.fetchSandBaseModels(apiKey).getOrDefault(emptyList())
+                            } ?: emptyList()
                         }
                     }
                     RnaFreeAiRouter.saveSandBaseApiKey(context, apiKey, finalModels)
@@ -4424,8 +4433,9 @@ object RnaControllerNetworkBridge {
         udpOrderedExecutor.execute {
             try {
                 val sock = clientUdpSocket ?: DatagramSocket().also { clientUdpSocket = it }
-                val targetAddr = if (cachedUdpTargetIp == tvIp && cachedUdpInetAddress != null) {
-                    cachedUdpInetAddress!!
+                val cachedAddr = cachedUdpInetAddress
+                val targetAddr = if (cachedUdpTargetIp == tvIp && cachedAddr != null) {
+                    cachedAddr
                 } else {
                     InetAddress.getByName(tvIp).also {
                         cachedUdpTargetIp = tvIp

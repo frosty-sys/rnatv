@@ -92,7 +92,9 @@ public final class AdbClient {
         sendPacket(CMD_CNXN, PROTOCOL_VERSION, MAX_PAYLOAD, banner);
 
         boolean sentPubKey = false;
-        while (true) {
+        int authPackets = 0;
+        final int maxAuthPackets = 12;
+        while (authPackets < maxAuthPackets) {
             AdbPacket pkt = readPacket();
             if (pkt.command == CMD_CNXN) {
                 connected = true;
@@ -100,6 +102,7 @@ public final class AdbClient {
                 if (cb != null) cb.onStatus("Connected: " + msg);
                 return;
             } else if (pkt.command == CMD_AUTH && pkt.arg0 == AUTH_TOKEN) {
+                authPackets++;
                 if (!sentPubKey) {
                     byte[] sig = signAdbToken(pkt.payload, keyPair.getPrivate());
                     sendPacket(CMD_AUTH, AUTH_SIGNATURE, 0, sig);
@@ -113,8 +116,12 @@ public final class AdbClient {
             } else if (pkt.command == CMD_CLSE) {
                 disconnect();
                 throw new IOException("ADB connection closed by remote host.");
+            } else {
+                authPackets++;
             }
         }
+        disconnect();
+        throw new IOException("ADB authentication exceeded maximum handshake attempts.");
     }
 
     public synchronized String execShell(String command) throws Exception {

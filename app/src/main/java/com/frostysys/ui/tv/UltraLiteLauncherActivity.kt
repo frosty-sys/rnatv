@@ -1,27 +1,35 @@
 package com.frostysys.ui.tv
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
+import android.text.TextUtils
+import android.util.Base64
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.RecyclerView
@@ -51,8 +59,10 @@ import com.frostysys.ui.tv.ultralite.UltraOverlaysAndDialogs
 import com.frostysys.ui.tv.ultralite.UltraSideDrawers
 import com.frostysys.ui.tv.ultralite.UltraVirtualAction
 import com.frostysys.ui.tv.ultralite.applyUltraCapsuleFocusStyle
+import com.frostysys.ui.tv.ultralite.dpPx
 import com.frostysys.ui.tv.ultralite.ultraColor
 import com.frostysys.util.RealWatchNextProgram
+import com.frostysys.util.RnaUnifiedApkDownloader
 import com.frostysys.util.TvWatchNextHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +98,7 @@ class UltraLiteLauncherActivity : Activity() {
 
     // Top bar widgets
     private lateinit var btnProfile: LinearLayout
+    private lateinit var profileAvatarImg: ImageView
     private lateinit var profileAvatarText: TextView
     private lateinit var profileNameText: TextView
     private lateinit var btnSearch: ImageView
@@ -99,6 +110,8 @@ class UltraLiteLauncherActivity : Activity() {
     private lateinit var btnControls: ImageView
     private lateinit var btnInputs: ImageView
     private lateinit var btnWallpapers: ImageView
+    private lateinit var btnUpdates: FrameLayout
+    private lateinit var updatesBadge: View
     private lateinit var btnSettings: ImageView
     private lateinit var sleepTimerPill: TextView
     private lateinit var clockText: TextView
@@ -129,7 +142,8 @@ class UltraLiteLauncherActivity : Activity() {
     private var lastUserInteractionMs = System.currentTimeMillis()
     private var ambientShowing = false
     private var updateCheckRunning = false
-    private var updateDialog: AlertDialog? = null
+    private var updateDialog: Dialog? = null
+    private var latestUpdateAvailable = false
     private var updateNetCallbackRegistered = false
     private var updateConnectivityManager: ConnectivityManager? = null
     private val updateNetCallback = object : ConnectivityManager.NetworkCallback() {
@@ -237,6 +251,7 @@ class UltraLiteLauncherActivity : Activity() {
         overlayHost = findViewById(R.id.ultra_overlay_host)
 
         btnProfile = findViewById(R.id.ultra_btn_profile)
+        profileAvatarImg = findViewById(R.id.ultra_profile_avatar_img)
         profileAvatarText = findViewById(R.id.ultra_profile_avatar_text)
         profileNameText = findViewById(R.id.ultra_profile_name)
         btnSearch = findViewById(R.id.ultra_btn_search)
@@ -248,13 +263,15 @@ class UltraLiteLauncherActivity : Activity() {
         btnControls = findViewById(R.id.ultra_btn_controls)
         btnInputs = findViewById(R.id.ultra_btn_inputs)
         btnWallpapers = findViewById(R.id.ultra_btn_wallpapers)
+        btnUpdates = findViewById(R.id.ultra_btn_updates)
+        updatesBadge = findViewById(R.id.ultra_btn_updates_badge)
         btnSettings = findViewById(R.id.ultra_btn_settings)
         sleepTimerPill = findViewById(R.id.ultra_sleep_timer_pill)
         clockText = findViewById(R.id.ultra_clock)
 
         val focusTargets = listOf(
             btnProfile, btnSearch, btnAi, tabHome, tabApps, tabBrowser,
-            btnDevices, btnControls, btnInputs, btnWallpapers, btnSettings,
+            btnDevices, btnControls, btnInputs, btnWallpapers, btnUpdates, btnSettings,
             sleepTimerPill, clockText
         )
         focusTargets.forEach { v ->
@@ -292,9 +309,11 @@ class UltraLiteLauncherActivity : Activity() {
         btnControls.setOnClickListener { showControlPanel() }
         btnInputs.setOnClickListener { UltraOverlaysAndDialogs.showInputSelector(this) }
         btnWallpapers.setOnClickListener { showWallpaperGallery() }
-        btnSettings.setOnClickListener { runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+        btnUpdates.setOnClickListener { showUpdatesDrawer() }
+        btnSettings.setOnClickListener { launchNormalAndroidSettings(this) }
         sleepTimerPill.setOnClickListener { showSleepTimerDialog() }
         clockText.setOnClickListener { showUpdatesDrawer() }
+        updateUpdatesBadge()
     }
 
     private fun initControllers() {
@@ -307,6 +326,9 @@ class UltraLiteLauncherActivity : Activity() {
             onLaunchApp = { launchApp(it) },
             onAppLongClick = { item, _ -> showAppContextMenu(item) },
             onOpenYoutubeSearch = { q -> openYoutubeSearch(q) },
+            onVoiceSearch = {
+                runCatching { startActivity(Intent(this, RnaAiActivity::class.java)) }
+            },
             onLaunchWatchNext = { prog ->
                 TvWatchNextHelper.launchWatchNextProgram(
                     context = this,
@@ -315,7 +337,27 @@ class UltraLiteLauncherActivity : Activity() {
                     onLaunchDirectUrl = { url, _ -> switchTab(2); browserController.openUrl(url) }
                 )
             },
+            onDismissWatchNext = { prog ->
+                scope.launch {
+                    runCatching { TvWatchNextHelper.removePlayNextItem(this@UltraLiteLauncherActivity, prog.id) }
+                    loadContinueWatchingAsync()
+                }
+            },
+            onApplyRecommendedWallpaper = { uri ->
+                prefs.edit().putString(KEY_WALLPAPER_MODE_TYPE, "STATIC").apply()
+                UltraLauncherPrefs.writeWallpaperUri(prefs, uri)
+                backdropController.refresh()
+                Toast.makeText(this, "Wallpaper updated", Toast.LENGTH_SHORT).show()
+            },
             onOpenAddApps = { showAddAppsDialog() },
+            onOpenCreateRnaApp = {
+                runCatching {
+                    startActivity(Intent(this, MainActivity::class.java).apply {
+                        putExtra(MainActivity.EXTRA_FORCE_COMPOSE_LAUNCHER, true)
+                    })
+                }
+            },
+            onOpenRnaManager = { switchTab(1) },
             onOpenAllApps = { switchTab(1) },
             onOpenControlPanel = { showControlPanel() },
             onSaveFavoritesOrder = { ordered -> persistFavoritesOrder(ordered) }
@@ -325,7 +367,15 @@ class UltraLiteLauncherActivity : Activity() {
             context = this,
             prefs = prefs,
             onLaunchApp = { launchApp(it) },
-            onAppLongClick = { item, _ -> showAppContextMenu(item) }
+            onAppLongClick = { item, _ -> showAppContextMenu(item) },
+            onCreateRnaApp = {
+                runCatching {
+                    startActivity(Intent(this, MainActivity::class.java).apply {
+                        putExtra(MainActivity.EXTRA_FORCE_COMPOSE_LAUNCHER, true)
+                    })
+                }
+            },
+            onSearchApps = { showSearchDialog() }
         )
 
         browserController = UltraBrowserController(this)
@@ -481,19 +531,164 @@ class UltraLiteLauncherActivity : Activity() {
     }
 
     private fun showProfileQuickDialog() {
+        val profiles = runCatching { loadTvProfiles(prefs) }.getOrDefault(emptyList())
         val currentId = TvProfilePersistenceStore.readActiveProfileIdWithFallback(prefs)
-        val label = currentId.replaceFirstChar { it.uppercase() }
-        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-            .setTitle("Active Profile")
-            .setMessage(label)
-            .setPositiveButton("Done", null)
-            .show()
+
+        val dlg = Dialog(this, R.style.UltraDialogTheme)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val backdrop = FrameLayout(this).apply {
+            setBackgroundColor(ultraColor(R.color.ultra_scrim_modal))
+            setOnClickListener { dlg.dismiss() }
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(ultraColor(R.color.ultra_dialog_surface))
+                cornerRadius = 28f * resources.displayMetrics.density
+                setStroke((1.5f * resources.displayMetrics.density).toInt(), Color.argb(56, 255, 255, 255))
+            }
+            setPadding(dpPx(24), dpPx(22), dpPx(24), dpPx(20))
+            isClickable = true
+        }
+        panel.addView(TextView(this).apply {
+            text = "Who's Watching?"
+            setTextColor(ultraColor(R.color.ultra_on_surface))
+            textSize = 20f
+            tag = "font_display"
+            typeface = UltraFontApplier.displayTypeface(this@UltraLiteLauncherActivity, bold = true)
+            setPadding(dpPx(4), 0, 0, dpPx(14))
+        })
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var firstFocus: View? = null
+
+        val items = profiles.ifEmpty {
+            listOf(
+                TvUserProfile(
+                    id = currentId,
+                    name = if (currentId.equals("default", true)) "Home" else currentId.replaceFirstChar { it.uppercase() },
+                    avatarUri = "preset://av_01",
+                    wallpaperUri = RnaWallpaperRepository.DEFAULT_WALLPAPER_URI
+                )
+            )
+        }
+        items.forEach { profile ->
+            val selected = profile.id == currentId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isFocusable = true
+                isClickable = true
+                setBackgroundResource(R.drawable.ultra_card_selector)
+                setPadding(dpPx(14), dpPx(12), dpPx(14), dpPx(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dpPx(8) }
+                setOnFocusChangeListener { v, f -> UltraMotionEngine.animateFocusScale(v, f, 1.02f) }
+                setOnClickListener {
+                    TvProfilePersistenceStore.writeActiveProfileIdDurable(prefs, profile.id)
+                    if (profile.wallpaperUri.isNotBlank()) {
+                        prefs.edit().putString(KEY_WALLPAPER_MODE_TYPE, profile.wallpaperModeType.ifBlank { "STATIC" }).apply()
+                        UltraLauncherPrefs.writeWallpaperUri(prefs, profile.wallpaperUri)
+                    }
+                    updateProfileHeader()
+                    backdropController.refresh()
+                    loadAppsAsync()
+                    dlg.dismiss()
+                }
+            }
+
+            val avatarBox = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dpPx(40), dpPx(40)).apply { marginEnd = dpPx(12) }
+            }
+            val preset = resolveOfflinePresetAvatar(profile.avatarUri)
+            avatarBox.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                if (preset != null) {
+                    colors = intArrayOf(preset.bgTopHex, preset.bgBottomHex)
+                    orientation = GradientDrawable.Orientation.TL_BR
+                } else {
+                    setColor(ultraColor(R.color.ultra_primary_container))
+                }
+            }
+            val glyph = TextView(this).apply {
+                text = preset?.glyph ?: profile.name.take(1).uppercase()
+                setTextColor(preset?.fgHex ?: ultraColor(R.color.ultra_on_primary_container))
+                textSize = 15f
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+            avatarBox.addView(glyph)
+            row.addView(avatarBox)
+
+            val nameTv = TextView(this).apply {
+                text = profile.name
+                setTextColor(ultraColor(R.color.ultra_on_surface))
+                textSize = 14.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            row.addView(nameTv)
+            if (selected) {
+                row.addView(TextView(this).apply {
+                    text = "Active"
+                    setTextColor(ultraColor(R.color.ultra_primary))
+                    textSize = 11.5f
+                    tag = "font_display"
+                })
+            }
+            if (firstFocus == null) firstFocus = row
+            list.addView(row)
+        }
+        scroll.addView(list)
+        panel.addView(scroll)
+
+        val closeBtn = TextView(this).apply {
+            text = "Close"
+            setTextColor(ultraColor(R.color.ultra_on_surface))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            isFocusable = true
+            isClickable = true
+            setBackgroundResource(R.drawable.ultra_pill_selector)
+            setPadding(dpPx(18), dpPx(10), dpPx(18), dpPx(10))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dpPx(40)).apply {
+                gravity = Gravity.END
+                topMargin = dpPx(10)
+            }
+            setOnFocusChangeListener { v, f ->
+                (v as TextView).setTextColor(if (f) ultraColor(R.color.ultra_on_focus_white) else ultraColor(R.color.ultra_on_surface))
+            }
+            setOnClickListener { dlg.dismiss() }
+        }
+        panel.addView(closeBtn)
+
+        backdrop.addView(panel, FrameLayout.LayoutParams(dpPx(420), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        dlg.setContentView(backdrop)
+        dlg.window?.apply {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        dlg.setOnShowListener { UltraMotionEngine.animateModalPopIn(panel) }
+        UltraFontApplier.applyRecursively(panel)
+        dlg.show()
+        firstFocus?.post { firstFocus?.requestFocus() }
     }
 
     private fun showAppContextMenu(item: UltraAppItem) {
         UltraAppDialogs.showContextMenu(
             activity = this,
             item = item,
+            scope = scope,
             onOpen = { launchApp(item) },
             onToggleFavorite = { toggleFavorite(item) },
             onMove = {
@@ -518,10 +713,70 @@ class UltraLiteLauncherActivity : Activity() {
     }
 
     private fun updateProfileHeader() {
+        val profiles = runCatching { loadTvProfiles(prefs) }.getOrDefault(emptyList())
         val id = TvProfilePersistenceStore.readActiveProfileIdWithFallback(prefs)
-        val display = if (id.equals("default", true)) "Home" else id.replaceFirstChar { it.uppercase() }
+        val active = profiles.firstOrNull { it.id == id }
+        val display = active?.name?.takeIf { it.isNotBlank() }
+            ?: if (id.equals("default", true)) "Home" else id.replaceFirstChar { it.uppercase() }
         profileNameText.text = display
-        profileAvatarText.text = display.take(1).uppercase()
+
+        val avatarUri = active?.avatarUri.orEmpty()
+        val preset = if (avatarUri.isNotBlank()) resolveOfflinePresetAvatar(avatarUri) else null
+        when {
+            avatarUri.startsWith("data:image/") -> {
+                val bmp = runCatching {
+                    val b64 = avatarUri.substringAfter("base64,", "")
+                    if (b64.isBlank()) null else {
+                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                }.getOrNull()
+                if (bmp != null) {
+                    profileAvatarImg.setImageBitmap(bmp)
+                    profileAvatarImg.visibility = View.VISIBLE
+                    profileAvatarText.visibility = View.GONE
+                } else {
+                    profileAvatarImg.visibility = View.GONE
+                    profileAvatarText.visibility = View.VISIBLE
+                    profileAvatarText.text = display.take(1).uppercase()
+                }
+            }
+            avatarUri.startsWith("file://") || avatarUri.startsWith("content://") -> {
+                val bmp = runCatching {
+                    contentResolver.openInputStream(Uri.parse(avatarUri))?.use { BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+                if (bmp != null) {
+                    profileAvatarImg.setImageBitmap(bmp)
+                    profileAvatarImg.visibility = View.VISIBLE
+                    profileAvatarText.visibility = View.GONE
+                } else {
+                    profileAvatarImg.visibility = View.GONE
+                    profileAvatarText.visibility = View.VISIBLE
+                    profileAvatarText.text = display.take(1).uppercase()
+                }
+            }
+            preset != null -> {
+                profileAvatarImg.visibility = View.GONE
+                profileAvatarText.visibility = View.VISIBLE
+                profileAvatarText.text = preset.glyph
+                profileAvatarText.setTextColor(preset.fgHex)
+                profileAvatarText.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    colors = intArrayOf(preset.bgTopHex, preset.bgBottomHex)
+                    orientation = GradientDrawable.Orientation.TL_BR
+                }
+            }
+            else -> {
+                profileAvatarImg.visibility = View.GONE
+                profileAvatarText.visibility = View.VISIBLE
+                profileAvatarText.text = display.take(1).uppercase()
+            }
+        }
+    }
+
+    private fun updateUpdatesBadge() {
+        val hasPending = RnaBackgroundUpdateManager.pendingUpdate.value != null
+        updatesBadge.visibility = if (!BuildConfig.IS_FDROID && (hasPending || latestUpdateAvailable)) View.VISIBLE else View.GONE
     }
 
     private fun updateSleepTimerPill() {
@@ -799,38 +1054,139 @@ class UltraLiteLauncherActivity : Activity() {
         updateConnectivityManager = null
     }
 
+    private fun createStyledUpdateDialog(
+        title: String,
+        message: String,
+        cancelable: Boolean,
+        buttons: List<Pair<String, () -> Unit>>
+    ): Dialog {
+        val dlg = Dialog(this, R.style.UltraDialogTheme)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.setCancelable(cancelable)
+        val backdrop = FrameLayout(this).apply {
+            setBackgroundColor(ultraColor(R.color.ultra_scrim_modal))
+            if (cancelable) setOnClickListener { dlg.dismiss() }
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(ultraColor(R.color.ultra_dialog_surface))
+                cornerRadius = 28f * resources.displayMetrics.density
+                setStroke((1.5f * resources.displayMetrics.density).toInt(), Color.argb(56, 255, 255, 255))
+            }
+            setPadding(dpPx(24), dpPx(22), dpPx(24), dpPx(20))
+            isClickable = true
+        }
+        panel.addView(TextView(this).apply {
+            text = title
+            setTextColor(ultraColor(R.color.ultra_on_surface))
+            textSize = 19f
+            tag = "font_display"
+            typeface = UltraFontApplier.displayTypeface(this@UltraLiteLauncherActivity, bold = true)
+            setPadding(0, 0, 0, dpPx(10))
+        })
+        panel.addView(TextView(this).apply {
+            text = message
+            setTextColor(ultraColor(R.color.ultra_on_surface_variant))
+            textSize = 13.5f
+            setLineSpacing(0f, 1.28f)
+            setPadding(0, 0, 0, dpPx(18))
+        })
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        var lastBtn: View? = null
+        buttons.forEachIndexed { idx, (label, action) ->
+            val btn = TextView(this).apply {
+                text = label
+                setTextColor(ultraColor(R.color.ultra_on_surface))
+                textSize = 13f
+                gravity = Gravity.CENTER
+                isFocusable = true
+                isClickable = true
+                setBackgroundResource(R.drawable.ultra_pill_selector)
+                setPadding(dpPx(16), dpPx(10), dpPx(16), dpPx(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dpPx(40)
+                ).apply { if (idx < buttons.lastIndex) marginEnd = dpPx(8) }
+                setOnFocusChangeListener { v, f ->
+                    (v as TextView).setTextColor(if (f) ultraColor(R.color.ultra_on_focus_white) else ultraColor(R.color.ultra_on_surface))
+                    UltraMotionEngine.animateFocusScale(v, f, 1.04f)
+                }
+                setOnClickListener {
+                    dlg.dismiss()
+                    action()
+                }
+            }
+            lastBtn = btn
+            btnRow.addView(btn)
+        }
+        panel.addView(btnRow)
+        backdrop.addView(panel, FrameLayout.LayoutParams(dpPx(480), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        dlg.setContentView(backdrop)
+        dlg.window?.apply {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        dlg.setOnShowListener {
+            UltraMotionEngine.animateModalPopIn(panel)
+            lastBtn?.post { lastBtn?.requestFocus() }
+        }
+        UltraFontApplier.applyRecursively(panel)
+        return dlg
+    }
+
     private fun checkPendingBackgroundUpdate() {
         if (BuildConfig.IS_FDROID || isFinishing || isDestroyed) return
         if (updateDialog?.isShowing == true) return
         RnaBackgroundUpdateManager.reloadPendingFromPrefs(this)
+        updateUpdatesBadge()
         val pending = RnaBackgroundUpdateManager.pendingUpdate.value ?: return
         val isFail = pending.isChecksumFailed
-        val title = if (isFail) {
-            "SHA-256 checksum unavailable"
-        } else {
-            "${pending.displayTarget}${if (pending.version.isNotBlank()) " v${pending.version}" else ""} ready"
+        val isHashMismatch = isFail && pending.expectedSha.isNotBlank() && pending.actualSha.isNotBlank()
+        val title = when {
+            isHashMismatch -> "SHA-256 verification failed"
+            isFail -> "SHA-256 checksum unavailable"
+            else -> "${pending.displayTarget}${if (pending.version.isNotBlank()) " v${pending.version}" else ""} ready"
         }
         val message = if (isFail) {
             when {
-                pending.expectedSha.isNotBlank() && pending.actualSha.isNotBlank() ->
-                    "Expected: ${pending.expectedSha.take(12)}…\nGot: ${pending.actualSha.take(12)}…"
+                isHashMismatch -> "Expected: ${pending.expectedSha.take(16)}…\nGot: ${pending.actualSha.take(16)}…"
                 pending.reason.isNotBlank() -> pending.reason
                 else -> pending.apkFile.name
             }
         } else {
             pending.apkFile.name
         }
-        updateDialog = AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-            .setTitle(title)
-            .setMessage(message)
-            .setCancelable(false)
-            .setPositiveButton(if (isFail) "Install Anyway" else "Install") { _, _ ->
-                RnaBackgroundUpdateManager.installPendingUpdate(this)
-            }
-            .setNegativeButton("Cancel") { _, _ ->
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions += "Cancel" to {
+            RnaBackgroundUpdateManager.cancelPendingUpdate(this, deleteFile = true)
+            updateUpdatesBadge()
+        }
+        if (isFail) {
+            actions += "Retry Download" to {
                 RnaBackgroundUpdateManager.cancelPendingUpdate(this, deleteFile = true)
+                updateUpdatesBadge()
+                showUpdatesDrawer()
             }
-            .show()
+            // SECURITY: Allow Install Anyway STRICTLY when expectedSha is blank (checksum unavailable),
+            // NEVER on an actual SHA-256 hash mismatch.
+            if (pending.expectedSha.isBlank()) {
+                actions += "Install Anyway" to {
+                    RnaBackgroundUpdateManager.installPendingUpdate(this)
+                    updateUpdatesBadge()
+                }
+            }
+        } else {
+            actions += "Install" to {
+                RnaBackgroundUpdateManager.installPendingUpdate(this)
+                updateUpdatesBadge()
+            }
+        }
+        updateDialog = createStyledUpdateDialog(title, message, cancelable = false, buttons = actions).also { it.show() }
     }
 
     private fun scheduleUpdateCheck() {
@@ -843,20 +1199,34 @@ class UltraLiteLauncherActivity : Activity() {
                 delay(2_000L)
                 if (isFinishing || isDestroyed) return@launch
                 val latest = RnaUpdateManager.fetchLatestUpdateInfo(this@UltraLiteLauncherActivity)
+                latestUpdateAvailable = latest != null && latest.isNewerThanInstalled
+                updateUpdatesBadge()
                 if (latest != null && RnaUpdateManager.shouldShowUpdateReminder(this@UltraLiteLauncherActivity, latest)) {
                     val summary = RnaUpdateManager.toPlainSummaryText(latest.firstSentence)
-                    updateDialog = AlertDialog.Builder(this@UltraLiteLauncherActivity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                        .setTitle("Update Available (v${latest.remoteVersionNormalized})")
-                        .setMessage(summary)
-                        .setPositiveButton("Update") { _, _ ->
-                            val url = latest.apkDownloadUrl.ifBlank { latest.releasePageUrl }
-                                .ifBlank { RnaUpdateManager.GITHUB_RELEASES_PAGE_URL }
-                            openSafeExternalUrl(this@UltraLiteLauncherActivity, url)
-                        }
-                        .setNegativeButton("Later") { _, _ ->
-                            RnaUpdateManager.recordRemindMeLater(this@UltraLiteLauncherActivity, latest.remoteVersionNormalized)
-                        }
-                        .show()
+                    updateDialog = createStyledUpdateDialog(
+                        title = "Update Available (v${latest.remoteVersionNormalized})",
+                        message = summary,
+                        cancelable = true,
+                        buttons = listOf(
+                            "Later" to {
+                                RnaUpdateManager.recordRemindMeLater(this@UltraLiteLauncherActivity, latest.remoteVersionNormalized)
+                            },
+                            "Download Update" to {
+                                val fallback = RnaUnifiedApkDownloader.buildReleaseApkFallbackUrl(latest.remoteVersionNormalized)
+                                val primary = latest.apkDownloadUrl.ifBlank { fallback }
+                                RnaBackgroundUpdateManager.startTvUpdateDownload(
+                                    context = this@UltraLiteLauncherActivity,
+                                    primaryUrl = primary,
+                                    fallbackUrl = if (primary != fallback) fallback else null,
+                                    targetFileName = latest.apkAssetName.ifBlank { "RNA-v${latest.remoteVersionNormalized}-github.apk" },
+                                    versionLabel = latest.remoteVersionRaw,
+                                    expectedSha256Hint = latest.expectedSha256,
+                                    checksumsUrlHint = latest.checksumsUrl
+                                )
+                                showUpdatesDrawer()
+                            }
+                        )
+                    ).also { it.show() }
                 }
             } finally {
                 updateCheckRunning = false

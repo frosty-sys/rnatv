@@ -47,6 +47,7 @@ import com.frostysys.BuildConfig
 import com.frostysys.ui.theme.DisplayFontFamily
 import com.frostysys.ui.theme.MonoFontFamily
 import com.frostysys.util.RnaApkVerifier
+import com.frostysys.util.RnaUnifiedApkDownloader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,14 +55,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
 import java.util.Locale
-import kotlin.coroutines.coroutineContext
 
 /**
  * Application-scoped background updater for RNA. TV & RNA Plugin APKs.
@@ -159,16 +156,29 @@ object RnaBackgroundUpdateManager {
             return
         }
         val file = File(path)
-        if (!file.exists() || file.length() < 10_000L) {
+        val savedVersion = p.getString(KEY_PENDING_VERSION, "").orEmpty()
+        val resolvedTarget = target.ifBlank { TARGET_TV }
+        val normalizedSavedVer = RnaUpdateManager.normalizeVersionString(savedVersion)
+        val normalizedInstalledVer = RnaUpdateManager.normalizeVersionString(BuildConfig.VERSION_NAME)
+        val alreadyInstalledTv = resolvedTarget == TARGET_TV &&
+            normalizedSavedVer.isNotBlank() &&
+            normalizedSavedVer == normalizedInstalledVer
+        if (!file.exists() || file.length() < 10_000L || alreadyInstalledTv) {
             clearPendingPrefs(context)
             _pendingUpdate.value = null
+            if (resolvedTarget == TARGET_PLUGIN && _pluginStatus.value !is ApkDownloadStatus.Downloading) {
+                _pluginStatus.value = ApkDownloadStatus.Idle
+                _pluginStatusText.value = ""
+            } else if (resolvedTarget == TARGET_TV && _tvStatus.value !is ApkDownloadStatus.Downloading) {
+                _tvStatus.value = ApkDownloadStatus.Idle
+            }
             return
         }
         val pending = PendingUpdate(
             apkFile = file,
             state = state,
-            target = target.ifBlank { TARGET_TV },
-            version = p.getString(KEY_PENDING_VERSION, "").orEmpty(),
+            target = resolvedTarget,
+            version = savedVersion,
             expectedSha = p.getString(KEY_PENDING_EXPECTED_SHA, "").orEmpty(),
             actualSha = p.getString(KEY_PENDING_ACTUAL_SHA, "").orEmpty(),
             reason = p.getString(KEY_PENDING_REASON, "").orEmpty(),
@@ -280,9 +290,9 @@ object RnaBackgroundUpdateManager {
 
     fun startTvUpdateDownload(
         context: Context,
-        primaryUrl: String = RNA_UPDATE_APK_URL,
+        primaryUrl: String = "",
         fallbackUrl: String? = null,
-        targetFileName: String = "RNA-v${BuildConfig.VERSION_NAME}-github.apk",
+        targetFileName: String = "",
         versionLabel: String = "",
         expectedSha256Hint: String = "",
         checksumsUrlHint: String = ""
@@ -296,11 +306,22 @@ object RnaBackgroundUpdateManager {
             _tvStatus.value = ApkDownloadStatus.Error("No internet connection")
             return
         }
+        // U-1: Purge stale persisted READY/CHECKSUM_FAILED state before starting a fresh download
+        clearPendingPrefs(appCtx)
+        _pendingUpdate.value = null
+
+        val remoteVer = versionLabel.ifBlank { RnaUpdateManager.cachedUpdateInfo?.remoteVersionNormalized.orEmpty() }
+            .ifBlank { BuildConfig.VERSION_NAME }
+        val resolvedFallback = fallbackUrl?.takeIf { it.isNotBlank() }
+            ?: RnaUnifiedApkDownloader.buildReleaseApkFallbackUrl(remoteVer)
+        val resolvedPrimary = primaryUrl.ifBlank { resolvedFallback }
+        val resolvedFileName = targetFileName.ifBlank { "RNA-v$remoteVer-github.apk" }
+
         _tvStatus.value = ApkDownloadStatus.Downloading(0f, 0f, 0f, 0.02f)
         tvJob = appScope.launch {
             val urlsToTry = listOfNotNull(
-                primaryUrl.takeIf { it.isNotBlank() },
-                fallbackUrl?.takeIf { it.isNotBlank() }
+                resolvedPrimary.takeIf { it.isNotBlank() },
+                resolvedFallback.takeIf { it.isNotBlank() && it != resolvedPrimary }
             ).distinct()
             downloadAndVerify(
                 context = appCtx,
@@ -309,9 +330,9 @@ object RnaBackgroundUpdateManager {
                 expectedPackageName = appCtx.packageName,
                 requireUpgradeVersion = true,
                 urlsToTry = urlsToTry,
-                originalReleaseUrl = primaryUrl,
-                targetFileName = targetFileName,
-                versionLabel = versionLabel,
+                originalReleaseUrl = resolvedPrimary,
+                targetFileName = resolvedFileName,
+                versionLabel = remoteVer,
                 expectedSha256Hint = expectedSha256Hint,
                 checksumsUrlHint = checksumsUrlHint,
                 statusFlow = _tvStatus,
@@ -338,6 +359,9 @@ object RnaBackgroundUpdateManager {
             _pluginStatus.value = ApkDownloadStatus.Error("No internet connection")
             return
         }
+        // U-1: Purge stale persisted READY/CHECKSUM_FAILED state before starting a fresh plugin download
+        clearPendingPrefs(appCtx)
+        _pendingUpdate.value = null
         _pluginStatusText.value = "Preparing download..."
         _pluginStatus.value = ApkDownloadStatus.Downloading(0f, 0f, 0f, 0.02f)
         pluginJob = appScope.launch {
@@ -405,208 +429,68 @@ object RnaBackgroundUpdateManager {
         statusFlow: MutableStateFlow<ApkDownloadStatus>,
         statusTextFlow: MutableStateFlow<String>?
     ) {
-        var lastError = "Download failed"
-        val resolvedAssetName = targetFileName.ifBlank {
-            RnaApkVerifier.extractAssetBasename(originalReleaseUrl).ifBlank { "update.apk" }
-        }
-        statusTextFlow?.value = "Downloading $resolvedAssetName..."
+        val outcome = RnaUnifiedApkDownloader.downloadAndVerify(
+            req = RnaUnifiedApkDownloader.Request(
+                context = context,
+                urlsToTry = urlsToTry,
+                originalReleaseUrl = originalReleaseUrl,
+                targetFileName = targetFileName,
+                expectedPackageName = expectedPackageName,
+                requireUpgradeVersion = requireUpgradeVersion,
+                isStoreApk = false,
+                expectedSha256Hint = expectedSha256Hint,
+                checksumsUrlHint = checksumsUrlHint,
+                missingMessage = "Download failed",
+                restrictToTrustedHosts = true
+            ),
+            onStatus = { status -> statusFlow.value = status },
+            onPhaseText = { phase -> statusTextFlow?.value = phase }
+        )
 
-        for (candidateUrl in urlsToTry) {
-            if (!coroutineContext.isActive) return
-            if (!RnaApkVerifier.isTrustedReleaseUrl(candidateUrl)) continue
-            try {
-                val conn = openResilientConnection(candidateUrl, connectTimeoutMs = 12000, readTimeoutMs = 25000)
-                val code = conn.responseCode
-                val contentType = conn.contentType?.lowercase(Locale.US).orEmpty()
-                if (code != HttpURLConnection.HTTP_OK || contentType.contains("text/html")) {
-                    conn.disconnect()
-                    lastError = if (code != HttpURLConnection.HTTP_OK) {
-                        "Download failed (HTTP $code)"
-                    } else {
-                        "Server returned HTML instead of an APK"
-                    }
-                    continue
-                }
-                val totalBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    conn.contentLengthLong
-                } else {
-                    conn.contentLength.toLong()
-                }
-                val destFile = RnaApkVerifier.stagedApkFile(context, resolvedAssetName)
-                val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
-                if (tmpFile.exists()) runCatching { tmpFile.delete() }
-
-                var downloadedBytes = 0L
-                var verifiedMagic = false
-                var lastEmitMs = 0L
-                conn.inputStream.use { input ->
-                    val magic = ByteArray(4)
-                    var mOff = 0
-                    while (mOff < 4) {
-                        val r = input.read(magic, mOff, 4 - mOff)
-                        if (r <= 0) break
-                        mOff += r
-                    }
-                    if (mOff == 4 &&
-                        magic[0] == 0x50.toByte() &&
-                        magic[1] == 0x4B.toByte() &&
-                        magic[2] == 0x03.toByte() &&
-                        magic[3] == 0x04.toByte()
-                    ) {
-                        verifiedMagic = true
-                        FileOutputStream(tmpFile).use { out ->
-                            out.write(magic, 0, 4)
-                            downloadedBytes += 4
-                            val buf = ByteArray(32 * 1024)
-                            var r: Int
-                            while (input.read(buf).also { r = it } != -1 && coroutineContext.isActive) {
-                                out.write(buf, 0, r)
-                                downloadedBytes += r
-                                val now = SystemClock.elapsedRealtime()
-                                if (now - lastEmitMs >= 100L || (totalBytes > 0L && downloadedBytes >= totalBytes)) {
-                                    lastEmitMs = now
-                                    val dlMb = downloadedBytes.toFloat() / (1024f * 1024f)
-                                    val totMb = if (totalBytes > 0L) totalBytes.toFloat() / (1024f * 1024f) else (dlMb + 2.0f)
-                                    val remMb = (totMb - dlMb).coerceAtLeast(0f)
-                                    val frac = if (totalBytes > 0L) {
-                                        (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.99f)
-                                    } else {
-                                        (dlMb / totMb).coerceIn(0.08f, 0.92f)
-                                    }
-                                    statusFlow.value = ApkDownloadStatus.Downloading(dlMb, remMb, totMb, frac)
-                                }
-                            }
-                            out.flush()
-                        }
-                    }
-                }
-                conn.disconnect()
-                if (!coroutineContext.isActive) {
-                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                    return
-                }
-                if (!verifiedMagic || downloadedBytes < 10_000L) {
-                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                    lastError = "Downloaded file is not a valid APK."
-                    continue
-                }
-                if (destFile.exists()) runCatching { destFile.delete() }
-                if (!tmpFile.renameTo(destFile)) {
-                    tmpFile.copyTo(destFile, overwrite = true)
-                    runCatching { tmpFile.delete() }
-                }
-
-                val finalMb = (downloadedBytes.toFloat() / (1024f * 1024f)).coerceAtLeast(0.01f)
-                val derivedNames = RnaApkVerifier.deriveCanonicalReleaseAssetNames(
-                    context = context,
-                    apkFile = destFile,
-                    expectedPackageName = expectedPackageName
-                )
-                val sha256Disabled = RnaUpdateManager.isSha256CheckDisabled(context)
-                val fallbackSums = buildList {
-                    if (checksumsUrlHint.isNotBlank()) add(checksumsUrlHint)
-                    RnaApkVerifier.deriveChecksumsUrl(candidateUrl)?.let { add(it) }
-                    add(RnaApkVerifier.WEBSITE_CHECKSUMS_URL)
-                }.distinct()
-
-                val lookupAssetName = resolvedAssetName.takeIf {
-                    !it.equals("rna.apk", ignoreCase = true) && !it.equals("plugin.apk", ignoreCase = true)
-                } ?: derivedNames.firstOrNull() ?: resolvedAssetName
-
-                val expectedSha = if (sha256Disabled) "" else {
-                    RnaApkVerifier.resolveAuthoritativeExpectedSha256(
-                        originalReleaseUrl = originalReleaseUrl,
-                        assetFileName = lookupAssetName,
-                        expectedSha256Hint = expectedSha256Hint,
-                        fallbackSumsUrls = fallbackSums,
-                        candidateAssetNames = derivedNames,
-                        onPhase = { phase ->
-                            statusTextFlow?.value = phase
-                            statusFlow.value = ApkDownloadStatus.Downloading(
-                                downloadedMb = finalMb,
-                                remainingMb = 0f,
-                                totalMb = finalMb,
-                                progressFraction = 0.99f,
-                                statusLabel = phase
-                            )
-                        }
-                    )
-                }
-                val verify = RnaApkVerifier.verifyUpdateApk(
-                    context = context,
-                    apkFile = destFile,
-                    expectedPackageName = expectedPackageName,
-                    requireUpgradeVersion = requireUpgradeVersion,
-                    expectedSha256Hex = expectedSha.takeIf { it.isNotBlank() },
-                    requireChecksum = !sha256Disabled
-                )
-
-                if (!verify.ok && verify.checksumFailed && verify.checksumUnavailable) {
-                    val reason = verify.reason.ifBlank { "SHA-256 checksum unavailable" }
-                    val pending = PendingUpdate(
-                        apkFile = destFile,
-                        state = STATE_CHECKSUM_FAILED,
-                        target = target,
-                        version = versionLabel,
-                        expectedSha = verify.expectedSha256,
-                        actualSha = verify.actualSha256,
-                        reason = reason,
-                        sizeMb = finalMb
-                    )
-                    savePending(context, pending)
-                    statusTextFlow?.value = "SHA-256 checksum unavailable"
-                    statusFlow.value = ApkDownloadStatus.ChecksumFailed(
-                        apkFile = destFile,
-                        expectedSha = verify.expectedSha256,
-                        actualSha = verify.actualSha256,
-                        reason = reason,
-                        downloadedMb = finalMb
-                    )
-                    return
-                }
-
-                if (!verify.ok) {
-                    val reason = verify.reason.ifBlank { "Update verification failed" }
-                    statusTextFlow?.value = reason
-                    statusFlow.value = ApkDownloadStatus.Error(reason)
-                    withContext(Dispatchers.Main) {
-                        if (isAppInForeground) {
-                            Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    return
-                }
-
+        when (outcome) {
+            is RnaUnifiedApkDownloader.Outcome.Ready -> {
                 val pending = PendingUpdate(
-                    apkFile = destFile,
+                    apkFile = outcome.apkFile,
                     state = STATE_READY,
                     target = target,
                     version = versionLabel,
-                    expectedSha = verify.expectedSha256,
-                    actualSha = verify.actualSha256,
+                    expectedSha = outcome.expectedSha256,
+                    actualSha = outcome.actualSha256,
                     reason = "",
-                    sizeMb = finalMb
+                    sizeMb = outcome.sizeMb
                 )
                 savePending(context, pending)
-                statusTextFlow?.value = "Ready: ${destFile.name}"
-                statusFlow.value = ApkDownloadStatus.Completed(destFile, finalMb)
-
-                // Only launch installer immediately if app is in foreground; otherwise persist silently for next reopen.
                 if (isAppInForeground) {
                     withContext(Dispatchers.Main) {
-                        if (promptInstallApkFile(launchContext, destFile)) {
+                        if (promptInstallApkFile(launchContext, outcome.apkFile)) {
                             clearPendingPrefs(context)
                             _pendingUpdate.value = null
                         }
                     }
                 }
-                return
-            } catch (e: Exception) {
-                lastError = "Download failed: ${e.message ?: e.javaClass.simpleName}"
             }
+            is RnaUnifiedApkDownloader.Outcome.ChecksumUnavailable -> {
+                val pending = PendingUpdate(
+                    apkFile = outcome.apkFile,
+                    state = STATE_CHECKSUM_FAILED,
+                    target = target,
+                    version = versionLabel,
+                    expectedSha = outcome.expectedSha256,
+                    actualSha = outcome.actualSha256,
+                    reason = outcome.reason,
+                    sizeMb = outcome.sizeMb
+                )
+                savePending(context, pending)
+            }
+            is RnaUnifiedApkDownloader.Outcome.Failed -> {
+                withContext(Dispatchers.Main) {
+                    if (isAppInForeground) {
+                        Toast.makeText(context, outcome.reason, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            is RnaUnifiedApkDownloader.Outcome.Cancelled -> Unit
         }
-        statusTextFlow?.value = lastError
-        statusFlow.value = ApkDownloadStatus.Error(lastError)
     }
 }
 

@@ -43,6 +43,13 @@
                 android:textColor="@color/ultra_on_surface"
                 android:textSize="13sp"
                 android:textStyle="bold" />
+            <ImageView
+                android:id="@+id/ultra_profile_avatar_img"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
         </FrameLayout>
 
         <TextView
@@ -211,10 +218,38 @@
         android:paddingStart="4dp"
         android:paddingEnd="4dp">
 
+        <FrameLayout
+            android:id="@+id/ultra_btn_updates"
+            android:layout_width="40dp"
+            android:layout_height="36dp"
+            android:background="@drawable/ultra_capsule_btn_selector"
+            android:clickable="true"
+            android:contentDescription="Updates"
+            android:focusable="true">
+            <ImageView
+                android:id="@+id/ultra_btn_updates_icon"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_gravity="center"
+                android:contentDescription="@null"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_ultra_add" />
+            <View
+                android:id="@+id/ultra_btn_updates_badge"
+                android:layout_width="8dp"
+                android:layout_height="8dp"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="5dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/ultra_capsule_bg"
+                android:visibility="gone" />
+        </FrameLayout>
+
         <ImageView
             android:id="@+id/ultra_btn_devices"
             android:layout_width="40dp"
             android:layout_height="36dp"
+            android:layout_marginStart="2dp"
             android:background="@drawable/ultra_capsule_btn_selector"
             android:clickable="true"
             android:contentDescription="Devices"

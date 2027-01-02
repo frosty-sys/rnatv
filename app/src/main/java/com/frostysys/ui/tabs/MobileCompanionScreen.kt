@@ -111,7 +111,7 @@ import com.frostysys.ui.theme.DisplayFontFamily
 import com.frostysys.ui.theme.EmeraldSuccess
 import com.frostysys.ui.theme.MonoFontFamily
 import com.frostysys.ui.tv.ApkDownloadStatus
-import com.frostysys.ui.tv.RNA_UPDATE_APK_URL
+import com.frostysys.ui.tv.buildRnaUpdateFallbackUrl
 import com.frostysys.ui.tv.RNA_UPDATE_DESC_URL
 import com.frostysys.ui.tv.RnaControllerNetworkBridge
 import com.frostysys.ui.tv.RnaFullChangelogDialog
@@ -317,13 +317,14 @@ fun MobileCompanionScreen(
                 }
             }
             isFetchingNotes = false
+            val remoteFallbackUrl = buildRnaUpdateFallbackUrl(info?.remoteVersionNormalized.orEmpty())
             val safeInfoUrl = info?.apkDownloadUrl
                 ?.takeIf { it.isNotBlank() && !RnaUpdateManager.isPluginAsset(info.apkAssetName, it) }
-            val primaryApkUrl = safeInfoUrl ?: RNA_UPDATE_APK_URL
-            val fallbackApkUrl = if (primaryApkUrl != RNA_UPDATE_APK_URL) RNA_UPDATE_APK_URL else null
+            val primaryApkUrl = safeInfoUrl ?: remoteFallbackUrl
+            val fallbackApkUrl = if (primaryApkUrl != remoteFallbackUrl) remoteFallbackUrl else null
             val targetApkName = info?.apkAssetName
                 ?.takeIf { it.isNotBlank() && !RnaUpdateManager.isPluginAsset(it) }
-                ?: "rna.apk"
+                ?: "RNA-v${info?.remoteVersionNormalized?.ifBlank { BuildConfig.VERSION_NAME } ?: BuildConfig.VERSION_NAME}-github.apk"
             downloadRnaApkUpdate(
                 context = context,
                 primaryUrl = primaryApkUrl,

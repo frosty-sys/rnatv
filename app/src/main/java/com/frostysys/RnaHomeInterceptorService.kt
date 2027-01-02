@@ -333,7 +333,8 @@ class RnaHomeInterceptorService : AccessibilityService() {
             } else {
                 registerReceiver(screenOnTriggerReceiver, filter)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("RnaHomeInterceptor", "Failed to register screen trigger receiver", e)
         }
     }
 
@@ -348,7 +349,8 @@ class RnaHomeInterceptorService : AccessibilityService() {
             } else {
                 registerReceiver(usbBootReceiver, mediaFilter)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("RnaHomeInterceptor", "Failed to register media mounted receiver", e)
         }
         try {
             val usbFilter = android.content.IntentFilter(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED)
@@ -357,7 +359,8 @@ class RnaHomeInterceptorService : AccessibilityService() {
             } else {
                 registerReceiver(usbBootReceiver, usbFilter)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("RnaHomeInterceptor", "Failed to register USB attached receiver", e)
         }
     }
 

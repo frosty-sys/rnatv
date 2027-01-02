@@ -157,10 +157,11 @@ class UltraAppAdapter(
                 val isMoving = moveModePackage != null && item?.packageName == moveModePackage
                 shapeFrame.setFocusVisual(focused = hasFocus, moveMode = isMoving)
                 if (!isMoving) {
+                    val scale = if (iconShape.isWideBanner) 1.08f else 1.13f
                     UltraMotionEngine.animateFocusScale(
                         view = v,
                         focused = hasFocus,
-                        targetScale = if (isDockMode) 1.12f else 1.09f
+                        targetScale = scale
                     )
                 }
                 titleView.setTextColor(
@@ -168,7 +169,7 @@ class UltraAppAdapter(
                 )
             }
 
-            view.setOnClickListener { v ->
+            view.setOnClickListener {
                 val item = boundItem ?: return@setOnClickListener
                 if (moveModePackage != null) {
                     exitMoveMode(commit = true)
@@ -192,27 +193,34 @@ class UltraAppAdapter(
                 val pos = bindingAdapterPosition
                 val item = boundItem ?: return@setOnKeyListener false
                 if (moveModePackage != null && item.packageName == moveModePackage && pos != RecyclerView.NO_POSITION) {
+                    val lm = (v.parent as? RecyclerView)?.layoutManager
+                    val moveDelta = when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                        KeyEvent.KEYCODE_DPAD_UP -> if (lm is androidx.recyclerview.widget.GridLayoutManager) {
+                            if (lm.orientation == androidx.recyclerview.widget.GridLayoutManager.HORIZONTAL) -1 else -lm.spanCount
+                        } else 0
+                        KeyEvent.KEYCODE_DPAD_DOWN -> if (lm is androidx.recyclerview.widget.GridLayoutManager) {
+                            if (lm.orientation == androidx.recyclerview.widget.GridLayoutManager.HORIZONTAL) 1 else lm.spanCount
+                        } else 0
+                        else -> 0
+                    }
+                    if (moveDelta != 0) {
+                        val dest = (pos + moveDelta).coerceIn(0, items.lastIndex)
+                        if (dest != pos) {
+                            val rv = v.parent as? RecyclerView
+                            val moved = items.removeAt(pos)
+                            items.add(dest, moved)
+                            notifyItemMoved(pos, dest)
+                            rv?.post {
+                                rv.scrollToPosition(dest)
+                                rv.findViewHolderForAdapterPosition(dest)?.itemView?.requestFocus()
+                            }
+                            onMoveCommitted?.invoke(items.toList())
+                        }
+                        return@setOnKeyListener true
+                    }
                     when (keyCode) {
-                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            if (pos > 0) {
-                                val moved = items.removeAt(pos)
-                                items.add(pos - 1, moved)
-                                notifyItemMoved(pos, pos - 1)
-                                v.post { v.requestFocus() }
-                                onMoveCommitted?.invoke(items.toList())
-                            }
-                            return@setOnKeyListener true
-                        }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            if (pos < items.lastIndex) {
-                                val moved = items.removeAt(pos)
-                                items.add(pos + 1, moved)
-                                notifyItemMoved(pos, pos + 1)
-                                v.post { v.requestFocus() }
-                                onMoveCommitted?.invoke(items.toList())
-                            }
-                            return@setOnKeyListener true
-                        }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                             exitMoveMode(commit = true)
                             return@setOnKeyListener true

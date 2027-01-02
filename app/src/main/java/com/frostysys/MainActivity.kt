@@ -230,7 +230,8 @@ class MainActivity : ComponentActivity() {
                         fadeOut.start()
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.w("MainActivity", "Splash exit animation failed", e)
             }
         }
     }
@@ -612,7 +613,8 @@ fun RnaMainProfileSplashScreen(
                 }
                 else -> null
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "Failed to decode splash wallpaper", e)
             null
         }
     }

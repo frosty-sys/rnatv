@@ -274,8 +274,8 @@ class UltraShapedAppIconView @JvmOverloads constructor(
         val dp = resources.displayMetrics.density
         strokePaint.color = ringColor
         strokePaint.strokeWidth = when {
-            moveModeRing -> 3f * dp
-            focusedRing -> 2.5f * dp
+            moveModeRing -> 3.5f * dp
+            focusedRing -> 3f * dp
             else -> 0.75f * dp
         }
         canvas.drawPath(clipPath, strokePaint)

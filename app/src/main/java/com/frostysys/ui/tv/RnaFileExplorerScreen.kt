@@ -624,18 +624,6 @@ fun RnaFileExplorerScreen(
     onSelectLiveWallpaperVideo: ((String) -> Unit)? = null,
     onClose: () -> Unit
 ) {
-    if (TvPerformanceMode.isUltraMode && TvPerformanceMode.useUltraLiteFileManager) {
-        UltraLiteFileExplorerScreen(
-            initialPath = initialPath,
-            initialCategory = initialCategory,
-            pickerMode = pickerMode,
-            onFilePicked = onFilePicked,
-            onSelectWallpaperImage = onSelectWallpaperImage,
-            onSelectLiveWallpaperVideo = onSelectLiveWallpaperVideo,
-            onClose = onClose
-        )
-        return
-    }
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -1513,8 +1501,7 @@ fun RnaFileExplorerScreen(
         }
 
         // Installed App Action Dialog ("App Info" & "Extract App")
-        if (selectedInstalledAppForAction != null) {
-            val targetApp = selectedInstalledAppForAction!!
+        selectedInstalledAppForAction?.let { targetApp ->
             val firstBtnFocusRequester = remember { FocusRequester() }
             LaunchedEffect(targetApp.packageName) {
                 delay(50L)
@@ -1654,17 +1641,17 @@ fun RnaFileExplorerScreen(
         }
 
         // APK Editor Dialog launched from File Explorer → Apps
-        if (apkEditTargetForExplorer != null) {
+        apkEditTargetForExplorer?.let { editTarget ->
             RnaApkEditorDialog(
-                target = apkEditTargetForExplorer!!,
+                target = editTarget,
                 onDismiss = { apkEditTargetForExplorer = null },
                 onCompleted = { refreshTrigger++ }
             )
         }
 
         // APK Install Permission Instruction Dialog
-        if (showApkPermissionDialog && pendingApkInstallFile != null) {
-            val targetApk = pendingApkInstallFile!!
+        val targetApk = pendingApkInstallFile
+        if (showApkPermissionDialog && targetApk != null) {
             val grantBtnFocus = remember { FocusRequester() }
             LaunchedEffect(Unit) {
                 delay(50L)
@@ -2995,10 +2982,6 @@ internal fun BuiltInAudioPlayerOverlay(
     file: File,
     onClose: () -> Unit
 ) {
-    if (TvPerformanceMode.isUltraMode && TvPerformanceMode.useUltraLiteFileManager) {
-        UltraLiteAudioPlayerOverlay(file = file, onClose = onClose)
-        return
-    }
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableIntStateOf(0) }

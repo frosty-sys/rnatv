@@ -574,7 +574,11 @@ object RnaWebCompanionServer {
                     val endpointUrl = body.optString("endpointUrl").trim()
                     val resp = when (provider) {
                         "google", "gemini" -> {
-                            val fetched = runBlocking { RnaFreeAiRouter.fetchGoogleModels(apiKey) }
+                            val fetched = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                                    RnaFreeAiRouter.fetchGoogleModels(apiKey)
+                                } ?: Result.failure(java.net.SocketTimeoutException("Timed out fetching Google models"))
+                            }
                             fetched.fold(
                                 onSuccess = { list ->
                                     val arr = JSONArray()
@@ -598,7 +602,11 @@ object RnaWebCompanionServer {
                             )
                         }
                         "sandbase" -> {
-                            val fetched = runBlocking { RnaFreeAiRouter.fetchSandBaseModels(apiKey) }
+                            val fetched = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                                    RnaFreeAiRouter.fetchSandBaseModels(apiKey)
+                                } ?: Result.failure(java.net.SocketTimeoutException("Timed out fetching SandBase models"))
+                            }
                             fetched.fold(
                                 onSuccess = { list ->
                                     val arr = JSONArray()
@@ -628,7 +636,11 @@ object RnaWebCompanionServer {
                             if (!RnaNetworkPolicy.isHttpsOrPrivateLanUrl(normalized)) {
                                 JSONObject().put("status", "ERROR").put("message", "Use https:// for public endpoints (http:// is allowed only on local LAN).")
                             } else {
-                                val fetched = runBlocking { RnaFreeAiRouter.fetchCustomOpenAiModels(normalized, apiKey) }
+                                val fetched = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                    kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                                        RnaFreeAiRouter.fetchCustomOpenAiModels(normalized, apiKey)
+                                    } ?: Result.failure(java.net.SocketTimeoutException("Timed out fetching models"))
+                                }
                                 fetched.fold(
                                     onSuccess = { ids ->
                                         val arr = JSONArray()
@@ -665,7 +677,11 @@ object RnaWebCompanionServer {
                 req.method == "POST" && req.path == "/api/bridge/connect" -> {
                     val body = readBodyJson(input, req.contentLength)
                     val manualPort = body.optInt("port", 0).takeIf { it in 1..65535 }
-                    val res = runBlocking { RnaAdbEngine.autoConnectLocalTv(context, manualPort) }
+                    val res = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                            RnaAdbEngine.autoConnectLocalTv(context, manualPort)
+                        } ?: AdbCommandResult(false, "", "ADB connection timed out.")
+                    }
                     val statusJson = buildBridgeStatusJson(context).apply {
                         put("connectSuccess", res.success)
                         put("connectError", res.error)
@@ -1093,16 +1109,18 @@ object RnaWebCompanionServer {
             })
             return
         }
-        val res = runBlocking {
-            when (action) {
-                "disable" -> RnaAdbEngine.disablePackage(pkg)
-                "enable" -> RnaAdbEngine.enablePackage(pkg)
-                "uninstall" -> RnaAdbEngine.uninstallPackage(pkg, isSystem)
-                "force_stop" -> RnaAdbEngine.forceStopPackage(pkg)
-                "clear_cache" -> RnaAdbEngine.clearPackageCache(pkg)
-                "launch" -> RnaAdbEngine.launchPackage(pkg)
-                else -> AdbCommandResult(false, "", "Unknown app action: $action")
-            }
+        val res = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                when (action) {
+                    "disable" -> RnaAdbEngine.disablePackage(pkg)
+                    "enable" -> RnaAdbEngine.enablePackage(pkg)
+                    "uninstall" -> RnaAdbEngine.uninstallPackage(pkg, isSystem)
+                    "force_stop" -> RnaAdbEngine.forceStopPackage(pkg)
+                    "clear_cache" -> RnaAdbEngine.clearPackageCache(pkg)
+                    "launch" -> RnaAdbEngine.launchPackage(pkg)
+                    else -> AdbCommandResult(false, "", "Unknown app action: $action")
+                }
+            } ?: AdbCommandResult(false, "", "ADB action timed out.")
         }
         writeJsonResponse(output, 200, JSONObject().apply {
             put("status", if (res.success) "OK" else "ERROR")
@@ -1208,7 +1226,11 @@ object RnaWebCompanionServer {
             writeJsonResponse(output, 403, JSONObject().put("status", "ERROR").put("error", "Destructive command blocked."))
             return
         }
-        val res = runBlocking { RnaAdbEngine.executeShell(entry.command, timeoutMs = 25_000L) }
+        val res = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                RnaAdbEngine.executeShell(entry.command, timeoutMs = 25_000L)
+            } ?: AdbCommandResult(false, "", "ADB command timed out.")
+        }
         writeJsonResponse(output, 200, JSONObject().apply {
             put("status", if (res.success) "OK" else "ERROR")
             put("command", entry.command)
@@ -1289,8 +1311,13 @@ object RnaWebCompanionServer {
         val apkSize = runCatching { File(context.applicationInfo.sourceDir).length() }.getOrDefault(0L)
         var remoteInfo = RnaUpdateManager.cachedUpdateInfo
         if (refresh && !BuildConfig.IS_FDROID) {
-            remoteInfo = runCatching { runBlocking { RnaUpdateManager.fetchLatestUpdateInfo(context, forceRefresh = true) } }.getOrNull()
-                ?: remoteInfo
+            remoteInfo = runCatching {
+                runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                        RnaUpdateManager.fetchLatestUpdateInfo(context, forceRefresh = true)
+                    }
+                }
+            }.getOrNull() ?: remoteInfo
         }
         val notes = remoteInfo?.fullChangelog?.takeIf { it.isNotBlank() } ?: BUNDLED_LATEST_RELEASE_NOTES.trim()
         val summaryMd = remoteInfo?.firstSentence?.takeIf { it.isNotBlank() }

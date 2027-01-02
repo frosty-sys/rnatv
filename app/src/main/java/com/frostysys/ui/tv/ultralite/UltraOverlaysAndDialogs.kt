@@ -9,7 +9,9 @@ import android.graphics.PorterDuff
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -25,16 +27,15 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.ColorRes
 import androidx.annotation.DrawableRes
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.frostysys.BuildConfig
 import com.frostysys.R
-import com.frostysys.ui.tv.KEY_ACTIVE_LIVE_WALLPAPER_URI
-import com.frostysys.ui.tv.KEY_WALLPAPER_MODE_TYPE
-import com.frostysys.ui.tv.RnaWallpaperRepository
+import com.frostysys.RnaAiActivity
+import com.frostysys.RnaFileExplorerActivity
 import com.frostysys.ui.tv.TvInputSourceManager
 import com.frostysys.ui.tv.TvInputSourceOption
-import com.frostysys.ui.tv.ensureBundledLiveWallpapersExtracted
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -107,64 +108,7 @@ object UltraOverlaysAndDialogs {
         scope: CoroutineScope,
         onApplied: () -> Unit
     ) {
-        val (dlg, panel) = modal(activity, 640, 500)
-        panel.addView(titleText(activity, "Wallpapers"))
-
-        val scroll = ScrollView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-
-        val activeUri = UltraLauncherPrefs.readWallpaperUri(prefs, RnaWallpaperRepository.DEFAULT_WALLPAPER_URI)
-        val mode = prefs.getString(KEY_WALLPAPER_MODE_TYPE, "STATIC") ?: "STATIC"
-
-        list.addView(sectionText(activity, "Static Wallpapers"))
-        val entries = RnaWallpaperRepository.wallpapers.value
-        val grid = GridLayout(activity).apply { columnCount = 2 }
-        var firstFocus: View? = null
-        entries.forEach { wp ->
-            val selected = mode == "STATIC" && wp.uri == activeUri
-            val row = makeRow(activity, if (selected) "✓  ${wp.fileName}" else wp.fileName) {
-                prefs.edit().putString(KEY_WALLPAPER_MODE_TYPE, "STATIC").apply()
-                UltraLauncherPrefs.writeWallpaperUri(prefs, wp.uri)
-                onApplied()
-                dlg.dismiss()
-            }.apply {
-                layoutParams = GridLayout.LayoutParams().apply {
-                    width = 0
-                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(activity.dpPx(4), activity.dpPx(4), activity.dpPx(4), activity.dpPx(4))
-                }
-            }
-            if (firstFocus == null) firstFocus = row
-            grid.addView(row)
-        }
-        list.addView(grid)
-
-        list.addView(sectionText(activity, "Live Video Wallpapers"))
-        val liveHolder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        list.addView(liveHolder)
-        scope.launch {
-            val files = runCatching { ensureBundledLiveWallpapersExtracted(activity) }.getOrDefault(emptyList())
-            files.forEach { f ->
-                val uri = Uri.fromFile(f).toString()
-                val row = makeRow(activity, f.nameWithoutExtension.replace('_', ' ')) {
-                    prefs.edit()
-                        .putString(KEY_WALLPAPER_MODE_TYPE, "LIVE")
-                        .putString(KEY_ACTIVE_LIVE_WALLPAPER_URI, uri)
-                        .apply()
-                    onApplied()
-                    dlg.dismiss()
-                }
-                liveHolder.addView(row)
-            }
-        }
-
-        scroll.addView(list)
-        panel.addView(scroll)
-        UltraFontApplier.applyRecursively(panel)
-        dlg.show()
-        firstFocus?.post { firstFocus?.requestFocus() }
+        UltraWallpaperGalleryDialog(activity, prefs, scope, onApplied).show()
     }
 
     fun showInputSelector(activity: Activity) {
@@ -419,53 +363,192 @@ object UltraOverlaysAndDialogs {
         onSearchWeb: (String) -> Unit,
         onSearchYouTube: (String) -> Unit
     ) {
-        val (dlg, panel) = modal(activity, 520)
+        val (dlg, panel) = modal(activity, 720, 500)
         panel.addView(titleText(activity, "Search"))
 
-        val input = EditText(activity).apply {
-            hint = "Search apps, web, or YouTube"
-            setHintTextColor(activity.ultraColor(R.color.ultra_outline))
-            setTextColor(activity.ultraColor(R.color.ultra_on_surface))
-            textSize = 14f
-            isSingleLine = true
-            setBackgroundResource(R.drawable.ultra_card_selector)
-            setPadding(activity.dpPx(14), activity.dpPx(12), activity.dpPx(14), activity.dpPx(12))
+        val searchBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundRect(activity, activity.ultraColor(R.color.ultra_card_surface), 18f, Color.argb(46, 255, 255, 255), 1f)
+            setPadding(activity.dpPx(14), activity.dpPx(6), activity.dpPx(8), activity.dpPx(6))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = activity.dpPx(12) }
         }
-        panel.addView(input)
-
-        val btnRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
+        searchBar.addView(ImageView(activity).apply {
+            setImageResource(R.drawable.ic_ultra_search)
+            setColorFilter(activity.ultraColor(R.color.ultra_primary), PorterDuff.Mode.SRC_IN)
+            layoutParams = LinearLayout.LayoutParams(activity.dpPx(20), activity.dpPx(20)).apply { marginEnd = activity.dpPx(10) }
+        })
+        val input = EditText(activity).apply {
+            hint = "Search apps, files, AI, or web"
+            setHintTextColor(activity.ultraColor(R.color.ultra_outline))
+            setTextColor(activity.ultraColor(R.color.ultra_on_surface))
+            textSize = 14.5f
+            isSingleLine = true
+            background = null
+            layoutParams = LinearLayout.LayoutParams(0, activity.dpPx(40), 1f)
         }
-        val appBtn = makePill(activity, "Find App") {
-            val q = input.text?.toString()?.trim().orEmpty().lowercase()
-            val match = allApps.firstOrNull { it.title.lowercase().contains(q) }
-            if (match != null) {
-                dlg.dismiss()
-                onLaunchApp(match)
-            } else {
-                Toast.makeText(activity, "No matching app", Toast.LENGTH_SHORT).show()
+        searchBar.addView(input)
+        val micBtn = makePill(activity, "Voice") {
+            dlg.dismiss()
+            runCatching { activity.startActivity(Intent(activity, RnaAiActivity::class.java)) }
+        }
+        searchBar.addView(micBtn)
+        panel.addView(searchBar)
+
+        val scopes = listOf("All", "Apps", "Files", "AI", "Web")
+        var activeScope = "All"
+        val scopeViews = mutableMapOf<String, TextView>()
+        val scopeRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = activity.dpPx(10) }
+        }
+
+        data class SearchResult(val label: String, val tagLabel: String, val action: () -> Unit)
+        var results: List<SearchResult> = emptyList()
+
+        val rv = RecyclerView(activity).apply {
+            layoutManager = LinearLayoutManager(activity)
+            itemAnimator = null
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
+        val adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+            override fun getItemCount(): Int = results.size
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isFocusable = true
+                    isClickable = true
+                    setBackgroundResource(R.drawable.ultra_card_selector)
+                    setPadding(activity.dpPx(14), activity.dpPx(12), activity.dpPx(14), activity.dpPx(12))
+                    layoutParams = RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = activity.dpPx(6) }
+                }
+                row.addView(TextView(activity).apply {
+                    id = android.R.id.text1
+                    setTextColor(activity.ultraColor(R.color.ultra_on_surface))
+                    textSize = 14f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                row.addView(TextView(activity).apply {
+                    id = android.R.id.text2
+                    setTextColor(activity.ultraColor(R.color.ultra_primary))
+                    textSize = 11.5f
+                    tag = "font_display"
+                })
+                return object : RecyclerView.ViewHolder(row) {}
+            }
+
+            override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                val item = results[position]
+                holder.itemView.findViewById<TextView>(android.R.id.text1).text = item.label
+                holder.itemView.findViewById<TextView>(android.R.id.text2).text = item.tagLabel
+                holder.itemView.setOnFocusChangeListener { v, f -> UltraMotionEngine.animateFocusScale(v, f, 1.015f) }
+                holder.itemView.setOnClickListener {
+                    dlg.dismiss()
+                    item.action()
+                }
             }
         }
-        val ytBtn = makePill(activity, "YouTube") {
-            val q = input.text?.toString()?.trim().orEmpty()
-            if (q.isNotEmpty()) { dlg.dismiss(); onSearchYouTube(q) }
-        }
-        val webBtn = makePill(activity, "Web") {
-            val q = input.text?.toString()?.trim().orEmpty()
-            if (q.isNotEmpty()) { dlg.dismiss(); onSearchWeb(q) }
-        }
-        (appBtn.layoutParams as LinearLayout.LayoutParams).marginEnd = activity.dpPx(8)
-        (ytBtn.layoutParams as LinearLayout.LayoutParams).marginEnd = activity.dpPx(8)
-        btnRow.addView(appBtn)
-        btnRow.addView(ytBtn)
-        btnRow.addView(webBtn)
-        panel.addView(btnRow)
+        rv.adapter = adapter
 
+        fun refreshResults() {
+            val q = input.text?.toString()?.trim().orEmpty()
+            val ql = q.lowercase()
+            val next = mutableListOf<SearchResult>()
+            if (activeScope == "All" || activeScope == "Apps") {
+                allApps
+                    .filter { ql.isEmpty() || it.title.lowercase().contains(ql) || it.packageName.lowercase().contains(ql) }
+                    .take(12)
+                    .forEach { app ->
+                        next += SearchResult(app.title, if (app.isRnaApp) "Web App" else "App") {
+                            onLaunchApp(app)
+                        }
+                    }
+            }
+            if (activeScope == "All" || activeScope == "Files") {
+                next += SearchResult(if (q.isBlank()) "Open File Explorer" else "Search files: $q", "Files") {
+                    runCatching { activity.startActivity(Intent(activity, RnaFileExplorerActivity::class.java)) }
+                }
+            }
+            if (activeScope == "All" || activeScope == "AI") {
+                next += SearchResult(if (q.isBlank()) "Ask RNA AI" else "Ask RNA AI: $q", "AI") {
+                    runCatching { activity.startActivity(Intent(activity, RnaAiActivity::class.java)) }
+                }
+            }
+            if ((activeScope == "All" || activeScope == "Web") && q.isNotBlank()) {
+                next += SearchResult("Search Web: $q", "Web") { onSearchWeb(q) }
+                next += SearchResult("Search YouTube: $q", "YouTube") { onSearchYouTube(q) }
+            }
+            results = next
+            adapter.notifyDataSetChanged()
+        }
+
+        fun refreshScopeStyles() {
+            scopeViews.forEach { (s, tv) ->
+                val active = s == activeScope
+                val focused = tv.isFocused
+                tv.background = when {
+                    focused -> roundRect(activity, activity.ultraColor(R.color.ultra_focus_white), 999f)
+                    active -> roundRect(activity, activity.ultraColor(R.color.ultra_primary_container), 999f, activity.ultraColor(R.color.ultra_primary), 1f)
+                    else -> roundRect(activity, activity.ultraColor(R.color.ultra_card_surface), 999f, Color.argb(40, 255, 255, 255), 1f)
+                }
+                tv.setTextColor(
+                    when {
+                        focused -> activity.ultraColor(R.color.ultra_on_focus_white)
+                        active -> activity.ultraColor(R.color.ultra_on_primary_container)
+                        else -> activity.ultraColor(R.color.ultra_on_surface)
+                    }
+                )
+            }
+        }
+
+        scopes.forEach { s ->
+            val chip = TextView(activity).apply {
+                text = s
+                textSize = 12.5f
+                isFocusable = true
+                isClickable = true
+                gravity = Gravity.CENTER
+                tag = "font_display"
+                typeface = UltraFontApplier.displayTypeface(activity, bold = true)
+                setPadding(activity.dpPx(16), activity.dpPx(8), activity.dpPx(16), activity.dpPx(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = activity.dpPx(8) }
+                setOnFocusChangeListener { _, _ -> refreshScopeStyles() }
+                setOnClickListener {
+                    activeScope = s
+                    refreshScopeStyles()
+                    refreshResults()
+                }
+            }
+            scopeViews[s] = chip
+            scopeRow.addView(chip)
+        }
+        panel.addView(scopeRow)
+        panel.addView(rv)
+
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) { refreshResults() }
+        })
+
+        refreshScopeStyles()
+        refreshResults()
         UltraFontApplier.applyRecursively(panel)
         dlg.show()
         input.post { input.requestFocus() }

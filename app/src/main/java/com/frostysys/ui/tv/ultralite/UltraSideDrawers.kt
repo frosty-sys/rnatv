@@ -10,17 +10,18 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.frostysys.BuildConfig
 import com.frostysys.R
+import com.frostysys.ui.tv.ApkDownloadStatus
 import com.frostysys.ui.tv.RnaBackgroundUpdateManager
 import com.frostysys.ui.tv.RnaControllerNetworkBridge
 import com.frostysys.ui.tv.RnaQrCodeGenerator
-import com.frostysys.ui.tv.RNA_UPDATE_APK_URL
 import com.frostysys.ui.tv.RnaUpdateManager
-import com.frostysys.ui.tv.openSafeExternalUrl
+import com.frostysys.util.RnaUnifiedApkDownloader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -138,13 +139,71 @@ object UltraSideDrawers {
             val controllersHolder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             body.addView(controllersHolder)
 
+            var selectedSlot = 1
+            val slotRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = activity.dpPx(10) }
+            }
+            val slot1Btn = makeDrawerBtn(activity, "Slot 1") {}.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = activity.dpPx(6)
+                }
+            }
+            val slot2Btn = makeDrawerBtn(activity, "Slot 2") {}.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = activity.dpPx(6)
+                }
+            }
+            fun updatePinAndQr() {
+                val pin = if (selectedSlot == 2) {
+                    RnaControllerNetworkBridge.pinCodeSlot2.value
+                } else {
+                    RnaControllerNetworkBridge.pinCodeSlot1.value
+                }
+                pinValue.text = pin
+                val activeIp = findLocalIpv4()
+                val fullUrl = if (activeIp != null) "http://$activeIp:$port/?pin=$pin" else null
+                qrUrlText.text = if (activeIp != null) "http://$activeIp:$port" else "Offline"
+                slot1Btn.alpha = if (selectedSlot == 1) 1f else 0.65f
+                slot2Btn.alpha = if (selectedSlot == 2) 1f else 0.65f
+                if (fullUrl != null) {
+                    jobs += scope.launch {
+                        val bmp = withContext(Dispatchers.Default) {
+                            renderQrBitmap(activity, fullUrl, sizePx = 280)
+                        }
+                        if (bmp != null) {
+                            qrImg.setImageBitmap(bmp)
+                            qrImg.visibility = View.VISIBLE
+                        }
+                    }
+                } else {
+                    qrImg.setImageDrawable(null)
+                    qrImg.visibility = View.GONE
+                }
+            }
+            slot1Btn.setOnClickListener {
+                selectedSlot = 1
+                updatePinAndQr()
+            }
+            slot2Btn.setOnClickListener {
+                selectedSlot = 2
+                RnaControllerNetworkBridge.openSlot2PairingWithNewPin()
+                updatePinAndQr()
+            }
+            slotRow.addView(slot1Btn)
+            slotRow.addView(slot2Btn)
+            body.addView(slotRow)
+
             // Quick Connectivity Shortcuts
             val shortcutsRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = activity.dpPx(12) }
+                ).apply { topMargin = activity.dpPx(6) }
             }
             val wifiBtn = makeDrawerBtn(activity, "Wi-Fi Settings") {
                 runCatching { activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
@@ -164,25 +223,44 @@ object UltraSideDrawers {
             shortcutsRow.addView(btBtn)
             body.addView(shortcutsRow)
 
-            // Observe Pairing PIN & render QR Bitmap
+            val manageRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = activity.dpPx(6) }
+            }
+            val rotateBtn = makeDrawerBtn(activity, "Rotate PIN") {
+                RnaControllerNetworkBridge.regeneratePinForSlot(activity, selectedSlot)
+                updatePinAndQr()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = activity.dpPx(6)
+                }
+            }
+            val revokeBtn = makeDrawerBtn(activity, "Revoke All") {
+                RnaControllerNetworkBridge.revokeAllPairedDevices(activity)
+                Toast.makeText(activity, "Paired devices revoked", Toast.LENGTH_SHORT).show()
+                updatePinAndQr()
+            }.apply {
+                setTextColor(activity.ultraColor(R.color.ultra_coral))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = activity.dpPx(6)
+                }
+            }
+            manageRow.addView(rotateBtn)
+            manageRow.addView(revokeBtn)
+            body.addView(manageRow)
+
+            // Observe Pairing PINs & render QR Bitmap
             jobs += scope.launch {
-                RnaControllerNetworkBridge.pinCodeSlot1.collectLatest { pin ->
-                    pinValue.text = pin
-                    val activeIp = findLocalIpv4()
-                    val fullUrl = if (activeIp != null) "http://$activeIp:$port/?pin=$pin" else null
-                    qrUrlText.text = if (activeIp != null) "http://$activeIp:$port" else "Offline"
-                    if (fullUrl != null) {
-                        val bmp = withContext(Dispatchers.Default) {
-                            renderQrBitmap(activity, fullUrl, sizePx = 280)
-                        }
-                        if (bmp != null) {
-                            qrImg.setImageBitmap(bmp)
-                            qrImg.visibility = View.VISIBLE
-                        }
-                    } else {
-                        qrImg.setImageDrawable(null)
-                        qrImg.visibility = View.GONE
-                    }
+                RnaControllerNetworkBridge.pinCodeSlot1.collectLatest {
+                    if (selectedSlot == 1) updatePinAndQr()
+                }
+            }
+            jobs += scope.launch {
+                RnaControllerNetworkBridge.pinCodeSlot2.collectLatest {
+                    if (selectedSlot == 2) updatePinAndQr()
                 }
             }
 
@@ -310,54 +388,260 @@ object UltraSideDrawers {
         scope: CoroutineScope,
         onDismiss: () -> Unit
     ) {
-        showDrawerShell(activity, overlayHost, fromLeft = false, title = "Updates", onDismiss = onDismiss) { body ->
-            val tvStatus = infoBlock(activity, "RNA. TV", "v${BuildConfig.VERSION_NAME}", R.color.ultra_primary)
-            val pluginStatus = infoBlock(activity, "RNA Plugin", "Checking...", R.color.ultra_amber)
+        val jobs = mutableListOf<Job>()
+        val cleanup: () -> Unit = {
+            jobs.forEach { it.cancel() }
+            jobs.clear()
+        }
+
+        showDrawerShell(
+            activity = activity,
+            overlayHost = overlayHost,
+            fromLeft = false,
+            title = "Updates",
+            onCloseExtra = cleanup,
+            onDismiss = onDismiss
+        ) { body ->
+            val tvInfoCard = infoBlock(activity, "RNA. TV", "v${BuildConfig.VERSION_NAME}", R.color.ultra_primary)
+            val pluginInfoCard = infoBlock(activity, "RNA Plugin", "Checking...", R.color.ultra_amber)
+            body.addView(tvInfoCard)
+            body.addView(pluginInfoCard)
+
             val resultView = TextView(activity).apply {
                 text = if (BuildConfig.IS_FDROID) "F-Droid builds update via F-Droid." else "Checking latest release..."
                 setTextColor(activity.ultraColor(R.color.ultra_on_surface_variant))
                 textSize = 13f
-                setPadding(activity.dpPx(4), activity.dpPx(10), activity.dpPx(4), activity.dpPx(12))
+                setPadding(activity.dpPx(4), activity.dpPx(6), activity.dpPx(4), activity.dpPx(10))
             }
-            body.addView(tvStatus)
-            body.addView(pluginStatus)
             body.addView(resultView)
 
-            if (!BuildConfig.IS_FDROID) {
-                scope.launch {
-                    val tvUpdate = runCatching { RnaUpdateManager.fetchLatestUpdateInfo(activity) }.getOrNull()
-                    if (tvUpdate != null && tvUpdate.isNewerThanInstalled) {
-                        resultView.text = "New RNA. TV v${tvUpdate.remoteVersionNormalized} available."
-                        val dlBtn = makeDrawerBtn(activity, "Download RNA. TV v${tvUpdate.remoteVersionNormalized}") {
-                            val primaryUrl = tvUpdate.apkDownloadUrl.ifBlank { RNA_UPDATE_APK_URL }
-                            val fallbackUrl = if (primaryUrl != RNA_UPDATE_APK_URL) RNA_UPDATE_APK_URL else null
-                            RnaBackgroundUpdateManager.startTvUpdateDownload(
-                                context = activity,
-                                primaryUrl = primaryUrl,
-                                fallbackUrl = fallbackUrl,
-                                targetFileName = tvUpdate.apkAssetName.ifBlank { "RNA-v${tvUpdate.remoteVersionNormalized}-github.apk" },
-                                versionLabel = tvUpdate.remoteVersionRaw,
-                                expectedSha256Hint = tvUpdate.expectedSha256,
-                                checksumsUrlHint = tvUpdate.checksumsUrl
-                            )
-                            Toast.makeText(activity, "Downloading & verifying update...", Toast.LENGTH_SHORT).show()
-                        }
-                        body.addView(dlBtn)
-                    } else if (tvUpdate != null) {
-                        resultView.text = "RNA. TV is up to date."
-                    } else {
-                        resultView.text = "Could not reach GitHub Releases."
-                    }
+            val tvProgressHolder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val tvActionsHolder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val changelogHolder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val pluginProgressHolder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val pluginActionsHolder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
-                    val installedPluginVer = RnaUpdateManager.getInstalledPluginVersion(activity)
-                    val plugStatus = runCatching { RnaUpdateManager.fetchPluginStoreStatus(activity) }.getOrNull()
-                    val plugVal = pluginStatus.getChildAt(1) as? TextView
-                    when {
-                        installedPluginVer == null -> {
-                            plugVal?.text = "Not Installed"
-                            plugVal?.setTextColor(activity.ultraColor(R.color.ultra_outline))
-                            if (plugStatus != null && plugStatus.apkDownloadUrl.isNotBlank()) {
-                                val btn = makeDrawerBtn(activity, "Install RNA Plugin v${plugStatus.remoteVersion}") {
+            body.addView(tvProgressHolder)
+            body.addView(tvActionsHolder)
+            body.addView(changelogHolder)
+            body.addView(pluginProgressHolder)
+            body.addView(pluginActionsHolder)
+
+            if (!BuildConfig.IS_FDROID) {
+                var remindersEnabled = RnaUpdateManager.isUpdateRemindersEnabled(activity)
+                lateinit var reminderBtn: TextView
+                reminderBtn = makeDrawerBtn(activity, "Update Reminders: ${if (remindersEnabled) "ON" else "OFF"}") {
+                    remindersEnabled = !remindersEnabled
+                    RnaUpdateManager.setUpdateRemindersEnabled(activity, remindersEnabled)
+                    reminderBtn.text = "Update Reminders: ${if (remindersEnabled) "ON" else "OFF"}"
+                }
+
+                fun renderDownloadStatus(
+                    holder: LinearLayout,
+                    status: ApkDownloadStatus,
+                    isPlugin: Boolean
+                ) {
+                    holder.removeAllViews()
+                    when (status) {
+                        ApkDownloadStatus.Idle -> Unit
+                        is ApkDownloadStatus.Downloading -> {
+                            val card = LinearLayout(activity).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setBackgroundResource(R.drawable.ultra_card_selector)
+                                setPadding(activity.dpPx(14), activity.dpPx(12), activity.dpPx(14), activity.dpPx(12))
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT
+                                ).apply { bottomMargin = activity.dpPx(10) }
+                            }
+                            val pct = (status.progressFraction * 100f).toInt().coerceIn(0, 100)
+                            val label = status.statusLabel.ifBlank {
+                                if (status.totalMb > 0f) {
+                                    String.format("%.1f / %.1f MB (%d%%)", status.downloadedMb, status.totalMb, pct)
+                                } else {
+                                    String.format("%.1f MB downloaded", status.downloadedMb)
+                                }
+                            }
+                            card.addView(TextView(activity).apply {
+                                text = label
+                                setTextColor(activity.ultraColor(R.color.ultra_on_surface))
+                                textSize = 12.5f
+                                tag = "font_mono"
+                            })
+                            card.addView(ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                                max = 100
+                                isIndeterminate = status.totalMb <= 0f
+                                progress = pct
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    activity.dpPx(6)
+                                ).apply {
+                                    topMargin = activity.dpPx(8)
+                                    bottomMargin = activity.dpPx(8)
+                                }
+                            })
+                            card.addView(makeDrawerBtn(activity, "Cancel") {
+                                if (isPlugin) RnaBackgroundUpdateManager.cancelPluginDownload()
+                                else RnaBackgroundUpdateManager.cancelTvDownload()
+                            })
+                            holder.addView(card)
+                            UltraFontApplier.applyRecursively(card)
+                        }
+                        is ApkDownloadStatus.Completed -> {
+                            val card = LinearLayout(activity).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setBackgroundResource(R.drawable.ultra_card_selector)
+                                setPadding(activity.dpPx(14), activity.dpPx(12), activity.dpPx(14), activity.dpPx(12))
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT
+                                ).apply { bottomMargin = activity.dpPx(10) }
+                            }
+                            card.addView(TextView(activity).apply {
+                                text = "${if (isPlugin) "RNA Plugin" else "RNA. TV"} ready (${status.apkFile.name})"
+                                setTextColor(activity.ultraColor(R.color.ultra_emerald))
+                                textSize = 12.5f
+                            })
+                            card.addView(makeDrawerBtn(activity, "Install") {
+                                RnaBackgroundUpdateManager.installPendingUpdate(activity)
+                            })
+                            holder.addView(card)
+                            UltraFontApplier.applyRecursively(card)
+                        }
+                        is ApkDownloadStatus.ChecksumFailed -> {
+                            val isMismatch = status.expectedSha.isNotBlank() && status.actualSha.isNotBlank()
+                            val card = LinearLayout(activity).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setBackgroundResource(R.drawable.ultra_card_selector)
+                                setPadding(activity.dpPx(14), activity.dpPx(12), activity.dpPx(14), activity.dpPx(12))
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT
+                                ).apply { bottomMargin = activity.dpPx(10) }
+                            }
+                            card.addView(TextView(activity).apply {
+                                text = if (isMismatch) "SHA-256 verification failed" else "SHA-256 checksum unavailable"
+                                setTextColor(activity.ultraColor(R.color.ultra_coral))
+                                textSize = 13f
+                                tag = "font_display"
+                                typeface = UltraFontApplier.displayTypeface(activity, bold = true)
+                            })
+                            val detail = when {
+                                isMismatch -> "Expected: ${status.expectedSha.take(16)}…\nGot: ${status.actualSha.take(16)}…"
+                                status.reason.isNotBlank() -> status.reason
+                                else -> "Checksum file could not be reached."
+                            }
+                            card.addView(TextView(activity).apply {
+                                text = detail
+                                setTextColor(activity.ultraColor(R.color.ultra_on_surface_variant))
+                                textSize = 12f
+                                tag = "font_mono"
+                                setPadding(0, activity.dpPx(6), 0, activity.dpPx(8))
+                            })
+                            card.addView(makeDrawerBtn(activity, "Cancel") {
+                                RnaBackgroundUpdateManager.cancelPendingUpdate(activity, deleteFile = true)
+                            })
+                            // SECURITY: Never allow Install Anyway on actual SHA-256 hash mismatch.
+                            if (status.expectedSha.isBlank()) {
+                                card.addView(makeDrawerBtn(activity, "Install Anyway") {
+                                    RnaBackgroundUpdateManager.installPendingUpdate(activity)
+                                })
+                            }
+                            holder.addView(card)
+                            UltraFontApplier.applyRecursively(card)
+                        }
+                        is ApkDownloadStatus.Error -> {
+                            holder.addView(infoBlock(activity, "Download Error", status.message, R.color.ultra_coral))
+                        }
+                    }
+                }
+
+                jobs += scope.launch {
+                    RnaBackgroundUpdateManager.tvStatus.collectLatest { st ->
+                        renderDownloadStatus(tvProgressHolder, st, isPlugin = false)
+                    }
+                }
+                jobs += scope.launch {
+                    RnaBackgroundUpdateManager.pluginStatus.collectLatest { st ->
+                        renderDownloadStatus(pluginProgressHolder, st, isPlugin = true)
+                    }
+                }
+
+                lateinit var runCheck: () -> Unit
+                runCheck = {
+                    resultView.text = "Checking latest release..."
+                    tvActionsHolder.removeAllViews()
+                    changelogHolder.removeAllViews()
+                    pluginActionsHolder.removeAllViews()
+                    val plugVal = pluginInfoCard.getChildAt(1) as? TextView
+                    plugVal?.text = "Checking..."
+                    jobs += scope.launch {
+                        val tvUpdate = runCatching { RnaUpdateManager.fetchLatestUpdateInfo(activity) }.getOrNull()
+                        if (tvUpdate != null && tvUpdate.isNewerThanInstalled) {
+                            resultView.text = "New RNA. TV v${tvUpdate.remoteVersionNormalized} available."
+                            val fallbackUrl = RnaUnifiedApkDownloader.buildReleaseApkFallbackUrl(tvUpdate.remoteVersionNormalized)
+                            val primaryUrl = tvUpdate.apkDownloadUrl.ifBlank { fallbackUrl }
+                            val dlBtn = makeDrawerBtn(activity, "Download RNA. TV v${tvUpdate.remoteVersionNormalized}") {
+                                RnaBackgroundUpdateManager.startTvUpdateDownload(
+                                    context = activity,
+                                    primaryUrl = primaryUrl,
+                                    fallbackUrl = if (primaryUrl != fallbackUrl) fallbackUrl else null,
+                                    targetFileName = tvUpdate.apkAssetName.ifBlank { "RNA-v${tvUpdate.remoteVersionNormalized}-github.apk" },
+                                    versionLabel = tvUpdate.remoteVersionRaw,
+                                    expectedSha256Hint = tvUpdate.expectedSha256,
+                                    checksumsUrlHint = tvUpdate.checksumsUrl
+                                )
+                            }
+                            tvActionsHolder.addView(dlBtn)
+
+                            if (tvUpdate.fullChangelog.isNotBlank()) {
+                                var expanded = false
+                                val notesTv = TextView(activity).apply {
+                                    text = tvUpdate.fullChangelog
+                                    setTextColor(activity.ultraColor(R.color.ultra_on_surface_variant))
+                                    textSize = 12f
+                                    visibility = View.GONE
+                                    setPadding(activity.dpPx(10), activity.dpPx(8), activity.dpPx(10), activity.dpPx(10))
+                                    setBackgroundResource(R.drawable.ultra_card_selector)
+                                }
+                                val toggleNotes = makeDrawerBtn(activity, "Show Changelog") {}
+                                toggleNotes.setOnClickListener {
+                                    expanded = !expanded
+                                    notesTv.visibility = if (expanded) View.VISIBLE else View.GONE
+                                    toggleNotes.text = if (expanded) "Hide Changelog" else "Show Changelog"
+                                }
+                                changelogHolder.addView(toggleNotes)
+                                changelogHolder.addView(notesTv)
+                            }
+                        } else if (tvUpdate != null) {
+                            resultView.text = "RNA. TV is up to date."
+                        } else {
+                            resultView.text = "Could not reach GitHub Releases."
+                        }
+
+                        val installedPluginVer = RnaUpdateManager.getInstalledPluginVersion(activity)
+                        val plugStatus = runCatching { RnaUpdateManager.fetchPluginStoreStatus(activity) }.getOrNull()
+                        when {
+                            installedPluginVer == null -> {
+                                plugVal?.text = "Not Installed"
+                                plugVal?.setTextColor(activity.ultraColor(R.color.ultra_outline))
+                                if (plugStatus != null && plugStatus.apkDownloadUrl.isNotBlank()) {
+                                    pluginActionsHolder.addView(makeDrawerBtn(activity, "Install RNA Plugin v${plugStatus.remoteVersion}") {
+                                        RnaBackgroundUpdateManager.startPluginUpdateDownload(
+                                            context = activity,
+                                            preferredUrl = plugStatus.apkDownloadUrl,
+                                            preferredAssetName = plugStatus.apkAssetName,
+                                            versionLabel = plugStatus.remoteVersion,
+                                            expectedSha256Hint = plugStatus.expectedSha256,
+                                            checksumsUrlHint = plugStatus.checksumsUrl
+                                        )
+                                    })
+                                }
+                            }
+                            plugStatus?.updateAvailable == true -> {
+                                plugVal?.text = "v$installedPluginVer → v${plugStatus.remoteVersion}"
+                                plugVal?.setTextColor(activity.ultraColor(R.color.ultra_amber))
+                                pluginActionsHolder.addView(makeDrawerBtn(activity, "Update Plugin v${plugStatus.remoteVersion}") {
                                     RnaBackgroundUpdateManager.startPluginUpdateDownload(
                                         context = activity,
                                         preferredUrl = plugStatus.apkDownloadUrl,
@@ -366,37 +650,24 @@ object UltraSideDrawers {
                                         expectedSha256Hint = plugStatus.expectedSha256,
                                         checksumsUrlHint = plugStatus.checksumsUrl
                                     )
-                                    Toast.makeText(activity, "Downloading RNA Plugin in background...", Toast.LENGTH_SHORT).show()
-                                }
-                                body.addView(btn)
+                                })
+                            }
+                            plugStatus != null && plugStatus.apkDownloadUrl.isNotBlank() -> {
+                                plugVal?.text = "Up to date (v$installedPluginVer)"
+                                plugVal?.setTextColor(activity.ultraColor(R.color.ultra_emerald))
+                            }
+                            else -> {
+                                plugVal?.text = "Installed v$installedPluginVer"
+                                plugVal?.setTextColor(activity.ultraColor(R.color.ultra_on_surface_variant))
                             }
                         }
-                        plugStatus?.updateAvailable == true -> {
-                            plugVal?.text = "v$installedPluginVer → v${plugStatus.remoteVersion}"
-                            plugVal?.setTextColor(activity.ultraColor(R.color.ultra_amber))
-                            val btn = makeDrawerBtn(activity, "Update Plugin v${plugStatus.remoteVersion}") {
-                                RnaBackgroundUpdateManager.startPluginUpdateDownload(
-                                    context = activity,
-                                    preferredUrl = plugStatus.apkDownloadUrl,
-                                    preferredAssetName = plugStatus.apkAssetName,
-                                    versionLabel = plugStatus.remoteVersion,
-                                    expectedSha256Hint = plugStatus.expectedSha256,
-                                    checksumsUrlHint = plugStatus.checksumsUrl
-                                )
-                                Toast.makeText(activity, "Downloading RNA Plugin in background...", Toast.LENGTH_SHORT).show()
-                            }
-                            body.addView(btn)
-                        }
-                        plugStatus != null && plugStatus.apkDownloadUrl.isNotBlank() -> {
-                            plugVal?.text = "Up to date (v$installedPluginVer)"
-                            plugVal?.setTextColor(activity.ultraColor(R.color.ultra_emerald))
-                        }
-                        else -> {
-                            plugVal?.text = "Installed v$installedPluginVer"
-                            plugVal?.setTextColor(activity.ultraColor(R.color.ultra_on_surface_variant))
-                        }
+                        UltraFontApplier.applyRecursively(body)
                     }
                 }
+
+                body.addView(makeDrawerBtn(activity, "Check Now") { runCheck() })
+                body.addView(reminderBtn)
+                runCheck()
             }
         }
     }
